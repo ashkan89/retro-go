@@ -71,7 +71,7 @@ static void fds_regression() {
         write(0x4015,1);write(0x4000,0xbf);write(0x4002,0x80);write(0x4003,8);
         write(0x2005,0);write(0x2005,0);write(0x2000,0x80);write(0x2001,0x1e);emit({0x58});
         unsigned loop=0x6000+code.size();
-        // Execute self-modifying code in the lower FDS RAM and read all three
+        // Execute code in the lower FDS RAM and read all three
         // upper RAM banks plus the fixed BIOS through their real CPU handlers.
         abs(0xee,0x8001);abs(0xad,0x8001);abs(0x4d,0xa123);abs(0x4d,0xc123);abs(0x4d,0xe000);abs(0x8d,0x7000);
         abs(0xee,0x8101);abs(0x20,0x8100);abs(0x8d,0x7007);
@@ -91,7 +91,7 @@ static void fds_regression() {
         const unsigned char irq[]={0x48,0xad,0x30,0x40,0xee,0x03,0x70,0x68,0x40};
         for(unsigned i=0;i<sizeof(irq);++i) cpu.Poke(0x6300+i,irq[i]);
 #ifdef RG_NESTOPIA_READ_BANK_SUPPORTED
-        assert(cpu.GetDirectReadPageCount()==128);
+        assert(cpu.GetDirectReadPageCount()==160);
 #endif
         std::vector<uint16_t> pixels(256*240);int16_t pcm[643]; Nes::Core::Input::Controllers pads;
         for(unsigned frame=0;frame<720;++frame) {
@@ -103,7 +103,7 @@ static void fds_regression() {
             assert(video.PrepareRgbFrame()==(scene?Nes::RESULT_NOP:Nes::RESULT_OK));
 #endif
 #ifdef RG_NESTOPIA_READ_BANK_SUPPORTED
-            assert(cpu.GetDirectReadPageCount()==128);
+            assert(cpu.GetDirectReadPageCount()==160);
 #endif
             pads.pad[0].buttons=(frame/30)&1;
             std::fill(pcm,pcm+643,12345);Nes::Core::Sound::Output sound(pcm+1,641);
@@ -133,12 +133,14 @@ static void fds_regression() {
         const std::string bytes=saved.str();hash(stateHash,bytes.data(),bytes.size());
         std::ofstream("fds-"+std::to_string(scene)+".state",std::ios::binary).write(bytes.data(),bytes.size());
 #ifdef RG_NESTOPIA_READ_BANK_SUPPORTED
-        const unsigned expected=cpu.Peek(0x8123);
-        FdsReadProbe probe;probe.original=cpu.Map(0x8123);
-        cpu.Map(0x8123)=Nes::Core::Io::Port(&probe,&FdsReadProbe::read,&FdsReadProbe::write);
-        assert(cpu.GetDirectReadPageCount()==127 && cpu.Peek(0x8123)==(expected^0x80));
-        assert(machine.Reset(false)>=0);
-        assert(cpu.GetDirectReadPageCount()==128 && cpu.Peek(0x8123)==expected);
+        for (unsigned address : {0x6123, 0x8123}) {
+            const unsigned expected=cpu.Peek(address);
+            FdsReadProbe probe;probe.original=cpu.Map(address);
+            cpu.Map(address)=Nes::Core::Io::Port(&probe,&FdsReadProbe::read,&FdsReadProbe::write);
+            assert(cpu.GetDirectReadPageCount()==159 && cpu.Peek(address)==(expected^0x80));
+            assert(machine.Reset(false)>=0);
+            assert(cpu.GetDirectReadPageCount()==160 && cpu.Peek(address)==expected);
+        }
 #endif
         assert(machine.Power(false)>=0);assert(machine.Unload()>=0);
     }

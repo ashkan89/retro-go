@@ -22,9 +22,11 @@ code = r'''
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
-struct rg_surface_t { int width, height, stride, offset; void *data; };
+struct rg_surface_t { int width, height, stride, offset; void *data; int format; };
 struct App { bool frameskipManual; } appValue, *app=&appValue;
 static rg_surface_t surfaces[2], *updates[2], *currentUpdate;
+static rg_surface_t coreUpdate;
+static bool nsfPlayer;
 static int overscan=true, refreshRate=60, autocrop;
 static bool frameCopy=true;
 static int64_t now, releaseAt, duration;
@@ -34,7 +36,7 @@ static int64_t rg_system_timer() { return now; }
 static unsigned submitted, blocked, emulated;
 static rg_surface_t *borrowed;
 static rg_surface_t metadata;
-static uint32_t pixels[2], snapshot;
+static uint32_t pixels[2], corePixels, snapshot;
 static void consume() {
     if (!borrowed || now<releaseAt) return;
     assert(std::memcmp(borrowed,&metadata,sizeof(metadata))==0);
@@ -47,7 +49,7 @@ static bool rg_display_sync(bool wait) {
     if (borrowed && wait) { ++blocked; now=releaseAt; consume(); }
     return !borrowed;
 }
-enum { RG_DISPLAY_SUBMIT_BORROW=1 };
+enum { RG_DISPLAY_SUBMIT_BORROW=1, RG_PIXEL_565_LE=2 };
 static void rg_display_submit(rg_surface_t *s,unsigned flags) {
     assert(flags==RG_DISPLAY_SUBMIT_BORROW && !borrowed);
     borrowed=s; metadata=*s; snapshot=*static_cast<uint32_t*>(s->data);
@@ -55,26 +57,39 @@ static void rg_display_submit(rg_surface_t *s,unsigned flags) {
 }
 namespace Nes {
 enum { RESULT_OK=0 };
+using word = uint16_t;
 namespace Core { namespace Video {
 struct Output { void *data; int stride; Output(void *d,int s):data(d),stride(s) {} };
 } }
-}
-static struct {
+namespace Api {
+struct Video {
+    word *target = reinterpret_cast<word *>(&corePixels);
+    int PrepareRgbFrame(bool enabled) { return enabled ? RESULT_OK : 1; }
+    void SetRgbFrameBuffer(word *data) { target = data ? data : reinterpret_cast<word *>(&corePixels); }
+    word *GetRgbFrame() { return target; }
     int Blit(Nes::Core::Video::Output &out) {
         assert(!borrowed || out.data!=borrowed->data);
         *static_cast<uint32_t*>(out.data)=emulated;
         return Nes::RESULT_OK;
     }
-} video;
+};
+}
+}
+static Nes::Api::Video video;
+#define RG_NESTOPIA_RGB_OUTPUT_SUPPORTED 1
+#define CONFIG_IDF_TARGET_ESP32P4 1
 #define RG_PANIC(message) assert(false)
 '''
 code += functions
 code += r'''
-static bool step(bool wantFrame, bool direct = false) {
-    const bool discardVideo = direct && borrowed && !rg_display_sync(false);
-    rg_surface_t *directUpdate = direct && wantFrame && !discardVideo ? updates[0] : nullptr;
-    if (directUpdate)
+static bool step(bool wantFrame, bool direct = false, int64_t executeTime = 0) {
+    bool discardVideo = false;
+    rg_surface_t *directUpdate = direct ? prepare_rgb_frame(video, wantFrame, discardVideo) : nullptr;
+    if (directUpdate) {
+        assert(!borrowed || directUpdate->data != borrowed->data);
         *static_cast<uint32_t*>(directUpdate->data) = emulated;
+    }
+    now += executeTime;
 ''' + draw + '\nreturn drawFrame;\n}\n'
 code += r'''
 static void reset(bool manual,int64_t renderTime,bool copy=true) {
@@ -133,6 +148,29 @@ int main() {
     ++emulated; assert(step(true,true));
     ++emulated; assert(!step(true,true));
     assert(borrowed && *static_cast<uint32_t*>(borrowed->data)==1);
+    assert(borrowed == &coreUpdate);
+    // The LCD releases the internal raster during Execute. Present the frame
+    // that was rendered concurrently into the fallback surface.
+    now = releaseAt - 1000;
+    ++emulated; assert(step(true,true,2000));
+    assert(borrowed == updates[0] && *static_cast<uint32_t*>(borrowed->data)==3);
+    now = releaseAt - 1000;
+    ++emulated; assert(step(true,true,2000));
+    assert(borrowed == &coreUpdate && *static_cast<uint32_t*>(borrowed->data)==4 && blocked==0);
+    ++emulated; assert(!step(false,true));
+    assert(*static_cast<uint32_t*>(borrowed->data)==4);
+    // A panel that finishes each transfer within one emulated frame period
+    // can still hold the raster at the start of the next Execute.
+    reset(false,13000);
+    for (unsigned i=0; i<600; ++i) {
+        now = i * 16667;
+        ++emulated; assert(step(true,true,10000));
+    }
+    assert(submitted==600 && blocked==0);
+    reset(true,35000);
+    ++emulated; assert(step(true,true));
+    ++emulated; assert(step(true,true,2000));
+    assert(borrowed == updates[0] && *static_cast<uint32_t*>(borrowed->data)==2 && blocked==1);
     // Manual zero keeps every presentation, including its unavoidable wait.
     reset(true,35000); run(600);
     assert(emulated==600 && submitted==600 && blocked==600 && now>21000000);

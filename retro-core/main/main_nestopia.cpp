@@ -166,12 +166,52 @@ static bool acquire_video_surface(void)
     return rg_display_sync(app->frameskipManual);
 }
 
+#ifdef RG_NESTOPIA_RGB_OUTPUT_SUPPORTED
+static rg_surface_t *prepare_rgb_frame(Nes::Api::Video &video, bool wantFrame, bool &discardVideo)
+{
+    const bool async = rg_display_uses_frame_copy();
+    const auto rgb = video.PrepareRgbFrame(!nsfPlayer);
+    if (rgb < Nes::RESULT_OK)
+        RG_PANIC("Nestopia: RGB frame preparation failed.");
+    if (!async || rgb != Nes::RESULT_OK)
+        return nullptr;
+
+    if (!wantFrame)
+    {
+        discardVideo = true;
+        return nullptr;
+    }
+    // Prefer the internal raster. If the LCD still reads it, reuse the
+    // fallback RGB surface and check again when the current frame is ready.
+    if (currentUpdate == &coreUpdate && !rg_display_sync(false))
+    {
+#if CONFIG_IDF_TARGET_ESP32P4
+        video.SetRgbFrameBuffer(static_cast<Nes::word *>(updates[0]->data));
+        return updates[0];
+#else
+        if (!app->frameskipManual)
+        {
+            discardVideo = true;
+            return nullptr;
+        }
+        rg_display_sync(true);
+#endif
+    }
+    video.SetRgbFrameBuffer(nullptr);
+    coreUpdate.data = video.GetRgbFrame();
+    coreUpdate.stride = 512;
+    coreUpdate.format = RG_PIXEL_565_LE;
+    return &coreUpdate;
+}
+#endif
+
 static void event_handler(int event, void *arg)
 {
     (void)arg;
     if (event == RG_EVENT_SHUTDOWN && activeMachine)
     {
         // Power-off invokes Nestopia's battery, EEPROM and disk save callbacks.
+        rg_display_sync(true);
         activeMachine->Power(false);
         return;
     }
@@ -459,7 +499,12 @@ void nes_nestopia_main(void)
     // Reserve the hot machine and PPU screen before RGB surfaces fragment the
     // internal heap. RGB conversion runs only for presentations; the PPU screen
     // is read/written every emulated frame and benefits much more from SRAM.
-    updates[0] = rg_surface_create(256, 240, RG_PIXEL_565_LE, MEM_FAST);
+    int rasterHeight = 240;
+#if defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED) && CONFIG_IDF_TARGET_ESP32P4
+    if (rg_display_uses_frame_copy())
+        ++rasterHeight; // Space for the core's eight guard pixels.
+#endif
+    updates[0] = rg_surface_create(256, rasterHeight, RG_PIXEL_565_LE, MEM_FAST);
     // Borrow the persistent source until the asynchronous display releases it.
     // One source surface suffices, saving 120 KiB of scarce internal SRAM.
     updates[1] = rg_display_uses_frame_copy() ? updates[0] :
@@ -467,6 +512,7 @@ void nes_nestopia_main(void)
     if (!updates[0] || !updates[1])
         RG_PANIC("Nestopia: video buffer allocation failed.");
     currentUpdate = updates[0];
+    currentUpdate->height = 240;
 #ifdef RG_NESTOPIA_PROFILE
     Nes::Core::Machine &core = *activeEmulator;
     printf("NES-MEM machine=%p bytes=%u cpu=%u ppu=%u\n", (void *)&core,
@@ -620,33 +666,7 @@ void nes_nestopia_main(void)
         const unsigned requestedSamples = AUDIO_BUFFER_LENGTH;
         Nes::Core::Sound::Output audioOutput(audioMono, requestedSamples);
 #ifdef RG_NESTOPIA_RGB_OUTPUT_SUPPORTED
-        const bool async = rg_display_uses_frame_copy();
-        const bool rasterBorrowed = async && currentUpdate == &coreUpdate &&
-            !rg_display_sync(wantFrame && app->frameskipManual);
-        if (rasterBorrowed)
-        {
-            // The LCD owns the RGB pixels. Keep running the PPU and suppress
-            // only raster writes, including on frames skipped by the user.
-            discardVideo = true;
-        }
-        else
-        {
-            const auto rgb = video.PrepareRgbFrame(!nsfPlayer);
-            if (rgb < Nes::RESULT_OK)
-                RG_PANIC("Nestopia: RGB frame preparation failed.");
-            if (async && rgb == Nes::RESULT_OK)
-            {
-                if (wantFrame)
-                {
-                    coreUpdate.data = video.GetRgbFrame();
-                    coreUpdate.stride = 512;
-                    coreUpdate.format = RG_PIXEL_565_LE;
-                    directUpdate = &coreUpdate;
-                }
-                else
-                    discardVideo = true;
-            }
-        }
+        directUpdate = prepare_rgb_frame(video, wantFrame, discardVideo);
         if (discardVideo)
             video.SetFrameWrites(false);
 #endif
@@ -708,7 +728,7 @@ void nes_nestopia_main(void)
             draw_nsf_overlay();
 #ifdef RG_NESTOPIA_PROFILE
         videoTime += rg_system_timer() - audioEnd;
-        drawnFrames += drawFrame;
+        drawnFrames += drawFrame || directUpdate;
         busyFrames += wantFrame && !drawFrame;
         if (++profileFrames == 300)
         {

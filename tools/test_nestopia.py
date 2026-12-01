@@ -205,6 +205,9 @@ static void performance_regression() {
             for(unsigned i=0;i<3;i++) { unsigned address=i==1?0xc000:(i==2 && mapper==4)?irq:nmi; image[16+offset+8192-6+i*2]=char(address); image[16+offset+8192-5+i*2]=char(address>>8); }
         }
         for(unsigned i=0;i<chrSize;i++) image[16+prgSize+i]=char((i*13)^(i>>3)^(i>>13)*0x5a);
+#ifdef RG_TEST_DIRECT_RGB
+        std::vector<uint16_t> alternate(256*240+8);
+#endif
         Nes::Api::Emulator emulator; Nes::Api::Machine machine(emulator);
         Nes::Api::User::fileIoCallback.Unset();
         MemoryStreamBuffer buffer(image.data(),image.size()); std::istream input(&buffer);
@@ -251,6 +254,7 @@ static void performance_regression() {
             assert(rgbResult>=0);
             if(mapper==4 || mapper==0) assert(rgbResult==Nes::RESULT_OK);
             assert(static_cast<Nes::Core::Machine&>(emulator).ppu.GetScreen().rgbPixels == (rgbResult==Nes::RESULT_OK));
+            video.SetRgbFrameBuffer(frame % 2 ? alternate.data() : nullptr);
 #endif
             pads.pad[0].buttons=frame&0xff; pads.pad[1].buttons=(frame^0x55)&0xff;
             Nes::Core::Sound::Output audio(pcm,641);
@@ -263,6 +267,7 @@ static void performance_regression() {
             else if (frame % 2)
                 directPixels = video.GetRgbFrame();
             assert(bool(directPixels) == bool(frame % 3 && frame % 2 && rgbResult == Nes::RESULT_OK));
+            if (directPixels) assert(directPixels == alternate.data());
 #endif
             assert(emulator.Execute(nullptr,&audio,&pads)>=0);
 #ifdef RG_TEST_DIRECT_RGB

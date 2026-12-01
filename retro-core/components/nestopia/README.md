@@ -3,7 +3,7 @@
 This component builds the native C++ API from the pinned
 [ashkan89/nestopia-liberto fork](https://github.com/ashkan89/nestopia-liberto),
 not its libretro frontend. The reviewed revision is
-`f1e02d12664834536edbf7352995a3d0cd1caef4`.
+`349bc90ce4963b73120104590b3d6d893c9df8ce`, which also matches libretro master.
 Retro-Go's adapter is `../../main/main_nestopia.cpp`.
 
 Initialize sources with `git submodule update --init --recursive`.
@@ -79,12 +79,13 @@ core for comparisons. The normal build enables the port on both P4 and S3.
   decoder, controller or output-format change. Eligible tested cartridge
   families with ordinary pads rasterize directly into RGB using a cached
   32-entry palette; palette RAM and encoded colors retain their original
-  semantics. `Blit` then copies the completed frame into the separate display
-  surface. Light sensors, other controllers and unsupported formats/boards
+  semantics. Clients can borrow the raster or use `Blit` to copy it into a
+  separate display surface. Light sensors, other controllers and unsupported formats/boards
   return `RESULT_NOP` and retain indexed rendering. Disabling RGB clears the
   previous screen until the next frame renders. Indexed mode is the default
   for clients that do not call this optional API.
-- P4 standard PRG-ROM reads can follow their live bank pointers directly. At
+- P4 standard PRG-ROM reads can follow their live bank pointers directly. FDS
+  uses the same path for the full $6000–$DFFF RAM window and $E000–$FFFF BIOS. At
   board reset, every address in each eligible page must match the original
   pure reader and component. Changing a reader, component or linked cheat hook
   revokes that page's permission; writer-only changes preserve it. Bank switches
@@ -98,12 +99,12 @@ core for comparisons. The normal build enables the port on both P4 and S3.
   Consecutive sprite Y misses commit their final private counters/write once;
   complete in-range copies use the original three phases directly. A corruption
   event still latches its first primary-OAM byte before copying the row.
-- Asynchronous display targets use one source framebuffer and convert only
-  when the display releases the previous frame. The display borrows that buffer
-  until consumption completes, avoiding an additional RGB copy. Conversion uses
-  `Video::Blit` after emulation and audio submission. Off/Auto waits for the
-  display to release that surface and presents every completed frame.
-  Manual frameskip still works. Other emulators retain their adaptive policy.
+- On P4, eligible games render into the existing fallback RGB surface while
+  the display borrows the core's internal raster. The adapter checks again
+  after emulation and audio submission and presents the new frame if the LCD
+  has released its source. Auto omits the submission if the source is still
+  busy. Manual 0 waits at submission and presents each frame. Indexed games
+  continue to convert with `Video::Blit` after display ownership is released.
 
 P4 continues to use the shared PPA scaler and PIE pixel conversion. Emulation
 stays on the main core and display/I2S tasks use the target's existing task
@@ -415,12 +416,11 @@ The launcher passes a file path through the app boot arguments. The native
 adapter loads the image, calls `Emulator::Execute`, submits batches of 32 kHz
 PCM and hands borrowed 256×240 little-endian RGB565 surfaces with 512-byte
 pitch to the display task. The P4 emulation task owns the machine on CPU 0.
-For compatible Nestopia games on async targets, the display worker borrows
-the core raster itself. The previous intermediate frame was measured in
-PSRAM in a P4 capture. During a busy LCD transfer, Auto continues CPU, PPU
-and APU execution and suppresses writes into the borrowed raster. It still
-checks sprite zero and executes mapper callbacks. Light-sensor controllers
-keep the indexed render path. The default S3 Nofrendo backend alternates
+For compatible Nestopia games on P4, the display worker borrows the internal
+raster or the existing fallback surface. The fallback can be in PSRAM. It
+allows the PPU to finish a new frame while the LCD reads the internal raster.
+Auto continues CPU, PPU and APU execution on frames where it omits video.
+Light-sensor controllers keep the indexed render path. The default S3 Nofrendo backend alternates
 its two indexed surfaces and borrows the completed one without a snapshot
 copy. Auto may drop the submission while the most recent frame is still
 borrowed.
@@ -439,6 +439,7 @@ scaling in the smooth mode.
 | --- | --- |
 | [Retro-Go Nofrendo adapter](https://github.com/ducalex/retro-go/blob/4ced120669750ca7228fd0414211430c1d923166/retro-core/main/main_nes.c) | Keep normal launcher and state handlers, submit rotating or borrowed surfaces and batch PCM. |
 | [Nestopia libretro adapter](https://github.com/libretro/nestopia/blob/39e4b456cea6f5e962ce3e65bcdcd7313711a905/libretro/libretro.cpp) | Use core clock ratios for the region and follow the core's audio output count. The native frontend uses 32 kHz directly with I2S and has no frontend resampler. It avoids the upstream frontend's optional software NTSC filter. |
+| [Retro-Go gpSP RV32 backend](../../../gbsp/components/gpsp/core/riscv/README.md) | Keep memory-mapped I/O on callbacks and use a direct path for verified program-memory reads. gpSP emits RV32 for ARM and Thumb blocks. Nestopia's 6502 execution has different cycle, DMA and mapper semantics. |
 | [tangstoney P4 Nofrendo adapter](https://github.com/tangstoney/esp32p4-nesemu/blob/7baf1171ff83aca5b0a526cd3143560660601731/main/nofrendo-esp32p4/osd_p4.c) | Separate emulation from panel delivery. The MIPI-DSI port with an embedded ROM and a different core and audio rate has a different scanout and memory budget. |
 | [RetroESP32-P4 NES app](https://github.com/giltal/RetroESP32-P4/blob/af143812f704bff5f76afc5407b6134e7ea0561d/apps/nes/main/main.c) | Keep ROM selection in the launcher, the game loop in the emulator app, and reboot to the launcher on exit. |
 | [FCEUmm disk and IRQ](https://github.com/libretro/libretro-fceumm/blob/fb919fb6fa881aaa6279b765d480220579e5c606/src/fds.c), [FDS APU](https://github.com/libretro/libretro-fceumm/blob/fb919fb6fa881aaa6279b765d480220579e5c606/src/fds_apu.c) | Batch idle timer clocks and keep disk data resident. Nestopia's event clocks, mount delays and sound implementation define the compatibility reference. |

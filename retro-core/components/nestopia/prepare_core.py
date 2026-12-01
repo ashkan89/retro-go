@@ -102,7 +102,7 @@ def prepare_apu_division(source, changes):
 
 
 def prepare_read_banks(source, changes):
-    """Bypass only verified pure PRG readers; mapping writes revoke permission."""
+    """Bypass only verified pure program-memory readers; remaps revoke permission."""
     port = (source / 'NstIoPort.hpp').read_text()
     port = replace(port, '\t\t\tclass Port', '            typedef const byte* const* ReadBank;\n\n\t\t\tclass Port')
     port = replace(port, '\t\t\t\tWriter writer;', '\t\t\t\tWriter writer;\n                ReadBank* readBank;')
@@ -128,14 +128,14 @@ def prepare_read_banks(source, changes):
     cpu = changes['NstCpu.hpp']
     cpu = replace(cpu, '#define NST_CPU_H', '#define NST_CPU_H\n#define RG_NESTOPIA_READ_BANK_SUPPORTED 1')
     cpu = replace(cpu, 'std::unique_ptr<IoMap> mapStorage;',
-                  'Io::ReadBank readBanks[128] = {};\n\t\t\tstd::unique_ptr<IoMap> mapStorage;')
+                  'Io::ReadBank readBanks[(0x10000-0x6000)/256] = {};\n\t\t\tstd::unique_ptr<IoMap> mapStorage;')
     cpu = replace(cpu, 'uint PeekBus(uint address);', 'NST_FORCE_INLINE uint PeekMapped(uint) const;\n\t\t\tuint PeekBus(uint address);')
-    cpu = replace(cpu, 'Io::Port& Map(Address address)', '''// Register only pure standard PRG readers. Each page is verified in full.
+    cpu = replace(cpu, 'Io::Port& Map(Address address)', '''// Register only pure program-memory readers. Each page is verified in full.
             void MapReadBank(uint,uint,void*,Io::Port::ReadFunction,Io::ReadBank);
             uint GetDirectReadPageCount() const
             {
                 uint count=0;
-                for (uint i=0; i<128; ++i) count += readBanks[i] != NULL;
+                for (Io::ReadBank bank : readBanks) count += bank != NULL;
                 return count;
             }
 
@@ -144,8 +144,8 @@ def prepare_read_banks(source, changes):
     cpu = changes['NstCpu.cpp']
     cpu = replace(cpu, ': Io::Map<SIZE_64K>( cpu, peek, poke ) {}', ''': Io::Map<SIZE_64K>( cpu, peek, poke )
         {
-            for (uint i=0x8000; i<0x10000; ++i)
-                ports[i].BindReadBank(&cpu->readBanks[(i-0x8000) >> 8]);
+            for (uint i=0x6000; i<0x10000; ++i)
+                ports[i].BindReadBank(&cpu->readBanks[(i-0x6000) >> 8]);
         }''')
     if cpu.count('map.Peek8( address )') != 2:
         raise ValueError('Direct PRG read anchors changed')
@@ -155,20 +155,20 @@ def prepare_read_banks(source, changes):
     anchor = 'RG_NES_CPU_HOT uint Cpu::PeekBus(const uint address)'
     cpu = replace(cpu, anchor, '''void Cpu::MapReadBank(uint first,uint last,void* component,Io::Port::ReadFunction reader,Io::ReadBank bank)
         {
-            NST_ASSERT(first>=0x8000 && last<=0xFFFF && !(first&255) && (last&255)==255);
+            NST_ASSERT(first>=0x6000 && last<=0xFFFF && !(first&255) && (last&255)==255);
             for (uint page=first; page<=last; page+=256)
             {
                 bool standard=true;
                 for (uint i=0; i<256; ++i)
                     if (!map[page+i].IsReader(component,reader)) { standard=false; break; }
-                readBanks[(page-0x8000) >> 8] = standard ? bank : NULL;
+                readBanks[(page-0x6000) >> 8] = standard ? bank : NULL;
             }
         }
 
         NST_FORCE_INLINE uint Cpu::PeekMapped(uint address) const
         {
-            if (uint(address-0x8000)<0x8000)
-                if (Io::ReadBank bank=readBanks[(address-0x8000) >> 8])
+            if (uint(address-0x6000)<0xA000)
+                if (Io::ReadBank bank=readBanks[(address-0x6000) >> 8])
                     return (*bank)[address & 0x1FFF];
             return map.Peek8(address);
         }
@@ -188,19 +188,19 @@ def prepare_read_banks(source, changes):
     # FDS program RAM and BIOS are fixed arrays. Keep their page references
     # live and use the same reader verification/invalidation as cartridge PRG.
     fds_header = (source / 'NstFds.hpp').read_text()
-    fds_header = replace(fds_header, '\t\t\tRam ram;', '\t\t\tRam ram;\n            const byte* directReadPages[4];')
+    fds_header = replace(fds_header, '\t\t\tRam ram;', '\t\t\tRam ram;\n            const byte* directReadPages[5];')
     changes['NstFds.hpp'] = fds_header
     fds = changes['NstFds.cpp']
     fds = replace(fds, '\t\t\tbool Available() const', '            const byte* GetRomData() const { return rom; }\n\n\t\t\tbool Available() const')
     anchor = '\t\t\tcpu.Map( 0xE000, 0xFFFF ).Set( &bios, &Bios::Peek_Rom, &Bios::Poke_Nop );'
     fds = replace(fds, anchor, anchor + '''
-            for (uint i=0; i<3; ++i)
+            for (uint i=0; i<4; ++i)
             {
-                directReadPages[i]=ram.mem+(i+1)*SIZE_8K;
-                cpu.MapReadBank(0x8000+i*SIZE_8K,0x9FFF+i*SIZE_8K,&ram,&Ram::Peek_Ram,directReadPages+i);
+                directReadPages[i]=ram.mem+i*SIZE_8K;
+                cpu.MapReadBank(0x6000+i*SIZE_8K,0x7FFF+i*SIZE_8K,&ram,&Ram::Peek_Ram,directReadPages+i);
             }
-            directReadPages[3]=bios.GetRomData();
-            cpu.MapReadBank(0xE000,0xFFFF,&bios,&Bios::Peek_Rom,directReadPages+3);''')
+            directReadPages[4]=bios.GetRomData();
+            cpu.MapReadBank(0xE000,0xFFFF,&bios,&Bios::Peek_Rom,directReadPages+4);''')
     fds = replace(fds, '#include "NstFds.hpp"', '''#include "NstFds.hpp"
 #if defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_IDF_TARGET_ESP32P4 && CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 #define RG_NES_FDS_HOT IRAM_ATTR
@@ -216,11 +216,11 @@ def prepare_rgb_output(source, changes):
     """Optional RGB raster output; the original indexed mode remains the default."""
     screen = changes['NstVideoScreen.hpp']
     screen = replace(screen, 'Pixel pixels[uint(PIXELS)+PIXELS_PADDING];',
-                     'Pixel pixels[uint(PIXELS)+PIXELS_PADDING];\n\t\t\t\tbool rgbPixels;')
+                     'Pixel storage[uint(PIXELS)+PIXELS_PADDING];\n\t\t\t\tPixel* pixels;\n\t\t\t\tbool rgbPixels;')
     changes['NstVideoScreen.hpp'] = screen
     screen = (source / 'NstVideoScreen.cpp').read_text()
-    screen = replace(screen, 'Screen::Screen()\n\t\t\t{', 'Screen::Screen()\n\t\t\t: rgbPixels(false)\n\t\t\t{')
-    screen = replace(screen, 'Pixel(0)', 'Pixel(rgbPixels ? palette[0] : 0)')
+    screen = replace(screen, 'Screen::Screen()\n\t\t\t{', 'Screen::Screen()\n\t\t\t: pixels(storage), rgbPixels(false)\n\t\t\t{')
+    screen = replace(screen, 'sizeof(array(pixels)), Pixel(0)', 'PIXELS + PIXELS_PADDING, Pixel(rgbPixels ? palette[0] : 0)')
     changes['NstVideoScreen.cpp'] = screen
 
     ppu = changes['NstPpu.hpp']
@@ -230,7 +230,7 @@ def prepare_rgb_output(source, changes):
     ppu = replace(ppu, 'void UpdatePalette();', 'void UpdatePalette();\n\t\t\tNST_FORCE_INLINE void StorePalette(uint,word);')
     ppu = replace(ppu, 'void EnableCpuSynchronization();',
                   'void SetFrameWrites(bool enabled) { output.writePixels = enabled; }\n'
-                  '\t\t\tvoid SetRgbOutput(bool);\n\t\t\tvoid EnableCpuSynchronization();')
+                  '\t\t\tvoid SetRgbOutput(bool);\n\t\t\tvoid SetRgbFrameBuffer(word*);\n\t\t\tvoid EnableCpuSynchronization();')
     changes['NstPpu.hpp'] = ppu
     ppu = changes['NstPpu.cpp']
     ppu = replace(ppu, ': pixels(p) {}', ': pixels(p), renderPalette(palette), writePixels(true) {}')
@@ -264,6 +264,7 @@ def prepare_rgb_output(source, changes):
                 // Mode changes are only prepared between frames. A raw-screen
                 // observer starts from black until the next frame is rendered.
                 screen.rgbPixels = false;
+                output.pixels = screen.pixels = screen.storage;
                 screen.Clear();
             }
             screen.rgbPixels = enable;
@@ -271,6 +272,18 @@ def prepare_rgb_output(source, changes):
                 for (uint i=0; i<Palette::SIZE; ++i)
                     output.rgbPalette[i] = word(screen.palette[output.palette[i]]);
             output.renderPalette = enable ? output.rgbPalette : output.palette;
+        }
+
+        void Ppu::SetRgbFrameBuffer(word* pixels)
+        {
+            word* const target = pixels ? pixels : screen.storage;
+            if (screen.rgbPixels && target != screen.pixels)
+            {
+                output.pixels = screen.pixels = target;
+                // The boot frame may return before the first visible scanline.
+                if (cycles.hClock == HCLOCK_BOOT)
+                    screen.Clear();
+            }
         }
 
         void Ppu::UpdatePalette()
@@ -329,6 +342,9 @@ def prepare_rgb_output(source, changes):
     api = replace(api, '#define NST_API_VIDEO_H', '#define NST_API_VIDEO_H\n#define RG_NESTOPIA_RGB_OUTPUT_SUPPORTED 1')
     api = replace(api, 'Result Blit(Output& output) throw();',
                   'Result PrepareRgbFrame(bool enable=true) throw();\n'
+                  '\t\t\t// Select a writable RGB surface between frames. It must hold 256*240+8 words.\n'
+                  '\t\t\t// NULL restores the owned raster. The caller retains the alternate buffer.\n'
+                  '\t\t\tvoid SetRgbFrameBuffer(word* pixels) throw();\n'
                   '\t\t\tword* GetRgbFrame() throw();\n'
                   '\t\t\tvoid SetFrameWrites(bool enabled) throw();\n'
                   '\t\t\tResult Blit(Output& output) throw();')
@@ -364,6 +380,11 @@ def prepare_rgb_output(source, changes):
         {
             auto& screen = emulator.ppu.GetScreen();
             return screen.rgbPixels ? screen.pixels : NULL;
+        }
+
+        void Video::SetRgbFrameBuffer(word* pixels) throw()
+        {
+            emulator.ppu.SetRgbFrameBuffer(pixels);
         }
 
         void Video::SetFrameWrites(bool enabled) throw()
