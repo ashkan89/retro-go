@@ -1,0 +1,9 @@
+[scheme:snes9x_full_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:snes9x_full]
+archive: libsnes9x-full.a
+entries:
+    * (snes9x_full_bss)

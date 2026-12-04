@@ -1,0 +1,165 @@
+"""Execute generated 65C816 translations on QEMU's bare-metal RV32 machine."""
+
+import argparse
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--cxx", default="riscv32-esp-elf-g++")
+parser.add_argument("--qemu", default="qemu-system-riscv32")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+temp = TemporaryDirectory(prefix="snes9x-rv32-")
+work = Path(temp.name)
+core = root / "retro-core/components/snes9x-full"
+
+(work / "esp_cache.h").write_text("""
+#include <stddef.h>
+#define ESP_OK 0
+#define ESP_CACHE_MSYNC_FLAG_DIR_C2M 1
+#define ESP_CACHE_MSYNC_FLAG_DIR_M2C 2
+#define ESP_CACHE_MSYNC_FLAG_TYPE_DATA 4
+#define ESP_CACHE_MSYNC_FLAG_TYPE_INST 8
+static int cache_calls;
+static int cache_error;
+inline int esp_cache_msync(void *, size_t, int) { ++cache_calls; return cache_error; }
+""")
+(work / "esp_heap_caps.h").write_text("""
+#include <stddef.h>
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+alignas(64) static unsigned char exec_memory[160 * 1024];
+inline void *heap_caps_aligned_alloc(size_t, size_t, unsigned) { return exec_memory; }
+""")
+(work / "start.S").write_text("""
+.section .text.start, "ax"
+.global _start
+_start:
+    la sp, stack_top
+    call test_main
+1:  j 1b
+""")
+(work / "test.ld").write_text("""
+ENTRY(_start)
+SECTIONS {
+    . = 0x80000000;
+    .text : { *(.text.start) *(.text*) }
+    .rodata : { *(.rodata*) *(.srodata*) }
+    .data : { *(.data*) *(.sdata*) }
+    .bss : { *(.bss*) *(.sbss*) *(COMMON) }
+    . = ALIGN(16);
+    . += 65536;
+    stack_top = .;
+}
+""")
+(work / "test.cpp").write_text("""
+#include "snes9x.h"
+#include "65c816.h"
+#include "memmap.h"
+#include "cpuexec.h"
+#include "rv32_jit.inc"
+
+SRegisters Registers;
+SICPU ICPU;
+SCPUState CPU;
+STimings Timings;
+SSettings Settings;
+CMemory Memory;
+uint8 OpenBus;
+static uint8 rom[4096];
+
+static void check(bool passed, unsigned id)
+{
+    if (!passed)
+        *reinterpret_cast<volatile unsigned *>(0x100000) = (id << 16) | 0x3333;
+}
+
+static bool run(unsigned pc, unsigned mode)
+{
+    Registers.PCw = pc;
+    Registers.P.W = mode;
+    CPU.Cycles = 0;
+    return rg_snes_run_rv32_block(rom[pc]);
+}
+
+extern "C" void test_main()
+{
+    // 16-bit LDA #$ffff, INC A, LDX #$8000, DEX, LDA #$0001, SEC.
+    const unsigned code[] = {0xa9, 0xff, 0xff, 0x1a, 0xa2, 0, 0x80, 0xca, 0xa9, 1, 0, 0x38};
+    for (unsigned i = 0; i < sizeof(code) / sizeof(*code); ++i)
+        rom[i] = code[i];
+    // 8-bit LDA #$00, DEC A, LDY #$ff, INY, CLV, SED.
+    const unsigned code8[] = {0xa9, 0, 0x3a, 0xa0, 0xff, 0xc8, 0xb8, 0xf8};
+    for (unsigned i = 0; i < sizeof(code8) / sizeof(*code8); ++i)
+        rom[32 + i] = code8[i];
+    rom[64] = 0xa9; rom[65] = 0xff; rom[66] = 0x7f; rom[67] = 0x1a;
+    rom[96] = 0xa9; rom[97] = 0x00; rom[98] = 0x00; rom[99] = 0x3a;
+    rom[128] = 0xa9; rom[129] = 0x42; // Next opcode is unsupported.
+    rom[160] = rom[161] = 0xea;
+    const unsigned logic[] = {0xa9, 0x34, 0x12, 0x09, 0x00, 0x80,
+                              0x29, 0xff, 0x80, 0x49, 0x11, 0x08, 0xaa, 0xa8};
+    for (unsigned i = 0; i < sizeof(logic) / sizeof(*logic); ++i)
+        rom[192 + i] = logic[i];
+    rom[224] = 0x8a; rom[225] = 0x9b; rom[226] = 0xbb; rom[227] = 0xba;
+    rom[4094] = rom[4095] = 0xea;
+    CPU.PCBase = Memory.ROM = rom;
+    Memory.CalculatedSize = sizeof(rom);
+    CPU.NextEvent = Timings.NextIRQTimer = 255;
+    CPU.MemSpeed = 8;
+    check(run(0, 0), 1);
+    check(Registers.PCw == 12 && CPU.Cycles == 114, 2);
+    check(Registers.A.W == 1 && Registers.X.W == 0x7fff && OpenBus == 0, 3);
+    check(ICPU._Carry == 1 && ICPU._Zero == 1 && ICPU._Negative == 0, 4);
+    check(cache_calls == 2 && run(0, 0) && cache_calls == 2, 5);
+    CPU.NextEvent = 114;
+    check(!run(0, 0) && CPU.Cycles == 0 && Registers.PCw == 0, 6);
+    CPU.NextEvent = 255;
+    CPU.NMIPending = TRUE;
+    Timings.NMITriggerPos = 70;
+    check(!run(0, 0), 7);
+    CPU.NMIPending = FALSE;
+    Timings.NextIRQTimer = 80;
+    check(!run(0, 0), 8);
+    Timings.NextIRQTimer = 255;
+    CPU.IRQLine = TRUE;
+    check(!run(0, 0), 9);
+    CPU.IRQLine = FALSE;
+    Registers.A.W = 0x5501;
+    ICPU._Overflow = 1;
+    check(run(32, Emulation | MemoryFlag | IndexFlag), 10);
+    check(Registers.A.W == 0x55ff && Registers.Y.W == 0 && OpenBus == 0xff, 11);
+    check(ICPU._Zero == 0 && ICPU._Negative == 0 &&
+          ICPU._Overflow == 0 && CheckDecimal() && CPU.Cycles == 88, 12);
+    check(run(64, 0) && Registers.A.W == 0x8000 && ICPU._Negative == 0x80 &&
+          ICPU._Zero != 0, 13);
+    check(run(96, 0) && Registers.A.W == 0xffff && ICPU._Negative == 0xff, 14);
+    check(!run(128, 0) && !run(4094, 0), 15);
+    Settings.SA1 = TRUE;
+    check(!run(0, 0), 16);
+    Settings.SA1 = FALSE;
+    check(run(192, 0) && Registers.A.W == 0x8825 && Registers.X.W == 0x8825 &&
+          Registers.Y.W == 0x8825 && OpenBus == 0x08 && CPU.Cycles == 124, 17);
+    Registers.A.W = 0x55aa;
+    Registers.X.W = 0x0080;
+    Registers.Y.W = 0;
+    Registers.S.W = 0x01f0;
+    check(run(224, MemoryFlag | IndexFlag) && Registers.A.W == 0x5580 &&
+          Registers.X.W == 0x00f0 && Registers.Y.W == 0x0080 && ICPU._Negative == 0xf0, 18);
+    cache_error = 1;
+    check(!run(160, 0) && disabled && !run(0, 0), 19);
+    *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;
+}
+""")
+
+elf = work / "jit-test.elf"
+subprocess.run([
+    args.cxx, "-march=rv32imac_zicsr_zifencei", "-mabi=ilp32", "-msmall-data-limit=0",
+    "-O2", "-std=c++23", "-DHAVE_STDINT_H", "-D__BYTE_ORDER=__BYTE_ORDER__", "-fno-exceptions", "-fno-rtti",
+    "-ffunction-sections", "-fdata-sections", "-nostdlib", "-Wl,--gc-sections",
+    "-I", work, "-I", core, "-I", core / "upstream", "-T", work / "test.ld",
+    work / "start.S", work / "test.cpp", "-o", elf,
+], check=True)
+subprocess.run([args.qemu, "-machine", "virt", "-bios", "none", "-nographic", "-kernel", elf],
+               timeout=15, check=True)
+print("Snes9x RV32 JIT passed native execution, register-width, status and timing tests")

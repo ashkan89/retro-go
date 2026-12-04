@@ -12,4 +12,23 @@ config RG_NES_EMULATOR_NOFRENDO
 
 endchoice
 
+choice RG_SNES_EMULATOR
+    prompt "SNES emulator"
+    default RG_SNES_EMULATOR_FULL if IDF_TARGET_ESP32P4
+    default RG_SNES_EMULATOR_LEGACY
+
+config RG_SNES_EMULATOR_FULL
+    bool "Snes9x (full)"
+    depends on IDF_TARGET_ESP32P4
+
+config RG_SNES_EMULATOR_LEGACY
+    bool "Snes9x (legacy)"
+
+endchoice
+
+config RG_SNES_RV32_JIT
+    bool "Snes9x 65C816 RV32 JIT"
+    depends on RG_SNES_EMULATOR_FULL && SPIRAM_XIP_FROM_PSRAM && !SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION
+    default y
+
 endmenu

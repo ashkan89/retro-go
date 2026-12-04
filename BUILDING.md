@@ -33,9 +33,9 @@ There are generally two active git branches on retro-go:
 - `master` contains the code form the most recent release and is usually tested and known to be working
 - `dev` contains code in development that will be merged to master upon the next release and is often untested
 
-`git clone --recurse-submodules -b <branch> https://github.com/ashkan89/retro-go/`
+`git clone -b <branch> https://github.com/ashkan89/retro-go/`
 
-For an existing checkout, run `git submodule update --init --recursive`.
+From the checkout, run `git submodule update --init` to fetch the emulator cores.
 The experimental Nestopia backend uses the pinned revision of
 [ashkan89/nestopia-liberto](https://github.com/ashkan89/nestopia-liberto).
 Select the NES backend under **Retro-Go > NES emulator** in menuconfig.
@@ -46,6 +46,41 @@ Only the selected NES core is compiled. Nestopia states are incompatible with
 Nofrendo states; use separate state slots when switching backends. Battery RAM,
 EEPROM and FDS patches use separate `.nestopia.*` files alongside SRAM saves and
 are written on normal exit. Abrupt power loss cannot flush these files.
+
+### SNES on ESP32-P4 and ESP32-S3
+
+Both P4 display targets select the full [Snes9x fork](https://github.com/ashkan89/snes9x)
+for the existing Super Nintendo launcher entry. The fork is pinned as a submodule.
+ESP32-S3 continues to use the legacy Snes9x core. To build the legacy core on P4,
+select **Retro-Go > SNES emulator > Snes9x (legacy)** in menuconfig. Use separate
+save-state slots for the two cores because they use different snapshot formats.
+On the stock ten-button P4 handheld, hold Menu with Start, Select, B, or A
+for SNES X, Y, L, or R respectively.
+
+The full core's RV32 JIT translates short sequences of 65C816 immediate loads,
+bitwise operations, register transfers, increments, decrements, and flag operations
+from cartridge ROM.
+Snes9x's interpreter handles the rest of the instruction set, SRAM or WRAM code,
+and the SA-1 and BS-X paths. The JIT uses a 160 KiB executable PSRAM cache and
+stops before scheduled IRQ, NMI, and horizontal events. The P4 retro-core defaults
+allow the executable PSRAM arena, as gpSP does in its own app. Disable **Snes9x
+65C816 RV32 JIT** in menuconfig for interpreter-only comparisons.
+With the ESP RISC-V compiler and QEMU on PATH, run `python tools/test_snes_rv32.py`
+to exercise the generated instructions and event guards.
+
+The full core increases the size of the P4 `retro-core` app. When upgrading an
+installation with a smaller app partition, use a new target image so its
+partition table reserves enough room for the binary.
+
+### Other emulator cores
+
+| Systems | ESP32-P4 | ESP32-S3 |
+| --- | --- | --- |
+| NES / Famicom Disk System | Nestopia, with a direct mapped-memory read path | Nofrendo |
+| Game Boy Advance | gpSP ARM/Thumb-to-RV32 JIT with interpreter fallback | gpSP ARM7 interpreter on supported N16R8 targets |
+| Game Boy / Color, PC Engine, Game & Watch, Master System / Game Gear / ColecoVision, Lynx | gnuboy, PCE-Go, GW Emulator, SMS Plus, Handy | Same cores |
+| Mega Drive / Genesis, MSX, ZX Spectrum, Atari 2600, Atari 7800 | Gwenesis, fMSX, Spectrum, Stella, ProSystem | Same cores |
+| Doom | PrBoom source port | PrBoom source port |
 
 
 ## rg_tool.py

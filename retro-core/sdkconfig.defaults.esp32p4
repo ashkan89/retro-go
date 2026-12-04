@@ -1,0 +1,2 @@
+# The full Snes9x core emits code into its PSRAM arena, as gpSP does.
+# CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION is not set

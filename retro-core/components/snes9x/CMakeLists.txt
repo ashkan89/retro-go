@@ -1,3 +1,8 @@
+if(CONFIG_RG_SNES_EMULATOR_FULL)
+    idf_component_register()
+    return()
+endif()
+
 set(COMPONENT_SRCDIRS "src")
 set(COMPONENT_ADD_INCLUDEDIRS ".")
 set(COMPONENT_REQUIRES "retro-go")
