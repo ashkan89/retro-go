@@ -527,7 +527,7 @@ Other storage limits found during the review:
 | fmsx: MSX | core refresh/UPeriod and batched stereo audio | retain core-specific scheduling |
 | prboom-go: Doom | game tic clock, asynchronous mixer/output and display ownership | retain independent simulation/render clocks |
 | retro-legacy: Atari 7800 / Spectrum | core step, audio-paced producer and display availability | retain presentation skipping without skipping audio |
-| gbsp: GBA | interpreter on S3; RV32 JIT and ROM paging on P4 | retain executable-cache publication and ROM reserve |
+| gbsp: GBA | Xtensa LX7 on S3 and RV32 on P4, with interpreter fallback and ROM paging | retain executable-cache publication and ROM reserve |
 
 Emulator main tasks use CPU0; display/SPI completion and audio workers use
 CPU1. Audio priority 9 exceeds SPI reclamation 7 and rendering 6; input is 6,
@@ -605,8 +605,8 @@ string is corrected to `dio`, as required by IDF for booting QIO flash; the
 prevents the build tool repeatedly deleting valid builds because generated
 SDK settings disagree with those legacy defaults.
 
-N16R8 includes the experimental GBA interpreter with a separate 2 MiB app
-partition; GBA opts out of XiP to preserve its PSRAM ROM cache. N8R2 has neither
+N16R8 includes GBA with a separate 2 MiB app partition. The app opts out of
+firmware XiP to preserve PSRAM for its ROM cache and Xtensa JIT. N8R2 has neither
 flash space for that additional partition nor sufficient PSRAM for this port's
 runtime reserve. See [GBA setup and limitations](gbsp/README.md).
 

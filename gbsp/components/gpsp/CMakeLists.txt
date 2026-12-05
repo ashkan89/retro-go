@@ -61,8 +61,12 @@ set(gpsp_core_sources
 
 
 if(IDF_TARGET STREQUAL "esp32s3")
-    # Xtensa uses the portable ARM7 interpreter, without RV32 translation caches.
     list(FILTER gpsp_core_sources EXCLUDE REGEX "core/riscv/|core/cpu_threaded\\.c")
+    option(RG_GBA_XTENSA_JIT "Enable the gpSP Xtensa LX7 JIT on ESP32-S3" ON)
+    if(RG_GBA_XTENSA_JIT)
+        list(APPEND gpsp_core_sources "core/xtensa/xtensa_codegen.c" "core/xtensa/xtensa_jit.c")
+        set(gpsp_private_requires esp_mm)
+    endif()
 elseif(NOT IDF_TARGET STREQUAL "esp32p4")
     message(FATAL_ERROR "gpSP supports ESP32-P4 and ESP32-S3 with PSRAM")
 endif()
@@ -70,7 +74,7 @@ endif()
 idf_component_register(SRCS ${gpsp_core_sources}
     INCLUDE_DIRS "core/libretro/libretro-common/include" "core/include"
     PRIV_INCLUDE_DIRS "core" "core/libretro"
-    LDFRAGMENTS "linker.lf")
+    LDFRAGMENTS "linker.lf" PRIV_REQUIRES ${gpsp_private_requires})
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FRONTEND_SUPPORTS_RGB565
     HAVE_INTTYPES_H HAVE_STDINT_H HAVE_STRINGS_H INLINE=inline __LIBRETRO__)
 if(IDF_TARGET STREQUAL "esp32p4")
@@ -82,6 +86,9 @@ if(IDF_TARGET STREQUAL "esp32p4")
         GPSP_RV32_USE_RVC=1 GPSP_RV32_USE_ZCB=0)
 else()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ROM_BUFFER_SIZE=4)
+    if(RG_GBA_XTENSA_JIT)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE GPSP_XTENSA_JIT=1)
+    endif()
 endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -Wno-error
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>

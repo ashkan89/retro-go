@@ -21,6 +21,12 @@ extern "C" {
   #include "common.h"
   #include "cpu_instrument.h"
 }
+#ifdef GPSP_XTENSA_JIT
+#include "xtensa/xtensa_jit.h"
+#if !defined(TRACE_INSTRUCTIONS) && !defined(REGISTER_USAGE_ANALYZE) && !defined(MEMORY_STATS_ANALYZE)
+#define GPSP_XTENSA_DISPATCH 1
+#endif
+#endif
 #ifdef GPSP_RV32_JIT
 #include "riscv/rv32_stub.h"
 extern "C" {
@@ -1705,6 +1711,15 @@ arm_loop:
        reg[REG_PC] &= ~0x03;
        instruction_started = true;
        opcode = readaddress32(pc_address_block, (reg[REG_PC] & 0x7FFF));
+#ifdef GPSP_XTENSA_DISPATCH
+       if (!single_instruction && !stop_at_jit && !vram_only &&
+           gpsp_xtensa_candidate(opcode, false) &&
+           gpsp_xtensa_run(pc_address_block, false, &cycles_remaining))
+       {
+          extract_flags();
+          continue;
+       }
+#endif
        condition = opcode >> 28;
 
        switch(condition)
@@ -3301,7 +3316,15 @@ thumb_loop:
        reg[REG_PC] &= ~0x01;
        instruction_started = true;
        opcode = readaddress16(pc_address_block, (reg[REG_PC] & 0x7FFF));
-
+#ifdef GPSP_XTENSA_DISPATCH
+       if (!single_instruction && !stop_at_jit && !vram_only &&
+           gpsp_xtensa_candidate(opcode, true) &&
+           gpsp_xtensa_run(pc_address_block, true, &cycles_remaining))
+       {
+          extract_flags();
+          continue;
+       }
+#endif
        #ifdef TRACE_INSTRUCTIONS
        interp_trace_instruction(reg[REG_PC], 0);
 #endif

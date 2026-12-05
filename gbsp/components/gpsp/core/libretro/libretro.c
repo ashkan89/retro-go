@@ -27,6 +27,9 @@ void gpsp_benchmark_get_last_frame(struct gpsp_benchmark_frame *frame)
 }
 #endif
 
+#if defined(GPSP_XTENSA_JIT)
+#include "../xtensa/xtensa_jit.h"
+#endif
 #if defined(GPSP_RV32_JIT)
 #include "../riscv/rv32_block_runtime.h"
 #if defined(GPSP_BENCHMARK_JIT_DETAIL)
@@ -978,6 +981,8 @@ void retro_deinit(void)
 {
 #if defined(GPSP_RV32_JIT)
    gpsp_rv32_block_deinit();
+#elif defined(GPSP_XTENSA_JIT)
+   gpsp_xtensa_deinit();
 #endif
    perf_cb.perf_log();
    memory_term();
@@ -1559,6 +1564,8 @@ bool retro_load_game(const struct retro_game_info* info)
 #if defined(GPSP_RV32_JIT)
    if (!gamepak_mini_materialized)
       gpsp_rv32_block_init();
+#elif defined(GPSP_XTENSA_JIT)
+   gpsp_xtensa_init();
 #endif
 
 #ifdef HAVE_DYNAREC
@@ -1593,6 +1600,8 @@ void retro_unload_game(void)
 {
 #if defined(GPSP_RV32_JIT)
    gpsp_rv32_block_deinit();
+#elif defined(GPSP_XTENSA_JIT)
+   gpsp_xtensa_deinit();
 #endif
    if (libretro_ff_enabled)
       set_fastforward_override(false);

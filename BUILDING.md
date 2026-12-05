@@ -77,7 +77,7 @@ partition table reserves enough room for the binary.
 | Systems | ESP32-P4 | ESP32-S3 |
 | --- | --- | --- |
 | NES / Famicom Disk System | Nestopia, with a direct mapped-memory read path | Nofrendo |
-| Game Boy Advance | gpSP ARM/Thumb-to-RV32 JIT with interpreter fallback | gpSP ARM7 interpreter on supported N16R8 targets |
+| Game Boy Advance | gpSP ARM/Thumb-to-RV32 JIT with interpreter fallback | gpSP ARM/Thumb-to-Xtensa LX7 JIT with interpreter fallback on supported N16R8 targets |
 | Game Boy / Color, PC Engine, Game & Watch, Master System / Game Gear / ColecoVision, Lynx | gnuboy, PCE-Go, GW Emulator, SMS Plus, Handy | Same cores |
 | Mega Drive / Genesis, MSX, ZX Spectrum, Atari 2600, Atari 7800 | Gwenesis, fMSX, Spectrum, Stella, ProSystem | Same cores |
 | Doom | PrBoom source port | PrBoom source port |

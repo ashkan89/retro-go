@@ -233,7 +233,7 @@ void app_main(void)
     // Leave room for both 2 MiB JIT arenas, core state, savestates and UI.
     const unsigned reserve_mib = 8, max_rom_mib = 24;
 #else
-    // No JIT arenas on S3; leave room for core state, savestates and UI.
+    // Leave room for core state, the Xtensa code cache, savestates and UI.
     const unsigned reserve_mib = 3, max_rom_mib = 4;
     RG_ASSERT(free_psram >= (reserve_mib + 1) * mib,
               "GBA needs at least 4 MiB free PSRAM");

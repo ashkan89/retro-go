@@ -14,15 +14,15 @@ python rg_tool.py --target esp32-p4-n16r32-st7796 build gbsp
 ```
 
 Both P4 targets and all four ESP32-S3-N16R8 display targets include this eighth
-app by default. P4 uses the RV32 JIT; S3 uses the portable ARM7 interpreter.
-The S3 build is experimental: compilation does not establish playable speed or
-game compatibility. There is no Xtensa JIT in this core.
+app by default. P4 uses the RV32 JIT. S3 uses an Xtensa LX7 JIT for supported
+ARM and Thumb cartridge blocks and the ARM7 interpreter for the rest.
 Its 2 MiB partition follows retro-legacy, leaving existing app offsets intact.
 Installing it for the first time also requires the updated partition table.
 
-For example, build the complete N16R8 image with:
+For example, build the GBA app or the complete N16R8 image with:
 
 ```
+python rg_tool.py --target esp32-s3-n16r8-ili9341 build gbsp
 python rg_tool.py --target esp32-s3-n16r8-ili9341 --release-build build-img
 ```
 
@@ -56,8 +56,21 @@ The source renderer uses -O3; the P4 PPA handles compatible filtered RGB565
 scaling, including the exact 240x160 to 480x320 GBA upscale. Unsupported geometry
 or nearest-neighbour filtering uses the software renderer.
 
-S3 uses software scaling and no executable JIT heap. GBA disables the N16R8
-board's usual PSRAM XiP option so ROM caching and save states retain headroom.
+S3 uses software scaling. The Xtensa JIT allocates 128 KiB of PSRAM for code
+and 16 KiB of internal RAM for the block lookup table. It publishes code
+through the ESP32-S3 instruction-bus alias of the PSRAM allocation. GBA
+disables the board's usual PSRAM XiP option for the firmware to retain headroom
+for ROM caching and save states.
+The S3 JIT translates frequently visited cartridge arithmetic, shifts,
+direct branches and same-page ROM literal loads. BIOS and RAM code, general
+memory accesses and other guest instructions use the interpreter. If the code
+cache cannot be allocated or published, gpSP continues in the interpreter. Configure
+`-DRG_GBA_XTENSA_JIT=OFF` for an interpreter-only S3 build or an A/B benchmark.
+
+The [Xtensa differential tests](components/gpsp/core/tests/xtensa-jit) compare
+emitted blocks against the interpreter on ESP32-S3. Build the test app with
+`idf.py -C gbsp/components/gpsp/core/tests/xtensa-jit -DIDF_TARGET=esp32s3 build`.
+
 Use raw `.gba` files on S3; ZIP extraction requires the whole uncompressed ROM
 to fit in available RAM. L/R need a USB controller or additional configured GPIO
 buttons on these DIY boards too.
@@ -66,13 +79,13 @@ The hardware smoke test executed 121 native RV32 blocks and passed framebuffer r
 and state restoration on the v1.3 board. To repeat it, explicitly configure
 `idf.py -C gbsp -DRG_GBA_SELFTEST=ON app`; the test uses an original ARM7
 program with no copyrighted cartridge header. Restore `RG_GBA_SELFTEST=OFF`
-before building a release image. A small core status probe was added to verify
-that native JIT blocks executed; other vendored core sources are unchanged.
+before building a release image. A core status probe verifies
+that native RV32 blocks executed.
 The original v1.3 P4 does not run the upstream `bexti` stub instruction. This
 port disables Zba/Zbb/Zbs/Zcb instruction selection and retains RV32 JIT/RVC;
 do not enable those newer ISA options from another board's configuration.
-Exactly 1 MiB mirrored mini-ROMs retain upstream's interpreter compatibility
-path. The smoke-test cartridge is 256 KiB so it exercises the native JIT.
+Exactly 1 MiB mirrored mini-ROMs retain the RV32 interpreter compatibility
+path. The smoke-test cartridge is 16 MiB.
 
 References reviewed:
 
