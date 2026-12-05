@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-typedef unsigned (*gpsp_xtensa_native)(volatile u32 *regs);
+typedef unsigned (*gpsp_xtensa_native)(volatile u32 *regs, unsigned iterations);
 
 struct gpsp_xtensa_block
 {
@@ -71,18 +71,24 @@ static inline bool gpsp_xtensa_run(const u8 *page, bool thumb, s32 *cycles)
       cheat_master_hook - pc < span)
     return false;
 
-  u32 next_pc;
-  do
+  s32 branch_wait = ws_cyc_nseq[region][!thumb];
+  unsigned iterations = 1;
+  bool self_loop = block->target == pc;
+  if (self_loop && idle_loop_target_pc != pc && total + branch_wait > 0)
   {
-    bool taken = block->run(reg);
-    next_pc = taken ? block->target : pc + span;
-    *cycles -= total;
-    /* Thumb conditional branches pay the nonsequential cost either way. */
-    if (taken || (thumb && block->target))
-      *cycles -= ws_cyc_nseq[region][!thumb];
-    if (next_pc == idle_loop_target_pc && *cycles > 0)
-      *cycles = 0;
-  } while (next_pc == pc && *cycles > before_last);
+    iterations += (unsigned)(*cycles - before_last - 1) / (total + branch_wait);
+  }
+  unsigned result = block->run(reg, iterations);
+  bool taken = result & 1;
+  unsigned executed = iterations - (result >> 1);
+  u32 next_pc = taken ? block->target : pc + span;
+  *cycles -= (s32)executed * total;
+  /* Earlier native iterations all took the branch. Thumb pays the
+   * nonsequential cost even when its final conditional branch falls through. */
+  if (block->target)
+    *cycles -= (s32)(executed - (!taken && !thumb)) * branch_wait;
+  if (next_pc == idle_loop_target_pc && *cycles > 0)
+    *cycles = 0;
   reg[REG_PC] = next_pc;
   return true;
 }

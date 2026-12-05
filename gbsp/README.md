@@ -67,6 +67,14 @@ memory accesses and other guest instructions use the interpreter. If the code
 cache cannot be allocated or published, gpSP continues in the interpreter. Configure
 `-DRG_GBA_XTENSA_JIT=OFF` for an interpreter-only S3 build or an A/B benchmark.
 
+On S3, hot timer, IRQ, audio and scanline entry points run from IRAM, and the
+guest register file lives in internal RAM. Generated blocks share PSRAM cache
+lines and use 16-bit Xtensa encodings where possible. A loop whose branch
+returns to its block entry can run multiple iterations in one native call,
+keeping frequently used guest registers live until a branch exit or scheduler
+boundary. These optimizations follow the findings in the
+[reference Xtensa dynarec](https://github.com/ashkan89/xtensa-68000-dynarec/blob/7c38b859c3d8ea35462175752137fd075292bc1a/docs/performance.md).
+
 The [Xtensa differential tests](components/gpsp/core/tests/xtensa-jit) compare
 emitted blocks against the interpreter on ESP32-S3. Build the test app with
 `idf.py -C gbsp/components/gpsp/core/tests/xtensa-jit -DIDF_TARGET=esp32s3 build`.

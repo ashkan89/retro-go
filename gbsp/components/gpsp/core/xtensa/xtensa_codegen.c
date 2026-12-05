@@ -2,9 +2,10 @@
 #include "xtensa_codegen.h"
 #include "common.h"
 
-/* Xtensa windowed ABI. The generated function is a leaf taking reg[] in a2
- * and returning whether its terminating guest branch was taken in a2. */
-enum { STATE = 2, PSR, LEFT, RIGHT, RESULT, TEMP, AUX, NZ, TAKEN };
+/* Xtensa windowed ABI. The leaf receives reg[] in a2 and the maximum
+ * iteration count in a3. It returns the unused count and the branch outcome. */
+enum { STATE = 2, PSR, LEFT, RIGHT, RESULT, TEMP, AUX, NZ, TAKEN,
+       GUEST_R0, GUEST_R1, GUEST_R2, ITERATIONS };
 enum { AND = 0x10, OR = 0x20, XOR = 0x30, ADD = 0x80, SUB = 0xc0,
        MULL = 0x82, MOVEQZ = 0x83 };
 enum { LSL, LSR, ASR, ROR };
@@ -12,11 +13,15 @@ enum { OP_AND, OP_EOR, OP_SUB, OP_RSB, OP_ADD, OP_ADC, OP_SBC, OP_RSC,
        OP_TST, OP_TEQ, OP_CMP, OP_CMN, OP_ORR, OP_MOV, OP_BIC, OP_MVN,
        OP_MUL };
 enum { NO_REG = 16 };
+enum { CACHED_REGS = GUEST_R2 - GUEST_R0 + 1, LOOP_SETUP_SIZE = 2 };
 
 struct emitter
 {
   uint8_t *start;
   uint8_t *next;
+  unsigned cached;
+  unsigned dirty;
+  bool cache_registers;
 };
 
 static void emit16(struct emitter *e, unsigned insn)
@@ -33,7 +38,11 @@ static void emit24(struct emitter *e, unsigned insn)
 
 static void alu(struct emitter *e, unsigned op, unsigned d, unsigned s, unsigned t)
 {
-  emit24(e, (op << 16) | (d << 12) | (s << 8) | (t << 4));
+  unsigned operands = (d << 12) | (s << 8) | (t << 4);
+  if (op == ADD)
+    emit16(e, operands | 0xa); /* ADD.N */
+  else
+    emit24(e, (op << 16) | operands);
 }
 
 static void mov(struct emitter *e, unsigned d, unsigned s)
@@ -44,8 +53,9 @@ static void mov(struct emitter *e, unsigned d, unsigned s)
 
 static void movi(struct emitter *e, unsigned d, int imm)
 {
-  if (imm >= 0 && imm <= 31)
-    emit16(e, 0x000c | (d << 8) | ((imm & 15) << 12) | (imm & 16));
+  if (imm >= -32 && imm <= 95)
+    emit16(e, 0x000c | (d << 8) | (((unsigned)imm & 15) << 12) |
+        ((unsigned)imm & 0x70));
   else
     emit24(e, 0x00a002 | (d << 4) | ((unsigned)imm & 0xf00) |
         (((unsigned)imm & 0xff) << 16));
@@ -53,7 +63,10 @@ static void movi(struct emitter *e, unsigned d, int imm)
 
 static void addi(struct emitter *e, unsigned d, unsigned s, int imm)
 {
-  emit24(e, 0x00c002 | (d << 4) | (s << 8) | ((uint32_t)(uint8_t)imm << 16));
+  if (imm == -1 || (imm >= 1 && imm <= 15))
+    emit16(e, 0x000b | (d << 12) | (s << 8) | ((imm == -1 ? 0 : imm) << 4));
+  else
+    emit24(e, 0x00c002 | (d << 4) | (s << 8) | ((uint32_t)(uint8_t)imm << 16));
 }
 
 static void extui(struct emitter *e, unsigned d, unsigned s, unsigned shift,
@@ -101,14 +114,38 @@ static void constant(struct emitter *e, unsigned d, uint32_t value)
   }
 }
 
-static void load_reg(struct emitter *e, unsigned d, unsigned guest)
+static void load_state_reg(struct emitter *e, unsigned d, unsigned guest)
 {
   emit16(e, 0x0008 | (d << 4) | (STATE << 8) | (guest << 12));
 }
 
-static void store_reg(struct emitter *e, unsigned s, unsigned guest)
+static void store_state_reg(struct emitter *e, unsigned s, unsigned guest)
 {
   emit16(e, 0x0009 | (s << 4) | (STATE << 8) | (guest << 12));
+}
+
+static void load_reg(struct emitter *e, unsigned d, unsigned guest)
+{
+  if (e->cache_registers && guest < CACHED_REGS)
+  {
+    e->cached |= 1u << guest;
+    mov(e, d, GUEST_R0 + guest);
+  }
+  else
+    load_state_reg(e, d, guest);
+}
+
+static void store_reg(struct emitter *e, unsigned s, unsigned guest)
+{
+  if (e->cache_registers && guest < CACHED_REGS)
+  {
+    /* A conditional write may be skipped, so the old value must be loaded. */
+    e->cached |= 1u << guest;
+    e->dirty |= 1u << guest;
+    mov(e, GUEST_R0 + guest, s);
+  }
+  else
+    store_state_reg(e, s, guest);
 }
 
 /* Xtensa branches are relative to the address of the instruction plus four. */
@@ -455,6 +492,23 @@ static uint32_t branch_target(uint32_t opcode, uint32_t pc, bool thumb,
   return 0;
 }
 
+static bool has_loop_backedge(const uint8_t *opcodes, uint32_t start_pc,
+    bool thumb, unsigned count)
+{
+  unsigned width = thumb ? 2 : 4;
+  for (unsigned i = 0; i < count; ++i)
+  {
+    unsigned offset = i * width;
+    uint32_t op = thumb ? readaddress16(opcodes, offset) :
+        readaddress32(opcodes, offset);
+    unsigned condition;
+    uint32_t target = branch_target(op, start_pc + offset, thumb, &condition);
+    if (target)
+      return target == start_pc;
+  }
+  return false;
+}
+
 static bool emit_literal_load(struct emitter *e, const uint8_t *page,
     uint32_t opcode, uint32_t pc, bool thumb, uint32_t rom_size)
 {
@@ -487,17 +541,25 @@ static bool emit_literal_load(struct emitter *e, const uint8_t *page,
 struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
     const uint8_t *page, uint32_t pc, bool thumb, unsigned limit, uint32_t rom_size)
 {
-  struct emitter e = {output, output};
+  struct emitter e = { .start = output, .next = output };
   struct gpsp_xtensa_translation block = {0};
+  uint32_t start_pc = pc;
   const uint8_t *source = page + (pc & 0x7fff);
   unsigned width = thumb ? 2 : 4;
+  limit = MIN(limit, GPSP_XTENSA_MAX_INSTRUCTIONS);
+  /* Repeated loop bodies amortize the entry loads and exit stores. */
+  e.cache_registers = has_loop_backedge(source, start_pc, thumb, limit);
   emit24(&e, 0x004136); /* ENTRY a1, 32 */
+  /* Fill the reserved prologue after the block has revealed its register use. */
+  uint8_t *setup = e.next;
+  e.next += LOOP_SETUP_SIZE + 2 * CACHED_REGS;
   emit24(&e, 0x002002 | (REG_CPSR << 16) | (STATE << 8) | (PSR << 4));
+  uint8_t *loop = e.next;
   movi(&e, TAKEN, 0);
   /* Each instruction template fits in 128 bytes including its condition,
    * constant and flags sequences. Reserve space for the final ABI epilogue. */
-  while (block.count < limit && block.count < GPSP_XTENSA_MAX_INSTRUCTIONS &&
-      e.next - e.start <= GPSP_XTENSA_MAX_CODE - 128 - 8)
+  while (block.count < limit &&
+      e.next - e.start <= GPSP_XTENSA_MAX_CODE - 128 - 32)
   {
     uint32_t opcode = thumb ? readaddress16(source, 0) : readaddress32(source, 0);
     unsigned cond;
@@ -528,9 +590,36 @@ struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
     pc += width;
     source += width;
   }
+  bool self_loop = block.target && block.target == start_pc;
+  if (self_loop)
+  {
+    addi(&e, ITERATIONS, ITERATIONS, -1);
+    uint8_t *last_iteration = forward(&e, 0x016 | (ITERATIONS << 8));
+    uint8_t *not_taken = forward(&e, 0x016 | (TAKEN << 8));
+    unsigned displacement = (unsigned)(loop - e.next - 4);
+    emit24(&e, 6 | ((displacement & 0x3ffff) << 6)); /* J */
+    patch_branch(&e, last_iteration, true);
+    patch_branch(&e, not_taken, true);
+    shift_left(&e, ITERATIONS, ITERATIONS, 1);
+    alu(&e, OR, TAKEN, TAKEN, ITERATIONS);
+  }
+  for (unsigned r = 0; r < CACHED_REGS; ++r)
+    if (e.dirty & (1u << r))
+      store_state_reg(&e, GUEST_R0 + r, r);
   emit24(&e, 0x006002 | (REG_CPSR << 16) | (STATE << 8) | (PSR << 4));
   mov(&e, STATE, TAKEN);
   emit16(&e, 0xf01d); /* RETW.N */
+  uint8_t *end = e.next;
+  e.next = setup;
+  if (self_loop)
+    mov(&e, ITERATIONS, PSR);
+  for (unsigned r = 0; r < CACHED_REGS; ++r)
+    if (e.cached & (1u << r))
+      load_state_reg(&e, GUEST_R0 + r, r);
+  uint8_t *body = setup + LOOP_SETUP_SIZE + 2 * CACHED_REGS;
+  if (e.next != body)
+    memmove(e.next, body, end - body);
+  e.next += end - body;
   block.size = e.next - e.start;
   return block;
 }

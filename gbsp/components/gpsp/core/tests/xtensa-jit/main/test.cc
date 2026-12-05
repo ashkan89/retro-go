@@ -134,6 +134,59 @@ static void compare_dispatch()
   dispatch_test = false;
 }
 
+static void compare_loop(bool thumb)
+{
+  reset_cache();
+  u32 pc = rom_base + slot;
+  if (thumb)
+  {
+    address16(page, slot) = 0x4602; // MOV r2, r0
+    address16(page, slot + 2) = 0x3801; // SUBS r0, #1
+    address16(page, slot + 4) = 0xd1fc; // BNE to MOV
+  }
+  else
+  {
+    address32(page, slot) = 0x03a01013; // MOVEQ r1, #19
+    address32(page, slot + 4) = 0xe2500001; // SUBS r0, r0, #1
+    address32(page, slot + 8) = 0x1afffffc; // BNE to MOVEQ
+  }
+  s32 first_two = 2 * ws_cyc_seq[8][!thumb];
+  reg[REG_PC] = pc;
+  s32 warm = first_two;
+  assert(!gpsp_xtensa_run(page, thumb, &warm));
+  assert(!gpsp_xtensa_run(page, thumb, &warm)); // Compile at the budget boundary.
+  for (unsigned idle = 0; idle < 2; ++idle)
+  {
+    idle_loop_target_pc = idle ? pc : UINT32_MAX;
+    for (u32 counter = 1; counter <= 9; ++counter)
+      for (s32 budget = first_two + 1; budget < 80; ++budget)
+      {
+        u32 input[REG_MAX] = {};
+        input[0] = counter;
+        input[1] = 0xbad;
+        input[REG_PC] = pc;
+        input[REG_CPSR] = 0x4000001f | (thumb ? 0x20 : 0);
+        input[CPU_MODE] = MODE_SYSTEM;
+        memcpy(reg, input, sizeof(input));
+        s32 expected_cycles = budget;
+        do
+        {
+          for (unsigned i = 0; i < 3; ++i)
+            expected_cycles = execute_arm_internal<true>(expected_cycles, false);
+        } while (reg[REG_PC] == pc && expected_cycles > first_two);
+        u32 expected[REG_ARCH_COUNT];
+        memcpy(expected, reg, sizeof(expected));
+
+        memcpy(reg, input, sizeof(input));
+        s32 cycles = budget;
+        assert(gpsp_xtensa_run(page, thumb, &cycles));
+        assert(cycles == expected_cycles);
+        assert(!memcmp(expected, reg, sizeof(expected)));
+      }
+  }
+  idle_loop_target_pc = UINT32_MAX;
+}
+
 extern "C" void app_main()
 {
   memory_map_read[rom_base >> 15] = page;
@@ -173,6 +226,8 @@ extern "C" void app_main()
     compare(0xe1b02061 | (shift << 7), 0xe1b03021 | (shift << 7),
         false, 3, 0, 0x87654321);
   }
+  compare_loop(false);
+  compare_loop(true);
   compare_dispatch();
   gpsp_xtensa_deinit();
   assert(!gpsp_xtensa_cache);

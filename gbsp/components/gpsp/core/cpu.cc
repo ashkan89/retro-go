@@ -1473,7 +1473,7 @@ u32 irq_entry_cycles = 0;
 
 // Checks for pending IRQs and raises them. This changes the CPU mode
 // which means that it must be called with a valid CPU state.
-u32 check_and_raise_interrupts()
+GPSP_XTENSA_HOT u32 check_and_raise_interrupts()
 {
   // Check any IRQ flag pending, IME and CPSR-IRQ enabled
   if (cpu_has_interrupt())
@@ -1516,7 +1516,7 @@ cpu_alert_type flag_interrupt(irq_type irq_raised)
 
 // When switching modes set spsr[new_mode] to cpsr. Modifying PC as the
 // target of a data proc instruction will set cpsr to spsr[cpu_mode].
-u32 reg[64];
+GPSP_XTENSA_STATE u32 reg[64];
 u32 spsr[6];
 u32 reg_mode[7][7];
 

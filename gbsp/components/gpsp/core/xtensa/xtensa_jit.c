@@ -10,7 +10,7 @@
 #include "esp_mmu_map.h"
 
 enum { CACHE_ENTRIES = 1 << GPSP_XTENSA_CACHE_BITS,
-       CODE_CAPACITY = 128 * 1024, CACHE_LINE = 64 };
+       CODE_CAPACITY = 128 * 1024, CACHE_LINE = 64, BLOCK_ALIGNMENT = 4 };
 
 static const char *const TAG = "gpSP Xtensa";
 DRAM_ATTR struct gpsp_xtensa_block *gpsp_xtensa_cache;
@@ -21,9 +21,13 @@ static size_t used;
 
 static bool publish(size_t offset, size_t size)
 {
-  if (esp_cache_msync(data_code + offset, size,
+  /* Blocks can share cache lines. Only their own bytes are written, and
+   * the emulation task publishes while no generated block is executing. */
+  size_t first = offset & ~(size_t)(CACHE_LINE - 1);
+  size_t end = (offset + size + CACHE_LINE - 1) & ~(size_t)(CACHE_LINE - 1);
+  if (esp_cache_msync(data_code + first, end - first,
         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA) != ESP_OK ||
-      esp_cache_msync(exec_code + offset, size,
+      esp_cache_msync(exec_code + first, end - first,
         ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST) != ESP_OK)
     return false;
   __asm__ volatile("isync" ::: "memory");
@@ -101,14 +105,15 @@ void gpsp_xtensa_prepare(struct gpsp_xtensa_block *block, u32 key, const u8 *pag
   if (translated.count < 2)
     return;
 
-  size_t occupied = (translated.size + CACHE_LINE - 1) & ~(size_t)(CACHE_LINE - 1);
+  size_t occupied = (translated.size + BLOCK_ALIGNMENT - 1) &
+      ~(size_t)(BLOCK_ALIGNMENT - 1);
   if (used + occupied > CODE_CAPACITY)
   {
     memset(entries, 0, CACHE_ENTRIES * sizeof(*entries));
     used = 0;
   }
   memcpy(data_code + used, code, translated.size);
-  if (!publish(used, occupied))
+  if (!publish(used, translated.size))
   {
     ESP_LOGW(TAG, "Could not publish native code, using interpreter");
     gpsp_xtensa_cache = NULL;

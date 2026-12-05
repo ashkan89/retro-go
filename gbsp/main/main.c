@@ -93,8 +93,13 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
 #if RG_GBA_SELFTEST
     selftest_video_frames++;
 #endif
-    for (unsigned y = 0; y < height; ++y)
-        memcpy((uint8_t *)screen->data + y * screen->stride, (const uint8_t *)data + y * pitch, width * 2);
+    size_t row_bytes = width * sizeof(uint16_t);
+    if (pitch == row_bytes && screen->stride == row_bytes)
+        memcpy(screen->data, data, row_bytes * height);
+    else
+        for (unsigned y = 0; y < height; ++y)
+            memcpy((uint8_t *)screen->data + y * screen->stride,
+                   (const uint8_t *)data + y * pitch, row_bytes);
     rg_display_submit(screen, 0);
 }
 

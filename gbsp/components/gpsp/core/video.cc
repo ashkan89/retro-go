@@ -2675,7 +2675,7 @@ static const u8 active_layers[] = {
   0,
 };
 
-void update_scanline(void)
+GPSP_XTENSA_HOT void update_scanline(void)
 {
 #if defined(GPSP_BENCHMARK)
   gpsp_benchmark_timing_enter(GPSP_BENCHMARK_SCANLINE);
