@@ -45,6 +45,21 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp" CONTENT "${memmap
 list(REMOVE_ITEM core_sources "${upstream}/memmap.cpp")
 list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp")
 
+# The single-threaded renderer uses this scratch table only for rotated sprite
+# priority. Keep it in the component's PSRAM BSS rather than in the main task's
+# stack frame, which the compiler reserves even for normal sprite priority.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/gfx.cpp")
+file(READ "${upstream}/gfx.cpp" gfx_source)
+set(obj_scratch "uint8 OBJOnLine[SNES_HEIGHT_EXTENDED][128];")
+string(FIND "${gfx_source}" "${obj_scratch}" obj_scratch_at)
+if(obj_scratch_at EQUAL -1)
+    message(FATAL_ERROR "The Snes9x sprite scratch buffer no longer matches upstream")
+endif()
+string(REPLACE "${obj_scratch}" "static ${obj_scratch}" gfx_source "${gfx_source}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp" CONTENT "${gfx_source}" @ONLY)
+list(REMOVE_ITEM core_sources "${upstream}/gfx.cpp")
+list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp")
+
 if(CONFIG_RG_SNES_RV32_JIT)
     # Insert the dispatch hook in a build-local copy of the pinned core.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/cpuexec.cpp")
