@@ -3,7 +3,21 @@ entries:
     bss -> extern_ram
     common -> extern_ram
 
+[scheme:snes9x_hot_bss]
+entries:
+    bss -> dram0_bss
+
 [mapping:snes9x_full]
 archive: libsnes9x-full.a
 entries:
     * (snes9x_full_bss)
+    globals:CPU (snes9x_hot_bss)
+    globals:ICPU (snes9x_hot_bss)
+    globals:Registers (snes9x_hot_bss)
+    globals:Timings (snes9x_hot_bss)
+    globals:Settings (snes9x_hot_bss)
+    globals:PPU (snes9x_hot_bss)
+    globals:IPPU (snes9x_hot_bss)
+    globals:GFX (snes9x_hot_bss)
+    globals:BG (snes9x_hot_bss)
+    smp:_ZN4SNES3smpE (snes9x_hot_bss)

@@ -68,6 +68,25 @@ per second. That requires a different interface and compatible panel module,
 such as an 8080 parallel panel or a P4 MIPI-DSI panel.
 [Sitronix ST7796S timing, section 7.4.3](https://orientdisplay.com/wp-content/uploads/2020/11/ST7796S.pdf).
 
+## Full Snes9x on ESP32-P4
+
+Snes9x measures its frame budget on the emulation core. Auto mode skips
+progressive rendering when the LCD is still reading a frame or the emulator
+has fallen behind, then resumes rendering as the budget recovers. Manual
+frameskip stays available. The render path leaves interlaced field pairing
+under the core's control.
+
+The 65C816, PPU and SPC700 hot state use internal SRAM. The SPC700 and DSP
+prefer internal SRAM for their shared audio RAM, with a PSRAM fallback.
+The port batches audio submissions and reduces sprite-list and progressive
+depth-buffer writes. It uses the original Gaussian DSP interpolation.
+
+Build `retro-core` with `-DRG_SNES_PROFILE=ON` to log emulated frames,
+rendered frames, display submissions, and frame, PPU and APU timings on UART.
+The 40 MHz ILI9341 path needs at least 25.9 ms to transfer Hagane's 272×238
+viewport when every pixel changes, or at most 38.6 such updates per second
+before transfer overhead. Emulated frames and LCD updates are separate rates.
+
 ## FDS rendering and program-memory follow-up (November 14, 2026)
 
 FDS with ordinary pads can now use the same direct-RGB raster as supported

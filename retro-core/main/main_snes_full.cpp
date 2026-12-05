@@ -11,6 +11,18 @@
 #include "snapshot.h"
 #include <algorithm>
 
+#ifdef RG_SNES_PROFILE
+#include "snes_profile.h"
+unsigned snes_profile_ppu;
+unsigned snes_profile_apu;
+static unsigned audio_submit_cycles;
+static unsigned frame_cycles;
+static int profile_frames;
+static int profile_draws;
+static int profile_presents;
+static int64_t profile_start;
+#endif
+
 static rg_surface_t *picture;
 static std::string sram_path;
 static int rendered_width;
@@ -71,7 +83,14 @@ static void submit_audio(void *)
         int count = std::min(available, static_cast<int>(RG_COUNT(samples)));
         if (!S9xMixSamples(reinterpret_cast<uint8 *>(samples), count * 2))
             break;
+#ifdef RG_SNES_PROFILE
+        {
+            SnesProfileScope profile(audio_submit_cycles);
+            rg_audio_submit(samples, count);
+        }
+#else
         rg_audio_submit(samples, count);
+#endif
         available -= count;
     }
 }
@@ -118,10 +137,8 @@ static void event_handler(int event, void *)
 
 static bool present_frame()
 {
-    if (!rendered_width || !rendered_height)
+    if (!rendered_width || !rendered_height || !rg_display_sync(false))
         return false;
-    if (!rg_display_sync(false))
-        return true;
     picture->width = rendered_width;
     picture->height = rendered_height;
     for (int y = 0; y < rendered_height; ++y)
@@ -129,7 +146,7 @@ static bool present_frame()
                reinterpret_cast<const uint8_t *>(GFX.Screen) + y * rendered_pitch,
                rendered_width * sizeof(uint16_t));
     rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW);
-    return false;
+    return true;
 }
 
 void snes_main()
@@ -195,8 +212,16 @@ void snes_main()
         rg_emu_load_state(app->saveSlot);
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
     rg_system_apply_saved_overclock();
+    // SNES budgets rendering below using measured frame time. The shared
+    // monitor's busy-time heuristic cannot distinguish I2S pacing from load.
+    app->frameskipDisplayOnly = true;
 
     int skip = 0;
+    int render_debt = 0;
+    int unpresented = 0;
+#ifdef RG_SNES_PROFILE
+    profile_start = rg_system_timer();
+#endif
     bool menu_pressed = false;
     bool menu_chord = false;
     for (;;)
@@ -213,23 +238,55 @@ void snes_main()
             {
                 S9xAutoSaveSRAM();
                 rg_gui_game_menu();
+                render_debt = 0;
             }
             menu_pressed = menu_chord = false;
         }
         else if (keys & RG_KEY_OPTION)
         {
             rg_gui_options_menu();
+            render_debt = 0;
         }
 
         int64_t start = rg_system_timer();
+#ifdef RG_SNES_PROFILE
+        unsigned profile_frame_start = esp_cpu_get_cycle_count();
+#endif
         rendered_width = rendered_height = 0;
-        IPPU.RenderThisFrame = skip == 0;
+        bool manual = app->frameskipManual;
+        IPPU.RenderThisFrame = manual ? skip == 0 : render_debt <= 0 || unpresented >= 5;
         update_controls();
         S9xMainLoop();
-        bool display_busy = present_frame();
+#ifdef RG_SNES_PROFILE
+        frame_cycles += esp_cpu_get_cycle_count() - profile_frame_start;
+#endif
+        bool presented = present_frame();
+#ifdef RG_SNES_PROFILE
+        profile_presents += presented;
+        ++profile_frames;
+        profile_draws += rendered_width != 0;
+#endif
         int elapsed = rg_system_timer() - start;
+#ifdef RG_SNES_PROFILE
+        if (start - profile_start >= 3000000)
+        {
+            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u audio_submit=%u render_debt=%d\n",
+                   profile_frames, profile_draws, profile_presents, (long long)(start - profile_start),
+                   frame_cycles / profile_frames, snes_profile_ppu / profile_frames,
+                   snes_profile_apu / profile_frames, audio_submit_cycles / profile_frames, render_debt);
+            profile_frames = profile_draws = profile_presents = 0;
+            snes_profile_ppu = snes_profile_apu = audio_submit_cycles = frame_cycles = 0;
+            profile_start = start;
+        }
+#endif
         rg_system_tick(elapsed);
-        skip = skip ? skip - 1 : rg_system_get_next_frameskip(display_busy || elapsed > app->frameTime + 1500);
+        skip = manual ? (skip ? skip - 1 : rg_system_get_frameskip()) : 0;
+        unpresented = presented ? 0 : std::min(unpresented + 1, 5);
+        int frame_time = app->frameTime;
+        // Leave a little tolerance for the audio clock and FreeRTOS wake-up
+        // jitter. Keep a bounded credit so an idle screen can't bank a burst.
+        render_debt = std::clamp(render_debt + elapsed - frame_time - 300,
+                                 -frame_time / 3, frame_time);
     }
 }
 
@@ -243,7 +300,12 @@ void S9xAutoSaveSRAM()
         RG_LOGE("Snes9x SRAM write failed: %s", sram_path.c_str());
 }
 
-bool8 S9xInitUpdate() { return TRUE; }
+bool8 S9xInitUpdate()
+{
+    // Skip work on frames the LCD cannot accept. Keep Interlace's two fields
+    // together and let the emulator's CPU-based frameskip handle heavy games.
+    return rg_system_get_app()->frameskipManual || IPPU.Interlace || GFX.DoInterlace || rg_display_sync(false);
+}
 bool8 S9xContinueUpdate(int, int) { return TRUE; }
 bool8 S9xDeinitUpdate(int width, int height)
 {

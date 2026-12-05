@@ -56,6 +56,56 @@ if(obj_scratch_at EQUAL -1)
     message(FATAL_ERROR "The Snes9x sprite scratch buffer no longer matches upstream")
 endif()
 string(REPLACE "${obj_scratch}" "static ${obj_scratch}" gfx_source "${gfx_source}")
+# DrawOBJS stops at the first unused slot. Write one terminator after each
+# sprite list is built and bound the read before indexing a full list.
+string(REPLACE "\n\t\t\tfor (int j = 0; j < sprite_limit; j++)\n\t\t\t\tGFX.OBJLines[i].OBJ[j].Sprite = -1;" ""
+    gfx_source "${gfx_source}")
+string(REPLACE "\t\tfor (int Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)"
+    "\t\tfor (int Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)\n\t\t\tif (LineOBJ[Y] < sprite_limit)\n\t\t\t\tGFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;\n\n\t\tfor (int Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)"
+    gfx_source "${gfx_source}")
+string(REPLACE "for (int S = GFX.OBJLines[Y].OBJ[I].Sprite; S >= 0 && I < sprite_limit; S = GFX.OBJLines[Y].OBJ[++I].Sprite)\n\t\t{"
+    "for (; I < sprite_limit; ++I)\n\t\t{\n\t\t\tint S = GFX.OBJLines[Y].OBJ[I].Sprite;\n\t\t\tif (S < 0)\n\t\t\t\tbreak;"
+    gfx_source "${gfx_source}")
+
+# Progressive modes only address the first half of each depth buffer.
+# If a register write switches to double-height during rendering, clear
+# the additional rows before the renderer can address them.
+string(REPLACE "memset(GFX.ZBuffer, 0, GFX.ScreenSize);\n\t\tmemset(GFX.SubZBuffer, 0, GFX.ScreenSize);"
+    "const size_t depth_bytes = GFX.PPL * SNES_HEIGHT_EXTENDED;\n\t\tmemset(GFX.ZBuffer, 0, depth_bytes);\n\t\tmemset(GFX.SubZBuffer, 0, depth_bytes);"
+    gfx_source "${gfx_source}")
+string(REPLACE "IPPU.DoubleHeightPixels = TRUE;\n\t\t\tIPPU.RenderedScreenHeight"
+    "if (GFX.PPL == GFX.RealPPL)\n\t\t\t{\n\t\t\t\tconst size_t half = GFX.ScreenSize / 2;\n\t\t\t\tmemset(GFX.ZBuffer + half, 0, half);\n\t\t\t\tmemset(GFX.SubZBuffer + half, 0, half);\n\t\t\t}\n\t\t\tIPPU.DoubleHeightPixels = TRUE;\n\t\t\tIPPU.RenderedScreenHeight"
+    gfx_source "${gfx_source}")
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/apu/apu.cpp" "${upstream}/apu/bapu/smp/smp.cpp")
+file(READ "${upstream}/apu/apu.cpp" apu_source)
+# Deliver audio in 4 ms batches at 32 kHz. Keep scanline DSP timing unchanged.
+string(REPLACE "APU_SAMPLE_BLOCK       = 48;" "APU_SAMPLE_BLOCK       = 256;" apu_source "${apu_source}")
+option(RG_SNES_PROFILE "Log Snes9x frame timings on the serial console" OFF)
+if(RG_SNES_PROFILE)
+    string(REPLACE "void S9xUpdateScreen (void)\n{" "void S9xUpdateScreen (void)\n{\n\tSnesProfileScope profile(snes_profile_ppu);" gfx_source "${gfx_source}")
+    string(PREPEND gfx_source "#include \"snes_profile.h\"\n")
+    string(REPLACE "void S9xAPUEndScanline(void)\n{" "void S9xAPUEndScanline(void)\n{\n    SnesProfileScope profile(snes_profile_apu);" apu_source "${apu_source}")
+    string(PREPEND apu_source "#include \"snes_profile.h\"\n")
+endif()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apu.cpp" CONTENT "${apu_source}" @ONLY)
+list(REMOVE_ITEM core_sources "${upstream}/apu/apu.cpp")
+list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/apu.cpp")
+
+# The SPC700 and DSP share this RAM and access it on every instruction and
+# sample. Prefer internal memory and fall back to PSRAM when it is fragmented.
+file(READ "${upstream}/apu/bapu/smp/smp.cpp" smp_source)
+string(PREPEND smp_source "#include \"esp_heap_caps.h\"\n#include <cstdlib>\n")
+string(REPLACE "apuram = new uint8[64 * 1024];"
+    "apuram = static_cast<uint8 *>(heap_caps_malloc(64 * 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));\n  if (!apuram)\n    apuram = static_cast<uint8 *>(heap_caps_malloc(64 * 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));\n  if (!apuram)\n    std::abort();"
+    smp_source "${smp_source}")
+string(REPLACE "delete[] apuram;" "heap_caps_free(apuram);" smp_source "${smp_source}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/smp.cpp" CONTENT "${smp_source}" @ONLY)
+list(REMOVE_ITEM core_sources "${upstream}/apu/bapu/smp/smp.cpp")
+list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/smp.cpp")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/smp.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${upstream}/apu/bapu/smp")
+
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp" CONTENT "${gfx_source}" @ONLY)
 list(REMOVE_ITEM core_sources "${upstream}/gfx.cpp")
 list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp")
@@ -78,9 +128,21 @@ if(CONFIG_RG_SNES_RV32_JIT)
     list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/cpuexec.cpp")
 endif()
 
-idf_component_register(SRCS ${core_sources} INCLUDE_DIRS upstream PRIV_INCLUDE_DIRS "."
+idf_component_register(SRCS ${core_sources} INCLUDE_DIRS upstream "." PRIV_INCLUDE_DIRS "upstream/apu"
     PRIV_REQUIRES esp_mm LDFRAGMENTS linker.lf)
 rg_setup_compile_options(-O2 -Wno-error=format -DRIGHTSHIFT_IS_SAR)
 target_include_directories(${COMPONENT_LIB} PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(${COMPONENT_LIB} PRIVATE -include "${port_header_path}")
 target_compile_definitions(${COMPONENT_LIB} PUBLIC HAVE_STDINT_H)
+if(RG_SNES_PROFILE)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC RG_SNES_PROFILE=1)
+endif()
+
+# The DSP mixes eight voices and echo on each audio sample.
+set_source_files_properties("${upstream}/apu/bapu/dsp/sdsp.cpp" PROPERTIES COMPILE_OPTIONS "-O3")
+
+# Keep the ROM loader and state serialization compact to leave space for hot paths.
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp" "${upstream}/snapshot.cpp"
+    "${upstream}/snes9x.cpp" "${upstream}/bml.cpp" "${upstream}/cheats2.cpp"
+    PROPERTIES COMPILE_OPTIONS "-Os")
