@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ['esp32-p4-n16r32-st7796', 'esp32-p4-n16r32-ili9341']
+TARGETS = ['esp32-p4-n16r32-st7796', 'esp32-p4-n16r32-ili9341',
+           'esp32-p4-n16r32-st7789', 'esp32-p4-n16r32-st7789v2']
 
 
 def function(source, start):

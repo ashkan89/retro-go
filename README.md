@@ -88,6 +88,14 @@ wireless support. See the [S3-to-P4 wiring table and build guide](components/ret
 The newer N16R32X / P4 v3.2 variant needs a separate target. Hardware validation
 is required after wiring; reserved SDIO pins are documented for future radio targets.
 
+The ST7789 variants use the panel settings from the corresponding ESP32-S3
+targets and share the existing [P4 GPIO assignments](components/retro-go/targets/esp32-p4-n16r32-st7796/docs/BOARD.md#external-peripherals).
+
+| Build target (`--target`) | Panel | Visible resolution |
+|---|---|---|
+| `esp32-p4-n16r32-st7789` | ST7789 | 320×240 |
+| `esp32-p4-n16r32-st7789v2` | ST7789V2 (1.69") | 280×240 |
+
 # ESP32-S3 N16R8 / N8R2 (DIY builds)
 
 These targets are for hand-wired / DIY handhelds built around a bare **ESP32-S3-N16R8** (16MB flash, 8MB Octal PSRAM) or **ESP32-S3-N8R2** (8MB flash, 2MB Quad PSRAM) module or dev board (e.g. an ESP32-S3-DevKitC-1), rather than a pre-made retro handheld. There is no `.fw`/`.img` release for these since the wiring is up to you, so they must be [built from source](#development) with `rg_tool.py`.

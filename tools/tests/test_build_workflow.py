@@ -30,6 +30,7 @@ class BuildWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(block, "Missing firmware build step")
         script = textwrap.dedent(block[1])
         for target in ("esp32-p4-n16r32-ili9341", "esp32-p4-n16r32-st7796",
+                       "esp32-p4-n16r32-st7789", "esp32-p4-n16r32-st7789v2",
                        "esp32-s3-n16r8-ili9341", "esp32-s3-n8r2-st7796",
                        "esp32-s3-n8r2-ili9341"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
