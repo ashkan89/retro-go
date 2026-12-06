@@ -14,7 +14,7 @@ endif()
 
 list(APPEND COMPONENT_REQUIRES mbedtls)
 if(IDF_TARGET STREQUAL "esp32p4")
-    list(APPEND COMPONENT_REQUIRES esp_driver_ppa esp_wifi_remote esp_hosted)
+    list(APPEND COMPONENT_REQUIRES esp_driver_ppa esp_wifi_remote esp_hosted esp_lcd)
 endif()
 register_component()
 

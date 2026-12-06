@@ -7,7 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ['esp32-p4-n16r32-st7796', 'esp32-p4-n16r32-ili9341',
-           'esp32-p4-n16r32-st7789', 'esp32-p4-n16r32-st7789v2']
+           'esp32-p4-n16r32-st7789', 'esp32-p4-n16r32-st7789v2',
+           'esp32-p4-n16r32-ili9488']
 
 
 def function(source, start):
@@ -157,9 +158,11 @@ def check_target(target):
     assert '#define RG_STORAGE_SDSPI_HOST' not in config
     assert '#define RG_GPIO_SDSPI_' not in config
     assert '#define RG_GPIO_LED_WS2812_RGB' not in config
-    assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y' in sdk
-    assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400' in sdk
-    assert 'CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in sdk
+    parallel = target.endswith('-ili9488')
+    frequency = 360 if parallel else 400
+    assert f'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_{frequency}=y' in sdk
+    assert f'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ={frequency}' in sdk
+    assert ('CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in sdk) == (frequency == 400)
     assert 'CONFIG_ESP32P4_REV_MIN_100=y' in sdk
     assert 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' in sdk
     assert 'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y' in sdk
@@ -169,6 +172,14 @@ def check_target(target):
         pins[name] = int(pin)
     for button, pin in re.findall(r'\{(RG_KEY_\w+),\s+\.num = GPIO_NUM_(\d+)', config):
         pins[button] = int(pin)
+    if parallel:
+        data = re.search(r'#define RG_GPIO_LCD_DATA\s*\{([^}]+)\}', config)[1]
+        data_pins = [int(pin) for pin in re.findall(r'GPIO_NUM_(\d+)', data)]
+        assert data_pins == [2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 23, 26, 27, 29]
+        pins.update({f'DB{index}': pin for index, pin in enumerate(data_pins)})
+        assert 'RG_GAMEPAD_GPIO_MAP' not in config
+        for feature in ('RG_ENABLE_USB_HID_HOST', 'RG_ENABLE_USB_XINPUT'):
+            assert re.search(rf'^#define {feature}\s+1\b', config, re.M)
     radio_keys = ['CLK_SLOT_1', 'CMD_SLOT_1', 'D0_SLOT_1', 'D1_1BIT_BUS_SLOT_1']
     for key in radio_keys:
         pins['RADIO_' + key] = int(re.search(r'CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_' + key + r'=(\d+)', sdk)[1])
@@ -180,8 +191,12 @@ def check_target(target):
     assert [pins['RADIO_'+key] for key in radio_keys] == [49,50,52,53]
     assert pins['RADIO_RESET'] == 54
     assert pins['RG_GPIO_LED'] == 51
-    assert pins['RG_GPIO_LCD_CS'] == 28 and pins['RG_GPIO_LCD_MOSI'] == 29 and pins['RG_GPIO_LCD_CLK'] == 30
-    print(f'PASS: {target}: experimental 400 MHz/pre-v3 profile, onboard SD, all {len(pins)} GPIO assignments unique and exposed')
+    assert pins['RG_GPIO_LCD_CS'] == 28
+    if parallel:
+        assert pins['RG_GPIO_LCD_WR'] == 30
+    else:
+        assert pins['RG_GPIO_LCD_MOSI'] == 29 and pins['RG_GPIO_LCD_CLK'] == 30
+    print(f'PASS: {target}: {frequency} MHz/pre-v3 profile, onboard SD, all {len(pins)} GPIO assignments unique and exposed')
     return folder
 
 

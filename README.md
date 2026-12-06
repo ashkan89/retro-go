@@ -96,6 +96,9 @@ targets and share the existing [P4 GPIO assignments](components/retro-go/targets
 | `esp32-p4-n16r32-st7789` | ST7789 | 320×240 |
 | `esp32-p4-n16r32-st7789v2` | ST7789V2 (1.69") | 280×240 |
 
+The [`esp32-p4-n16r32-ili9488` target](components/retro-go/targets/esp32-p4-n16r32-ili9488/docs/README.md)
+drives a 3.5-inch 480×320 ILI9488 over a 16-bit 8080 bus and uses USB HID/XInput for controls.
+
 # ESP32-S3 N16R8 / N8R2 (DIY builds)
 
 These targets are for hand-wired / DIY handhelds built around a bare **ESP32-S3-N16R8** (16MB flash, 8MB Octal PSRAM) or **ESP32-S3-N8R2** (8MB flash, 2MB Quad PSRAM) module or dev board (e.g. an ESP32-S3-DevKitC-1), rather than a pre-made retro handheld. There is no `.fw`/`.img` release for these since the wiring is up to you, so they must be [built from source](#development) with `rg_tool.py`.
