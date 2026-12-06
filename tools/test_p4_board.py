@@ -159,10 +159,10 @@ def check_target(target):
     assert '#define RG_GPIO_SDSPI_' not in config
     assert '#define RG_GPIO_LED_WS2812_RGB' not in config
     parallel = target.endswith('-ili9488')
-    frequency = 360 if parallel else 400
-    assert f'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_{frequency}=y' in sdk
-    assert f'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ={frequency}' in sdk
-    assert ('CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in sdk) == (frequency == 400)
+    settings = set(sdk.splitlines())
+    assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y' in settings, target
+    assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400' in settings, target
+    assert 'CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in settings, target
     assert 'CONFIG_ESP32P4_REV_MIN_100=y' in sdk
     assert 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' in sdk
     assert 'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y' in sdk
@@ -196,7 +196,7 @@ def check_target(target):
         assert pins['RG_GPIO_LCD_WR'] == 30
     else:
         assert pins['RG_GPIO_LCD_MOSI'] == 29 and pins['RG_GPIO_LCD_CLK'] == 30
-    print(f'PASS: {target}: {frequency} MHz/pre-v3 profile, onboard SD, all {len(pins)} GPIO assignments unique and exposed')
+    print(f'PASS: {target}: 400 MHz/pre-v3 profile, onboard SD, all {len(pins)} GPIO assignments unique and exposed')
     return folder
 
 

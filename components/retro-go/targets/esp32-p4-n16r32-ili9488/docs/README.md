@@ -1,7 +1,8 @@
 # WT9932P4-TINY with a 16-bit ILI9488
 
 This target uses the original **WT9932P4-TINY N16R32** (ESP32-P4 revision 1.x,
-16 MB flash, 32 MB HEX PSRAM) at 360 MHz with ESP-IDF 5.5.5. The display is the
+16 MB flash, 32 MB HEX PSRAM) at 400 MHz with the repository's ESP-IDF 5.5.5
+clock patch. The release workflow applies the patch. The display is the
 3.5-inch, 40-pin LCD-01-181, driven at 480×320 in landscape. The write-only
 8080 bus transfers one RGB565 pixel per write strobe. [The Cafe Robot product page](https://thecaferobot.com/store/3-5-inch-parallel-spi-plug-in-tft-lcd-with-ili9488-driver-and-capacitive-touch) ·
 [LCD-01-181 specifications](https://electropeak.com/3-5-inch-parallel-spi-plug-in-tft-lcd-with-ili9488-driver-and-capacitive-touch)
