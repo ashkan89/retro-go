@@ -46,21 +46,6 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual([(p[3], p[4]) for p in fw_parts],
                              [(0, 0x20000), (0x20000, 0x1C0000)])
 
-    def test_s3_partition_capacity(self):
-        for panel in ("ili9341", "st7796", "st7789", "st7789v2"):
-            for memory, capacity in (("n16r8", 16 << 20), ("n8r2", 8 << 20)):
-                target = f"esp32-s3-{memory}-{panel}"
-                namespace = {"PROJECT_APPS": {app: [0, 0, 1 << 20] for app in release.APPS + ("gbsp",)}}
-                env_file = release.ROOT / "components/retro-go/targets" / target / "env.py"
-                exec(compile(env_file.read_text(), str(env_file), "exec"), namespace)
-                apps = namespace["DEFAULT_APPS"].split()
-                size = 0x10000 + sum(namespace["PROJECT_APPS"][app][2] for app in apps) + 256
-                with self.subTest(target=target):
-                    self.assertLessEqual(size, capacity)
-                    self.assertEqual("gbsp" in apps, memory == "n16r8")
-                    if memory == "n8r2":
-                        self.assertGreater(size + 0x200000, capacity)
-
     def test_s3_gba_memory_variants(self):
         for panel in ("ili9341", "st7796", "st7789", "st7789v2"):
             for memory in ("n16r8", "n8r2"):

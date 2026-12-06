@@ -9,7 +9,15 @@ def readfile(filepath):
         exit("\nERROR: Failed to read file '%s': %s\n" % (err.filename, err.strerror))
 
 
-def get_partitions(args, flash_offset = 0, app_size_alignment = 0x10000):
+def partition_bounds(offset, partype, size, app_size_alignment=0x10000):
+    offset_alignment = 0x10000 if partype == 0 else 0x1000
+    size_alignment = app_size_alignment if partype == 0 else 0x1000
+    offset = math.ceil(offset / offset_alignment) * offset_alignment
+    size = math.ceil(size / size_alignment) * size_alignment
+    return offset, size
+
+
+def get_partitions(args, flash_offset=0, app_size_alignment=0x10000, factory_span=0):
     print("\nPartitions:")
     partitions = []
     # ota_next_id = 16
@@ -22,14 +30,11 @@ def get_partitions(args, flash_offset = 0, app_size_alignment = 0x10000):
 
         data = readfile(filename) if filename != "none" else b""
 
-        flash_alignment = 0x10000 if partype == 0 else 0x1000
-        flash_offset = math.ceil(flash_offset / flash_alignment) * flash_alignment
         # Raw images can use sector-sized app partitions. The next app still
         # starts on a 64 KiB boundary, but the final app need not waste that space.
-        size_alignment = app_size_alignment if partype == 0 else 0x1000
-        flash_size = math.ceil(max(size, len(data)) / size_alignment) * size_alignment
+        flash_offset, flash_size = partition_bounds(flash_offset, partype, max(size, len(data)), app_size_alignment)
 
-        print("  [%d]: type=%d, subtype=%d, size=%d (%d%% used), label=%s"
+        print("  [%d]: type=%d, subtype=%d, size=%d (%.1f%% used), label=%s"
             % (len(partitions), partype, subtype, flash_size, len(data) / flash_size * 100, label))
 
         if size != 0 and len(data) > size:
@@ -39,7 +44,11 @@ def get_partitions(args, flash_offset = 0, app_size_alignment = 0x10000):
             print("      > WARNING: Incorrect alignment, adjusted size to %d" % (flash_size))
 
         partitions.append((partype, subtype, label, flash_offset, flash_size, data))
-        flash_offset += flash_size
+        # Keep later apps outside the factory slot used by existing installations.
+        if partype == 0 and subtype == 0 and len(args) >= 5:
+            flash_offset += max(flash_size, factory_span)
+        else:
+            flash_offset += flash_size
 
     if len(args) > 0:
         print(f"WARNING: Trailing arguments (incomplete partition?): {args}")
@@ -113,6 +122,8 @@ if __name__ == "__main__":
     parser.add_argument("--icon", default="none")
     parser.add_argument("--version", default="unknown")
     parser.add_argument("--target", default="unknown")
+    parser.add_argument("--factory-span", type=int, default=0,
+                        help="Minimum flash space before the first app after factory (in bytes)")
     parser.add_argument("output_file")
     parser.add_argument("partitions", nargs="*", metavar="(type subtype size label file.bin)")
     args = parser.parse_args()
@@ -121,7 +132,8 @@ if __name__ == "__main__":
         partitions = get_partitions(args.partitions)
         data = create_firmware(args.type, partitions, args.icon, args.name, args.version, args.target)
     else:
-        partitions = get_partitions(args.partitions, 0x10000, app_size_alignment=0x1000)
+        partitions = get_partitions(args.partitions, 0x10000, app_size_alignment=0x1000,
+                                    factory_span=args.factory_span)
         data = create_image(args.type, partitions, args.bootloader, args.name, args.version, args.target)
 
     with open(args.output_file, "wb") as fp:

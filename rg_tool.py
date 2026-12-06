@@ -3,13 +3,13 @@ import argparse
 import subprocess
 import shutil
 import glob
-import math
 import sys
 import re
 import os
 import struct
 import time
 import zlib
+from tools.mkfw import partition_bounds
 
 DEFAULT_TARGET = os.getenv("RG_TOOL_TARGET", "odroid-go")
 DEFAULT_BAUD = os.getenv("RG_TOOL_BAUD", "1152000")
@@ -41,6 +41,7 @@ except:
     PROJECT_VER = "unknown"
 FW_FORMAT = "none"
 NETWORKING_SUPPORTED = True
+FACTORY_PARTITION_SPAN = 0
 
 TARGETS = []
 for t in glob.glob("components/retro-go/targets/*/config.h"):
@@ -79,56 +80,83 @@ def parse_size(value):
     return int(match[1]) * (1024 if match[2] == "K" else 1048576) if match else int(value, 0)
 
 
-def check_image_size(apps, target, fatsize=0):
+def image_size(parts, fatsize=0):
+    end = 0x10000
+    next_offset = end
+    for app, (part_type, _, size) in parts.items():
+        offset, size = partition_bounds(next_offset, part_type, size, app_size_alignment=0x1000)
+        end = offset + size
+        next_offset = end
+        if app == "factory":
+            next_offset = max(end, offset + FACTORY_PARTITION_SPAN)
+    if fatsize:
+        offset, size = partition_bounds(next_offset, 1, fatsize)
+        end = offset + size
+    return end + 256  # Updater metadata/CRC footer.
+
+
+def image_partitions(apps, target, fatsize=0):
     defaults = read_sdkconfig(f"components/retro-go/targets/{target}/sdkconfig")
     capacity = defaults.get("CONFIG_ESPTOOLPY_FLASHSIZE")
-    if not capacity:
-        return
-    end = 0x10000
-    for app in apps:
-        alignment = 0x10000 if PROJECT_APPS[app][0] == 0 else 0x1000
-        size = max(PROJECT_APPS[app][2], os.path.getsize(f"{app}/build/{app}.bin"))
-        end = math.ceil(end / alignment) * alignment
-        # Match mkfw's raw-image sizes: 4 KiB sectors, 64 KiB app starts.
-        end += math.ceil(size / 0x1000) * 0x1000
-    if fatsize:
-        end = math.ceil(end / 0x1000) * 0x1000
-        end += math.ceil(parse_size(fatsize) / 0x1000) * 0x1000
-    # mkfw.create_image appends a 256-byte updater metadata/CRC footer.
-    end += 256
-    capacity = parse_size(capacity)
-    if end > capacity:
+    capacity = parse_size(capacity) if capacity else None
+    binaries = {app: os.path.getsize(f"{app}/build/{app}.bin") for app in apps}
+    parts = {app: list(PROJECT_APPS[app]) for app in apps}
+
+    if FACTORY_PARTITION_SPAN:
+        for usage in (95, 99):
+            for app, binary_size in binaries.items():
+                # Tighten the final slot, where each reclaimed sector reduces image size.
+                app_usage = 99 if app == apps[-1] else usage
+                size = (binary_size * 100 + app_usage - 1) // app_usage
+                if app == "factory" and binary_size <= FACTORY_PARTITION_SPAN:
+                    size = min(size, FACTORY_PARTITION_SPAN)
+                _, parts[app][2] = partition_bounds(0, parts[app][0], size, app_size_alignment=0x1000)
+            end = image_size(parts, fatsize)
+            if capacity is None or end <= capacity:
+                break
+        if usage == 99 and capacity is not None and end <= capacity:
+            print("Using 99% app partition targets to fit available flash")
+    else:
+        effective_parts = {app: (kind, subtype, max(size, binaries[app]))
+                           for app, (kind, subtype, size) in parts.items()}
+        end = image_size(effective_parts, fatsize)
+
+    if capacity is not None and end > capacity:
         raise ValueError(f"Image needs {end} bytes, but {target} has {capacity} bytes of flash. "
                          "Reduce the selected apps or partition sizes.")
-    print(f"Flash capacity checked: {end}/{capacity} bytes")
-    return end
+    if capacity is not None:
+        print(f"Flash capacity checked: {end}/{capacity} bytes")
+    return parts
 
 
 def build_image(apps, output_file, img_type="odroid", fatsize=0, target="unknown", version="unknown"):
     print("Building firmware image with: %s\n" % " ".join(apps))
-    if img_type not in ["odroid", "esplay"]:
-        check_image_size(apps, target, fatsize)
+    fatsize = parse_size(fatsize) if fatsize else 0
+    raw_image = img_type not in ["odroid", "esplay"]
+    parts = image_partitions(apps, target, fatsize) if raw_image else PROJECT_APPS
     args = [MKFW_PY, "--type", img_type, "--name", PROJECT_NAME, "--icon", PROJECT_ICON, "--version", PROJECT_VER]
 
-    if img_type not in ["odroid", "esplay"]:
+    if raw_image:
         print("Building bootloader...")
         bootloader_file = os.path.join(os.getcwd(), list(apps)[0], "build", "bootloader", "bootloader.bin")
         if not os.path.exists(bootloader_file):
             run([IDF_PY, "bootloader"], cwd=os.path.join(os.getcwd(), list(apps)[0]))
         args += ["--target", target, "--bootloader", bootloader_file]
+        if FACTORY_PARTITION_SPAN and "factory" in apps:
+            args += ["--factory-span", str(FACTORY_PARTITION_SPAN)]
 
     args += [output_file]
 
     ota_next_id = 16
     for app in apps:
-        part = PROJECT_APPS[app]
+        part = parts[app]
         subtype = part[1]
         if part[0] == 0 and (part[1] & 0xF0) == 0x10:  # Rewrite OTA indexes to maintain order
             subtype = ota_next_id
             ota_next_id += 1
         args += [str(part[0]), str(subtype), str(part[2]), app, os.path.join(app, "build", app + ".bin")]
     if fatsize:
-        args += ["1", "129", str(parse_size(fatsize)), "vfs", "none"]
+        args += ["1", "129", str(fatsize), "vfs", "none"]
 
     run(args)
 

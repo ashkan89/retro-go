@@ -510,9 +510,11 @@ MEDIA_EQ_ENABLE       MEDIA_FFT_ENABLE  MEDIA_LYRICS_ENABLE  MEDIA_ARTWORK_ENABL
 MEDIA_DEBUG_STATS
 ```
 
-Launcher partitions are `0x1C0000` on N16R8 and `0x170000` on N8R2 targets.
-The full release packer checks these actual budgets; the standalone IDF build uses a larger
-dummy partition, so its size check alone is insufficient (see each target's `env.py`).
+For S3 N8R2, S3 N16R8, and ESP32-P4 images, the release packer sizes the launcher
+slot from the compiled binary, targeting 95% usage. The final app targets 99%
+usage. The packer uses 99% for the other slots if the 95% layout exceeds the
+board's flash capacity. A standalone IDF build checks the binary against a
+temporary build partition.
 
 ---
 

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,11 +30,9 @@ class BuildWorkflowTests(unittest.TestCase):
             r"(?:        .*\n)*?        run: \|\n((?:          .*\n)+)", workflow)
         self.assertIsNotNone(block, "Missing firmware build step")
         script = textwrap.dedent(block[1])
-        for target in ("esp32-p4-n16r32-ili9341", "esp32-p4-n16r32-st7796",
-                       "esp32-p4-n16r32-ili9488",
-                       "esp32-p4-n16r32-st7789", "esp32-p4-n16r32-st7789v2",
-                       "esp32-s3-n16r8-ili9341", "esp32-s3-n8r2-st7796",
-                       "esp32-s3-n8r2-ili9341"):
+        targets = ROOT / "components/retro-go/targets"
+        for target in sorted(p.name for p in targets.iterdir()
+                             if p.name.startswith(("esp32-p4-", "esp32-s3-n8r2-", "esp32-s3-n16r8-"))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "tools").mkdir()
@@ -58,12 +57,14 @@ class BuildWorkflowTests(unittest.TestCase):
                     app = Path.cwd().name
                     build = Path("build")
                     build.mkdir(exist_ok=True)
-                    payload = bytearray(256)
+                    size = {"factory": 0x88000, "retro-core": 0x2c2e90}.get(app, 0x80000)
                     if os.environ["BUILD_TARGET"] == "esp32-s3-n8r2-ili9341":
-                        # Reproduce the release overflow: two app reservations
-                        # grow by a 64 KiB block, exhausting the footer space.
-                        size = {"factory": 0x90001, "launcher": 0x170001}.get(app, 256)
-                        payload = bytearray(size)
+                        # The 95% layout exceeds 8 MiB after offset alignment.
+                        size = {"factory": 0x88000, "launcher": 0x170001,
+                                "retro-core": 0x108000, "prboom-go": 0xf5000,
+                                "gwenesis": 0x118000, "fmsx": 0xd0000,
+                                "retro-legacy": 0x190000}[app]
+                    payload = bytearray(size)
                     payload[0] = 0xE9
                     struct.pack_into("<I", payload, 32, 0xABCD5432)
                     version = os.environ["PROJECT_VER"].encode()
@@ -79,7 +80,29 @@ class BuildWorkflowTests(unittest.TestCase):
                 result = subprocess.run([bash, "-eo", "pipefail", "-c", script],
                                         cwd=root, env=env, capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertTrue((root / f"retro-go_0.0.0_{target}.img").is_file())
+                self.assertNotIn("WARNING: File larger than partition", result.stdout)
+                self.assertNotIn("WARNING: Incorrect alignment", result.stdout)
+                fallback = target == "esp32-s3-n8r2-ili9341"
+                self.assertEqual("Using 99% app partition targets" in result.stdout, fallback)
+                image = (root / f"retro-go_0.0.0_{target}.img").read_bytes()
+                n8r2 = target.startswith("esp32-s3-n8r2-")
+                self.assertLessEqual(len(image), (8 if n8r2 else 16) << 20)
+                parts = []
+                for entry in range(0x8000, 0x8c00, 32):
+                    magic, kind, _, offset, size, label, _ = struct.unpack_from("<2sBBII16sI", image, entry)
+                    if magic != b"\xaa\x50":
+                        break
+                    if kind == 0:
+                        parts.append((label.rstrip(b"\0").decode(), offset, size))
+                self.assertEqual(parts[0][1], 0x10000)
+                self.assertEqual(parts[1][1], 0xa0000 if n8r2 else 0x110000)
+                for app, offset, slot_size in parts:
+                    binary_size = (root / app / "build" / f"{app}.bin").stat().st_size
+                    usage = 99 if fallback or app == parts[-1][0] else 95
+                    self.assertEqual(offset % 0x10000, 0)
+                    self.assertEqual(slot_size % 0x1000, 0)
+                    self.assertLessEqual(binary_size * 100, slot_size * usage)
+                    self.assertGreater(binary_size * 100, (slot_size - 0x1000) * usage)
 
 
 if __name__ == "__main__":
