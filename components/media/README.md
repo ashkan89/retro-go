@@ -512,9 +512,9 @@ MEDIA_DEBUG_STATS
 
 For S3 N8R2, S3 N16R8, and ESP32-P4 images, the release packer sizes the launcher
 slot from the compiled binary, targeting 95% usage. The final app targets 99%
-usage. The packer uses 99% for the other slots if the 95% layout exceeds the
-board's flash capacity. A standalone IDF build checks the binary against a
-temporary build partition.
+usage. If the image exceeds flash capacity, the packer retries at 99% for all
+app slots, then uses the minimum sector-aligned slot sizes if needed. A
+standalone IDF build checks the binary against a temporary build partition.
 
 ---
 

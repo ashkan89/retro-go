@@ -103,10 +103,10 @@ def image_partitions(apps, target, fatsize=0):
     parts = {app: list(PROJECT_APPS[app]) for app in apps}
 
     if FACTORY_PARTITION_SPAN:
-        for usage in (95, 99):
+        for usage in (95, 99, 100):
             for app, binary_size in binaries.items():
                 # Tighten the final slot, where each reclaimed sector reduces image size.
-                app_usage = 99 if app == apps[-1] else usage
+                app_usage = max(99, usage) if app == apps[-1] else usage
                 size = (binary_size * 100 + app_usage - 1) // app_usage
                 if app == "factory" and binary_size <= FACTORY_PARTITION_SPAN:
                     size = min(size, FACTORY_PARTITION_SPAN)
@@ -114,8 +114,8 @@ def image_partitions(apps, target, fatsize=0):
             end = image_size(parts, fatsize)
             if capacity is None or end <= capacity:
                 break
-        if usage == 99 and capacity is not None and end <= capacity:
-            print("Using 99% app partition targets to fit available flash")
+        if usage > 95 and capacity is not None and end <= capacity:
+            print(f"Using {usage}% app partition targets to fit available flash")
     else:
         effective_parts = {app: (kind, subtype, max(size, binaries[app]))
                            for app, (kind, subtype, size) in parts.items()}
