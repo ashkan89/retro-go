@@ -293,6 +293,7 @@ PPU_STUB = r'''
 #define BG_SOLID(v) (BG_CLEAR(v) == 0)
 #define SP_CLEAR(v) (((v) & SP_PIXEL) == 0)
 #define FULLBG (ppu.palette[0] | BG_TRANS)
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
 static ppu_t ppu;
 static uint8 chr_memory[0x4000];
 static unsigned pattern_reads;
@@ -302,6 +303,84 @@ static int nes6502_getcycles(void) { return 100; }
 '''
 
 PPU_RUNNER = r'''
+static uint8 background_read(uint32 address, uint8 value) { return value; }
+static unsigned sprite_latches;
+static void sprite_latch(uint32 address, uint8 value) {
+    sprite_latches += (address == 0 && value == 0xFD);
+}
+
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int check_noise(void) {
+    apu.noise.enabled = apu.noise.holdnote = apu.noise.fixed_envelope = true;
+    apu.noise.vbl_length = 100;
+    apu.noise.volume = 13;
+    apu.noise.env_delay = 400;
+    for (int mode = 0; mode < 2; ++mode) {
+        const int tap = mode ? 6 : 1;
+        for (int reg = 0; reg < 0x8000; ++reg) {
+            const int period = noise_freq[(reg >> 4) & 15];
+            float phase = -(float)(1 + (reg & 31)) * period / 4;
+            phase -= (reg & 1) ? 1.0f / 512 : 0;
+            apu.noise.xor_shift = tap;
+            apu.noise.freq = period;
+            apu.noise.shift_reg = reg;
+            apu.noise.accum = 0;
+            apu.cycle_rate = -phase;
+            int total = 0, count = 0;
+            unsigned state = reg;
+            while (phase < 0) {
+                const int bit = state & 1;
+                total += bit ? -(13 << 8) : 13 << 8;
+                state = (state >> 1) | (((bit ^ (state >> tap)) & 1) << 14);
+                phase += period;
+                ++count;
+            }
+            apu_noise();
+            if (apu.noise.output_vol != total / count ||
+                apu.noise.shift_reg != state || apu.noise.accum != phase) return 67;
+        }
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int check_background(void) {
+    test_memset(&ppu, 0, sizeof(ppu));
+    for (unsigned i = 0; i < PPU_PAGECOUNT; i++)
+        ppu.page[i] = chr_memory;
+    unsigned state = 0xBD889A55;
+    for (unsigned i = 0; i < sizeof(chr_memory); ++i) {
+        state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+        chr_memory[i] = state;
+    }
+    for (int i = 0; i < 16; ++i)
+        ppu.palette[i] = (i & 3) ? 3*i : BG_TRANS | 21;
+    for (int address = 0; address < 0x8000; ++address) {
+        uint8 direct[280], callback[280];
+        ppu.vaddr = address;
+        ppu.tile_xofs = (address >> 8) & 7;
+        ppu.bg_base = (address & 8) ? 0x1000 : 0;
+        ppu.bg_on = (address & 127) != 0;
+        ppu.left_bg_on = (address & 16) != 0;
+        test_memset(direct, 0x71, sizeof(direct));
+        test_memset(callback, 0x71, sizeof(callback));
+        ppu.left_bg_counter = 0;
+        ppu.vreadfunc = NULL;
+        ppu_renderbg(direct + 8);
+        if (ppu.left_bg_counter != (ppu.bg_on && !ppu.left_bg_on))
+            return 64;
+        ppu.vreadfunc = background_read;
+        ppu_renderbg(callback + 8);
+        for (int i = 0; i < sizeof(direct); ++i)
+            if (direct[i] != callback[i]) return 65;
+    }
+    return 0;
+}
+
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
@@ -339,6 +418,62 @@ int check_sprites(void) {
     ppu.strikeflag = true; pattern_reads = 0;
     ppu_renderoam(NULL, 10, false);
     if (pattern_reads != 0) return 63;
+
+    // With sprite zero out of range, a mapper latch must still see the
+    // first in-range sprite when the raster is skipped.
+    sprite[0].y_loc = 255;
+    sprite[1] = (ppu_obj_t){9, 0xFD, 0, 0};
+    ppu.strikeflag = false;
+    ppu_renderoam(NULL, 10, false);
+    if (ppu.strikeflag || pattern_reads != 0) return 66;
+    ppu.latchfunc = sprite_latch;
+    ppu_renderoam(NULL, 10, false);
+    if (sprite_latches != 1 || ppu.strikeflag || pattern_reads != 0) return 74;
+    return 0;
+}
+'''
+
+MEMORY_STUB = r'''
+#include "mem.h"
+#define MESSAGE_DEBUG(...) ((void)0)
+#define mem_getbyte test_bus_get
+#define mem_putbyte test_bus_put
+static mem_t mem;
+'''
+
+MEMORY_RUNNER = r'''
+static int bus_reads, bus_writes;
+static uint8 mapped_read(uint32 address) { ++bus_reads; return 0xA7; }
+static void mapped_write(uint32 address, uint8 value) { bus_writes += value; }
+
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int check_memory(void) {
+    const uint32 address = 0x2000, page = address >> MEM_PAGESHIFT;
+    mem.pages[page] = chr_memory;
+    mem.read_handlers[0] = (mem_read_handler_t){address, address, mapped_read};
+    mem.write_handlers[0] = (mem_write_handler_t){address, address, mapped_write};
+    // Exercise all mapped, unmapped, and handler combinations without
+    // depending on a fixed CPU or mapper bank layout.
+    for (int flags = 0; flags < 16; ++flags) {
+        uint8 *backing = chr_memory + address;
+        backing[0] = 0x31;
+        backing[1] = 0x42;
+        mem.flags[page] = flags;
+        bus_reads = bus_writes = 0;
+        const bool mapped = (flags & MEM_PAGE_HAS_MEMORY) != 0;
+        const bool read = (flags & MEM_PAGE_HAS_READ_HANDLER) != 0;
+        const bool write = (flags & MEM_PAGE_HAS_WRITE_HANDLER) != 0;
+        if (test_bus_get(address) != (read ? 0xA7 : mapped ? 0x31 : 0xFF) ||
+            test_bus_get(address + 1) != (mapped ? 0x42 : 0xFF) ||
+            bus_reads != read) return 68;
+        test_bus_put(address, 0x91);
+        test_bus_put(address + 1, 0x92);
+        if (backing[0] != (mapped && !write ? 0x91 : 0x31) ||
+            backing[1] != (mapped ? 0x92 : 0x42) ||
+            bus_writes != (write ? 0x91 : 0)) return 69;
+    }
     return 0;
 }
 '''
@@ -364,8 +499,10 @@ def main():
                       "int rg_system_get_frameskip", "void rg_system_set_app_speed") + "\n#undef app\n")
               + policy + POLICY_RUNNER
               + "\n#undef nes\n"
-              + PPU_STUB + section(NES / "ppu.c", "INLINE uint32 get_patpix", "bool ppu_enabled")
-              + PPU_RUNNER)
+              + PPU_STUB + section(NES / "ppu.c", "/* rendering routines */", "bool ppu_enabled")
+              + PPU_RUNNER + MEMORY_STUB
+              + section(NES / "mem.c", "RG_EMULATOR_IRAM_ATTR uint8 mem_getbyte", "uint32 mem_getword")
+              + MEMORY_RUNNER)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         temp = Path(directory)
         c_file = temp / "nes_test.c"
@@ -405,12 +542,16 @@ def main():
         assert result == 0, ("display", result)
         assert dll.check_frame_policy() == 0
         assert dll.check_sprites() == 0
+        assert dll.check_background() == 0
+        assert dll.check_noise() == 0
+        assert dll.check_memory() == 0
         if os.name == "nt":
             free = ctypes.windll.kernel32.FreeLibrary
             free.argtypes = [ctypes.c_void_p]
             free(dll._handle)
     print(f"PASS: {scenarios} NES timing scenarios, all APU filters, display/redraw/frame-skip policy, "
-          "262144 sprite pattern/flip/priority cases")
+          "262144 sprite cases plus skipped mapper latches, 32768 background scanlines, "
+          "65536 noise cases, 16 memory flag combinations")
 
 
 if __name__ == "__main__":

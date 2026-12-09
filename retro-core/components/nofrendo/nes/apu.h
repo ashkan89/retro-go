@@ -123,7 +123,7 @@ typedef struct
    int holdnote;
 
    uint8 volume;
-   uint8 xor_tap;
+   uint8 xor_shift;
    uint16 shift_reg;
 
    int vbl_length;

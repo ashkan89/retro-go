@@ -357,12 +357,24 @@ void ppu_setvreadfunc(ppu_vreadfunc_t func)
 }
 
 /* rendering routines */
+INLINE uint32 pack_pattern(uint32 low, uint32 high)
+{
+   return ((high & 0xAA) << 8) | ((high & 0x55) << 1)
+        | ((low & 0xAA) << 7) | (low & 0x55);
+}
+
+INLINE uint32 get_patpix_direct(uint32 tile_addr)
+{
+   // The two planes of a tile row occupy the same 1 KiB CHR page.
+   const uint8 *row = ppu.page[tile_addr >> PPU_PAGESHIFT] + tile_addr;
+   return pack_pattern(row[0], row[8]);
+}
+
 INLINE uint32 get_patpix(uint32 tile_addr)
 {
    uint32 pat1 = PPU_MEM_READ(tile_addr);
    uint32 pat2 = PPU_MEM_READ(tile_addr + 8);
-   return ((pat2 & 0xAA) << 8) | ((pat2 & 0x55) << 1)
-        | ((pat1 & 0xAA) << 7) | ((pat1 & 0x55) << 0);
+   return pack_pattern(pat1, pat2);
 }
 
 INLINE void build_tile_colors(bool flip, uint32 pattern, uint8 *colors)
@@ -469,23 +481,46 @@ INLINE void draw_oamtile(uint8 *surface, uint8 attrib, uint32 pattern, const uin
    }
 }
 
-RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderbg(uint8 *vidbuf)
+INLINE void ppu_renderbg_direct(uint8 *surface, uint32 x, uint32 name_addr,
+                              uint32 attr_addr, uint32 attr_y_shift, uint32 pattern_base)
 {
-   /* draw a line of transparent background color if bg is disabled */
-   if (!ppu.bg_on)
+   // Resolve the nametable once per horizontal run. The two tiles in a
+   // palette quadrant share the attribute bits, including on a scrolled row.
+   for (uint32 remaining = 33; remaining;)
    {
-      memset(vidbuf, FULLBG, NES_SCREEN_WIDTH);
-      return;
-   }
+      const uint8 *page = ppu.page[name_addr >> PPU_PAGESHIFT];
+      const uint8 *name = page + name_addr;
+      const uint8 *attr = page + attr_addr;
+      const uint32 end = MIN(32U, x + remaining);
+      remaining -= end - x;
 
-   uint8 *bmp_ptr = vidbuf - ppu.tile_xofs; /* scroll x */
-   uint32 x_tile = ppu.vaddr & 0x1F;
-   uint32 refresh_vaddr = 0x2000 + (ppu.vaddr & 0x0FE0); /* mask out x tile */
-   uint32 bg_offset = ((ppu.vaddr >> 12) & 7) + ppu.bg_base; /* offset in y tile */
-   uint32 attrib_base = (refresh_vaddr & 0x2C00) + 0x3C0 + (((ppu.vaddr >> 5) & 0x1C) << 1);
+      for (; x < end;)
+      {
+         const uint32 shift = attr_y_shift | (x & 2);
+         const uint8 *colors = ppu.palette + (((attr[x >> 2] >> shift) & 3) << 2);
+         if (!(x & 1) && x + 1 < end)
+         {
+            draw_bgtile(surface, get_patpix_direct(pattern_base + (name[x] << 4)), colors);
+            surface += 8;
+            ++x;
+         }
+         draw_bgtile(surface, get_patpix_direct(pattern_base + (name[x] << 4)), colors);
+         surface += 8;
+         ++x;
+      }
+
+      x = 0;
+      name_addr ^= 1 << 10;
+      attr_addr ^= 1 << 10;
+   }
+}
+
+INLINE void ppu_renderbg_callbacks(uint8 *bmp_ptr, uint32 x_tile, uint32 refresh_vaddr,
+                                  uint32 attrib_base, uint32 attrib_y_shift, uint32 bg_offset)
+{
    uint32 attrib_addr = attrib_base + (x_tile >> 2);
    uint32 attrib = PPU_MEM_READ(attrib_addr); attrib_addr++;
-   uint32 attrib_shift = (x_tile & 2) + (((ppu.vaddr >> 5) & 2) << 1);
+   uint32 attrib_shift = (x_tile & 2) | attrib_y_shift;
    uint32 col_high = ((attrib >> attrib_shift) & 3) << 2;
 
    /* ppu fetches 33 tiles */
@@ -524,6 +559,28 @@ RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderbg(uint8 *vidbuf)
          col_high = ((attrib >> attrib_shift) & 3) << 2;
       }
    }
+}
+
+RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderbg(uint8 *vidbuf)
+{
+   if (!ppu.bg_on)
+   {
+      memset(vidbuf, FULLBG, NES_SCREEN_WIDTH);
+      return;
+   }
+
+   const uint32 scroll = ppu.vaddr;
+   uint8 *surface = vidbuf - ppu.tile_xofs;
+   const uint32 x = scroll & 31;
+   const uint32 name = 0x2000 | (scroll & 0xFE0);
+   const uint32 attr = (name & 0x2C00) | 0x3C0 | ((scroll >> 4) & 0x38);
+   const uint32 attr_y_shift = (scroll >> 4) & 4;
+   const uint32 pattern = ((scroll >> 12) & 7) + ppu.bg_base;
+
+   if (!ppu.latchfunc && !ppu.vreadfunc)
+      ppu_renderbg_direct(surface, x, name, attr, attr_y_shift, pattern);
+   else
+      ppu_renderbg_callbacks(surface, x, name, attr, attr_y_shift, pattern);
 
    /* Blank left hand column if need be */
    if (!ppu.left_bg_on)
@@ -537,6 +594,10 @@ RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderbg(uint8 *vidbuf)
 RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderoam(uint8 *vidbuf, int scanline, bool draw)
 {
    if (!ppu.obj_on)
+      return;
+
+   // A skipped raster only needs sprite zero and any mapper latch access.
+   if (!draw && !ppu.latchfunc && ppu.strikeflag)
       return;
 
    int sprite_height = ppu.obj_height;
@@ -554,10 +615,13 @@ RG_EMULATOR_IRAM_ATTR INLINE void ppu_renderoam(uint8 *vidbuf, int scanline, boo
       int sprite_y = sprite->y_loc + 1;
       int tile_index = sprite->tile;
 
-      /* Check to see if sprite is out of range */
-      if ((sprite_y > scanline) || (sprite_y <= (scanline - sprite_height))
-          || (0 == sprite_y) || (sprite_y >= 240))
+      if (sprite_y > scanline || sprite_y <= scanline - sprite_height ||
+          sprite_y >= 240)
+      {
+         if (!draw && !ppu.latchfunc)
+            return;
          continue;
+      }
 
       /* Handle $FD/$FE magic tile CHR-ROM switching (MMC2/MMC4) */
       if (ppu.latchfunc && (tile_index == 0xFD || tile_index == 0xFE))

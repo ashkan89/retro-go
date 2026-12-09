@@ -1,5 +1,40 @@
 # Retro-Go performance audit
 
+## NES emulation hot paths
+
+On ESP32-P4, Nestopia batches the background bus work for complete tiles when
+standard CHR and nametable accessors are active. The batch resolves the nametable
+once and only publishes the bus latches observed at the next CPU boundary. The
+MMC3-style IRQ timer still receives the A12 transitions at their original dots.
+Cartridges with other PPU callbacks keep the interleaved fetches. Background
+reloads copy adjacent four-pixel groups, and a tile without visible sprites can
+choose its background mask once for all eight pixels.
+
+An A/B run of the tile-fetch and composition routines with Espressif GCC at
+`-O3` in RV32 QEMU used 65,536 tiles per case. It retired 22–26% fewer
+instructions in the visible-background cases, including sprites, IRQ callbacks,
+and discarded output. Fully clipped backgrounds used 37–40% fewer instructions.
+Pixel hashes and A12 edge timestamps matched in all six cases.
+These counts exercise the tile routines in isolation. After the core renders the
+frame, the P4 display task uses the PPA for supported scaling modes and DMA for
+transfers. End-to-end game and LCD frame rates require a board measurement.
+
+On ESP32-S3, Nofrendo resolves the nametable once per horizontal run and fetches
+both bitplanes through one CHR page pointer. It shares palette selection between
+adjacent tiles and avoids scanning the rest of OAM on a skipped raster when no
+mapper latch can observe it. The memory read path handles ordinary mapped pages
+directly. The APU advances fast noise periods four shifts at a time and avoids a
+division for samples with one or two shifts. The scanline, sprite, memory
+dispatch, and noise comparisons are in `tools/test_nes_timing.py`.
+
+An ESP32-S3 QEMU A/B run with Espressif GCC at `-O3` measured 4,096 scanlines
+per case. The guest cycle counter read 19.6% lower for background drawing,
+15.8% lower for sprite drawing, and 82.8% lower for skipped sprite scanlines
+without mapper latches. A separate noise-channel run used 0.7–52% fewer guest
+cycles across 8,192 samples each at periods of 4–256 CPU clocks. The output
+hashes matched in both runs.
+These isolated workloads measure PPU and APU compute.
+
 ## ESP32-P4 and ESP32-S3 display pipeline
 
 Emulators submit RGB565 or indexed surfaces through `rg_display_submit()`.

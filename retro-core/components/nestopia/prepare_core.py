@@ -525,6 +525,8 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                   '\t\t\t        now < (cycles.vClock + 256) * cycles.one;\n'
                   '\t\t\t}')
     ppu = replace(ppu, 'Core::Io::Line line;', 'Core::Io::Line line;\n\t\t\t\tbool irqOnlyLine;')
+    ppu = replace(ppu, 'byte pixels[16];', 'alignas(dword) byte pixels[16];')
+    ppu = replace(ppu, 'byte block[0x400][4];', 'alignas(dword) byte block[0x400][4];')
     tile_fetches = ['UpdateAddressLine', 'OpenName', 'FetchName', 'OpenAttribute',
                     'FetchAttribute', 'OpenPattern', 'FetchBgPattern0', 'FetchBgPattern1']
     for method in tile_fetches:
@@ -539,6 +541,49 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     changes['NstPpu.hpp'] = ppu
     ppu = (source / 'NstPpu.cpp').read_text(encoding='utf-8')
     ppu = replace(ppu, '#include <cstring>', '#include <cstring>\n#include "rg_nestopia_profile.hpp"')
+    # Keep the low/high fetches separate. Each pattern latch now holds the
+    # two plane nibbles for four *adjacent* pixels, so reloads can copy words.
+    ppu = replace(ppu, 'tiles.pattern[1] = pattern >> 0 & 0x55;\n\t\t\ttiles.pattern[0] = pattern >> 1 & 0x55;',
+                  'tiles.pattern[0] = pattern >> 4;\n\t\t\ttiles.pattern[1] = pattern & 0xF;')
+    ppu = replace(ppu, 'tiles.pattern[0] |= pattern << 0 & 0xAA;\n\t\t\ttiles.pattern[1] |= pattern << 1 & 0xAA;',
+                  'tiles.pattern[0] |= pattern & 0xF0;\n\t\t\ttiles.pattern[1] |= (pattern & 0xF) << 4;')
+    tile_lut = re.search(r'Ppu::TileLut::TileLut\(\)\n\t\t\{.*?\n\t\t\}', ppu, re.S).group(0)
+    ppu = replace(ppu, tile_lut, '''Ppu::TileLut::TileLut()
+        {
+            for (uint i=0; i<0x400; ++i)
+                for (uint x=0; x<4; ++x)
+                {
+                    const uint shift = 3-x;
+                    const uint color = ((i >> shift) & 1) | ((i >> (shift+3)) & 2);
+                    block[i][x] = color ? color | ((i >> 6) & 0xC) : 0;
+                }
+        }''')
+    for method, offset, update in [('PreLoadTiles', '', ''), ('LoadTiles', ' + tiles.index', '\n            tiles.index ^= 8U;')]:
+        body = re.search(r'NST_SINGLE_CALL void Ppu::' + method + r'\(\)\n\t\t\{.*?\n\t\t\}', ppu, re.S).group(0)
+        assertion = re.search(r'NST_ASSERT\( .* \);', body).group(0)
+        ppu = replace(ppu, body, f'''NST_FORCE_INLINE void Ppu::{method}()
+        {{
+            {assertion}
+            byte* dst = tiles.pixels{offset};{update}
+            dst = static_cast<byte*>(__builtin_assume_aligned(dst, sizeof(dword)));
+            // A blanked pattern fetch leaves the serial input in the shifters.
+            const uint attribute = tiles.attribute & 3U;
+            if (!tiles.fetched)
+            {{
+                std::memset(dst, Tiles::SERIAL_IN | (attribute << 2), 8);
+                return;
+            }}
+            tiles.fetched = 0;
+            const uint left = tiles.pattern[0];
+            const uint right = tiles.pattern[1];
+            if (!(left | right))
+            {{
+                std::memset(dst, 0, 8);
+                return;
+            }}
+            std::memcpy(dst, tileLut.block[(attribute << 8) | left], 4);
+            std::memcpy(dst+4, tileLut.block[(attribute << 8) | right], 4);
+        }}''')
     # Standard-memory tile clones keep the original bodies except dispatch.
     # They run only with verified accessors and either no address callback or
     # the known MMC3 IRQ timer, which cannot change graphics accessors.
@@ -568,15 +613,14 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
 #else
 #define RG_NES_PPU_HOT
 #endif
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
-// Xtensa cannot put both template lambda COMDATs in one explicit section.
-// Inlining keeps the inner loop in its parent's IRAM section instead.
+// The two tile specializations can have different COMDAT section flags.
+// Inline the tile body into each specialization's own section.
 #define RG_NES_TILE_INNER_HOT __attribute__((always_inline))
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
 // Keep the tile kernels in IRAM without pushing Xtensa exception
 // handlers outside the range of a vector's direct jump.
 #define RG_NES_PPU_RUN_HOT
 #else
-#define RG_NES_TILE_INNER_HOT RG_NES_PPU_HOT
 #define RG_NES_PPU_RUN_HOT RG_NES_PPU_HOT
 #endif
 #if defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_IDF_TARGET_ESP32P4 && CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
@@ -592,13 +636,6 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     for phase in range(10):
         anchor = f'void Ppu::EvaluateSpritesPhase{phase}()'
         ppu = replace(ppu, anchor, 'RG_NES_PPU_HOT ' + anchor)
-    tile_load = re.search(r'NST_SINGLE_CALL void Ppu::LoadTiles\(\)\n\t\t\{.*?\n\t\t\}', ppu, re.S).group(0)
-    tile_load_fast = replace(tile_load, '\t\t\ttiles.fetched = 0;\n\n\t\t\tdst[0] = src[0][0];',
-                  '\t\t\ttiles.fetched = 0;\n'
-                  '\t\t\tif (!(tiles.pattern[0] | tiles.pattern[1]))\n'
-                  '\t\t\t{\n\t\t\t\tstd::memset(dst,0,8);\n\t\t\t\treturn;\n\t\t\t}\n\n'
-                  '\t\t\tdst[0] = src[0][0];')
-    ppu = replace(ppu, tile_load, tile_load_fast)
     # Complete sprite-fetch spans need no per-dot scheduler return when no CPU
     # access intervenes. Retain both nametable opens and both pattern addresses
     # at their original dots, including distinct 8x16-sprite A12 transitions.

@@ -99,8 +99,13 @@ NST_FORCE_INLINE void Ppu::RenderTilePixels(const word* sprites, uint clock)
     if (!sprites || !oam.mask || !(sprites[0] | sprites[1] | sprites[2] | sprites[3] |
                        sprites[4] | sprites[5] | sprites[6] | sprites[7]))
     {
-        for (uint i=0; i<8; ++i)
-            target[i] = palette[background[(clock + fine + i) & 15] & mask];
+        // The background mask is either fully visible or fully clipped.
+        if (mask)
+            for (uint i=0; i<8; ++i)
+                target[i] = palette[background[(clock + fine + i) & 15]];
+        else
+            for (uint i=0; i<8; ++i)
+                target[i] = palette[0];
         output.target = target + 8;
         return;
     }
@@ -212,29 +217,65 @@ RG_NES_PPU_HOT NST_NO_INLINE void Ppu::RenderTile()
         };
         // Select at compile time. The mapper path retains every original
         // fetch and address-line notification, including its dot timestamp.
-        LoadTiles(); if (evaluate) { EvaluateSpritesEven(); }
-        if (Direct) OpenNameTile(); else OpenName();
-        pixel(0);
-        if (Direct) FetchNameTile(); else FetchName();
-        if (evaluate) { EvaluateSpritesOdd(); } pixel(1);
-        if (Direct) cycles.hClock = clock + 2;
-        if (evaluate) { EvaluateSpritesEven(); }
-        if (Direct) OpenAttributeTile(); else OpenAttribute();
-        pixel(2);
-        if (Direct) FetchAttributeTile(); else FetchAttribute();
-        if (evaluate) { EvaluateSpritesOdd(); } pixel(3);
-        if (Direct) cycles.hClock = clock + 4;
-        if (evaluate) { EvaluateSpritesEven(); }
-        if (Direct) OpenPatternTile(io.pattern | 0x0); else OpenPattern(io.pattern | 0x0);
-        pixel(4);
-        if (Direct) FetchBgPattern0Tile(); else FetchBgPattern0();
-        if (evaluate) { EvaluateSpritesOdd(); } pixel(5);
-        if (Direct) cycles.hClock = clock + 6;
-        if (evaluate) { EvaluateSpritesEven(); }
-        if (Direct) OpenPatternTile(io.pattern | 0x8); else OpenPattern(io.pattern | 0x8);
-        pixel(6);
-        if (Direct) FetchBgPattern1Tile(); else FetchBgPattern1();
-        if (evaluate) { EvaluateSpritesOdd(); } scroll.ClockX(); pixel(7);
+        LoadTiles();
+        if (Direct && !evaluate)
+        {
+            // CPU accesses end the batch. Only the A12 timer can observe
+            // the bus within it, and the two possible transitions are at
+            // the nametable open (dot 0) and the pattern open (dot 4).
+            const uint address = scroll.address;
+            const uint name = 0x2000 | (address & 0xFFF);
+            const byte* table = nmt[(address >> 10) & 3];
+            const bool notify = bool(io.line);
+            if (notify && (io.address & 0x1000))
+                io.line.Toggle(name, GetCycles());
+
+            const uint pattern = (table[address & 0x3FF] << 4) |
+                (address >> 12) | ((regs.ctrl[0] << 8) & 0x1000);
+            const uint attr = 0x3C0 | ((address >> 4) & 0x38) | ((address >> 2) & 7);
+            tiles.attribute = table[attr] >> ((address & 2) | ((address >> 4) & 4));
+            if (notify && (pattern & 0x1000))
+            {
+                cycles.hClock = clock + 4;
+                io.line.Toggle(pattern, GetCycles());
+            }
+            const uint low = chr.Peek(pattern);
+            const uint high = chr.Peek(pattern | 8);
+            tiles.pattern[0] = (low >> 4) | (high & 0xF0);
+            tiles.pattern[1] = (low & 0xF) | ((high & 0xF) << 4);
+            tiles.fetched = 1;
+            io.pattern = pattern;
+            io.address = pattern | 8;
+            io.octalLatch = io.address & 0xFF;
+            io.busData = high;
+        }
+        else
+        {
+            if (evaluate) { EvaluateSpritesEven(); }
+            if (Direct) OpenNameTile(); else OpenName();
+            pixel(0);
+            if (Direct) FetchNameTile(); else FetchName();
+            if (evaluate) { EvaluateSpritesOdd(); } pixel(1);
+            if (Direct) cycles.hClock = clock + 2;
+            if (evaluate) { EvaluateSpritesEven(); }
+            if (Direct) OpenAttributeTile(); else OpenAttribute();
+            pixel(2);
+            if (Direct) FetchAttributeTile(); else FetchAttribute();
+            if (evaluate) { EvaluateSpritesOdd(); } pixel(3);
+            if (Direct) cycles.hClock = clock + 4;
+            if (evaluate) { EvaluateSpritesEven(); }
+            if (Direct) OpenPatternTile(io.pattern | 0x0); else OpenPattern(io.pattern | 0x0);
+            pixel(4);
+            if (Direct) FetchBgPattern0Tile(); else FetchBgPattern0();
+            if (evaluate) { EvaluateSpritesOdd(); } pixel(5);
+            if (Direct) cycles.hClock = clock + 6;
+            if (evaluate) { EvaluateSpritesEven(); }
+            if (Direct) OpenPatternTile(io.pattern | 0x8); else OpenPattern(io.pattern | 0x8);
+            pixel(6);
+            if (Direct) FetchBgPattern1Tile(); else FetchBgPattern1();
+            if (evaluate) { EvaluateSpritesOdd(); }
+        }
+        scroll.ClockX(); pixel(7);
         if (Direct) {
             cycles.hClock = clock + 8;
             RenderTilePixels(composeSprites ? sprite : NULL, clock);
@@ -242,13 +283,8 @@ RG_NES_PPU_HOT NST_NO_INLINE void Ppu::RenderTile()
         tiles.mask = tiles.show[0];
         oam.mask = oam.show[0];
     };
-    uint offset = 0;
-    if (combinedEvaluation)
-    {
-        for (; offset<dots; offset+=8)
-            tile(sprites + offset, false);
-    }
-    else if (cycles.hClock < 64 && oam.phase == &Ppu::EvaluateSpritesPhase0)
+    bool evaluate = !combinedEvaluation;
+    if (cycles.hClock < 64 && oam.phase == &Ppu::EvaluateSpritesPhase0)
     {
         // No CPU or cartridge callback can observe a partial clear in this
         // span, and phase 0 does not inspect the secondary-OAM bytes.
@@ -256,18 +292,11 @@ RG_NES_PPU_HOT NST_NO_INLINE void Ppu::RenderTile()
             CorruptOam();
         std::memset(oam.buffer + (cycles.hClock >> 1), 0xFF, dots / 2);
         oam.latch = 0xFF;
-        for (; offset<dots; offset+=8)
-            tile(sprites + offset, false);
+        evaluate = false;
     }
-    else
+    for (uint offset=0; offset<dots; offset+=8)
     {
-        for (; offset<dots; offset+=8)
-        {
-            if (cycles.hClock >= 64 && oam.phase == &Ppu::EvaluateSpritesPhase9)
-                break;
-            tile(sprites + offset, true);
-        }
-        if (offset < dots)
+        if (evaluate && cycles.hClock >= 64 && oam.phase == &Ppu::EvaluateSpritesPhase9)
         {
             // Completed evaluation only reads the same secondary-OAM byte
             // and advances the primary address by four on each odd dot.
@@ -275,9 +304,9 @@ RG_NES_PPU_HOT NST_NO_INLINE void Ppu::RenderTile()
                 CorruptOam();
             ReadSecondaryOam();
             oam.address = (oam.address + 2*(dots-offset)) & 0xFF;
-            for (; offset<dots; offset+=8)
-                tile(sprites + offset, false);
+            evaluate = false;
         }
+        tile(sprites + offset, evaluate);
     }
     oam.clock += dots;
 }

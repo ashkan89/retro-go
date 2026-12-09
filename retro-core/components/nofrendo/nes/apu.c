@@ -273,8 +273,6 @@ output:
 static inline int apu_noise(void)
 {
    int outvol = 0;
-   int num_times = 0;
-   int total = 0;
 
    APU_VOLUME_DECAY(apu.noise.output_vol);
 
@@ -307,27 +305,52 @@ static inline int apu_noise(void)
    else
       outvol = (apu.noise.env_vol ^ 0x0F) << 8;
 
-   /* emulation of the 15-bit shift register the
-   ** NES uses to generate pseudo-random series
-   ** for the white noise channel
-   */
-   while (apu.noise.accum < 0)
+   const unsigned shift = apu.noise.xor_shift;
+   const float period = apu.noise.freq;
+   float accum = apu.noise.accum;
+   unsigned sreg = apu.noise.shift_reg;
+   if (accum >= -period)
    {
-      int sreg = apu.noise.shift_reg;
-      int tap = (sreg & apu.noise.xor_tap) ? 1 : 0;
-      int bit0 = sreg & 1;
-      int bit14 = (bit0 ^ tap);
-
-      total += (bit0 ^ 1) ? outvol : -outvol;
-      num_times++;
-
-      apu.noise.shift_reg = (bit14 << 14) | (sreg >> 1);
-      apu.noise.accum += apu.noise.freq;
+      apu.noise.accum = accum + period;
+      apu.noise.shift_reg = (sreg >> 1) | (((sreg ^ (sreg >> shift)) & 1) << 14);
+      apu.noise.output_vol = (sreg & 1) ? -outvol : outvol;
+      goto output;
+   }
+   if (accum >= -2 * period)
+   {
+      const unsigned bits = sreg & 3;
+      apu.noise.accum = accum + 2 * period;
+      apu.noise.shift_reg = (sreg >> 2) | (((sreg ^ (sreg >> shift)) & 3) << 13);
+      // The mean of two shifts is one of -volume, zero, or +volume.
+      apu.noise.output_vol = outvol * (1 - (int)((bits & 1) + (bits >> 1)));
+      goto output;
    }
 
-   outvol = total / num_times;
+   const float group_period = 4 * period;
+   int clocks = 0;
+   int ones = 0;
 
-   apu.noise.output_vol = outvol;
+   // Four shifts cannot feed a new bit back into either tap (1 or 6).
+   // While the phase stays nonpositive, adding integer periods is exact.
+   while (accum <= -group_period)
+   {
+      unsigned bits = sreg & 15;
+      bits -= (bits >> 1) & 5;
+      ones += (bits & 3) + (bits >> 2);
+      sreg = (sreg >> 4) | (((sreg ^ (sreg >> shift)) & 15) << 11);
+      accum += group_period;
+      clocks += 4;
+   }
+   while (accum < 0)
+   {
+      ones += sreg & 1;
+      sreg = (sreg >> 1) | (((sreg ^ (sreg >> shift)) & 1) << 14);
+      accum += period;
+      clocks++;
+   }
+   apu.noise.accum = accum;
+   apu.noise.shift_reg = sreg;
+   apu.noise.output_vol = (outvol * (clocks - 2*ones)) / clocks;
 
 output:
    return ((apu.noise.output_vol + apu.noise.output_vol + apu.noise.output_vol) >> 2);
@@ -519,7 +542,7 @@ void apu_write(uint32 address, uint8 value)
    case APU_WRD2:
       apu.noise.regs[1] = value;
       apu.noise.freq = noise_freq[value & 0x0F];
-      apu.noise.xor_tap = (value & 0x80) ? 0x40: 0x02;
+      apu.noise.xor_shift = (value & 0x80) ? 6 : 1;
       break;
 
    case APU_WRD3:

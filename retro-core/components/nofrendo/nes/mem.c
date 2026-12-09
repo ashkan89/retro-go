@@ -91,9 +91,15 @@ uint8 *mem_getpage(uint32 page)
 }
 
 /* read a byte of 6502 memory space */
-uint8 mem_getbyte(uint32 address)
+RG_EMULATOR_IRAM_ATTR uint8 mem_getbyte(uint32 address)
 {
-   uint32 flags = mem.flags[address >> MEM_PAGESHIFT];
+   const uint32 page = address >> MEM_PAGESHIFT;
+   const uint32 flags = mem.flags[page];
+
+   // RAM and most PRG banks can return directly. A write handler on a
+   // bank does not affect reads, including banks used for mapper writes.
+   if ((flags & (MEM_PAGE_HAS_READ_HANDLER | MEM_PAGE_HAS_MEMORY)) == MEM_PAGE_HAS_MEMORY)
+      return mem.pages[page][address];
 
    if (flags & MEM_PAGE_HAS_READ_HANDLER)
    {
@@ -106,7 +112,7 @@ uint8 mem_getbyte(uint32 address)
 
    if (flags & MEM_PAGE_HAS_MEMORY)
    {
-      return mem.pages[address >> MEM_PAGESHIFT][address];
+      return mem.pages[page][address];
    }
 
    MESSAGE_DEBUG("Read unmapped region: $%4X\n", address);
@@ -114,9 +120,10 @@ uint8 mem_getbyte(uint32 address)
 }
 
 /* write a byte of data to 6502 memory space */
-void mem_putbyte(uint32 address, uint8 value)
+RG_EMULATOR_IRAM_ATTR void mem_putbyte(uint32 address, uint8 value)
 {
-   uint32 flags = mem.flags[address >> MEM_PAGESHIFT];
+   const uint32 page = address >> MEM_PAGESHIFT;
+   const uint32 flags = mem.flags[page];
 
    if (flags & MEM_PAGE_HAS_WRITE_HANDLER)
    {
@@ -132,7 +139,7 @@ void mem_putbyte(uint32 address, uint8 value)
 
    if (flags & MEM_PAGE_HAS_MEMORY)
    {
-      mem.pages[address >> MEM_PAGESHIFT][address] = value;
+      mem.pages[page][address] = value;
       return;
    }
 
