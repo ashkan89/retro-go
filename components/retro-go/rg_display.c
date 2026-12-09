@@ -140,8 +140,20 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
 
 static rg_display_transfer_stats_t transfer_stats;
 
-IRAM_ATTR static inline bool write_update(const rg_surface_t *update)
+static void release_display_source(void)
 {
+    rg_task_msg_t consumed;
+    rg_task_receive(&consumed);
+#ifdef ESP_PLATFORM
+    xEventGroupSetBits(display_events, DISPLAY_FRAME_RELEASED);
+#endif
+}
+
+IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *source_released)
+{
+#if !CONFIG_IDF_TARGET_ESP32P4
+    (void)source_released;
+#endif
     const int64_t time_start = rg_system_timer();
 
     bool filter_x = display.viewport.filter_x;
@@ -185,6 +197,14 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update)
             update = scaled;
             hardware_scaled = unscaled_x = true;
             filter_x = filter_y = false;
+            // Blocking SRM has finished reading the borrowed input. The
+            // display task owns its output scratch through LCD transfer, so
+            // the emulator can reuse the input and enqueue the next frame.
+            if (source_released)
+            {
+                *source_released = true;
+                release_display_source();
+            }
         }
     }
 #endif
@@ -470,7 +490,7 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
         {
             // Force equal full-frame SPI work, independent of fixture content.
             memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
-            write_update(source);
+            write_update(source, NULL);
             lcd_sync();
         }
         lcd_diagnostic_sync();
@@ -541,13 +561,11 @@ static void display_task(void *arg)
             display.changed = false;
         }
 
-        const bool changed = write_update(msg.dataPtr);
+        bool source_released = false;
+        const bool changed = write_update(msg.dataPtr, &source_released);
         lcd_unlock();
-        rg_task_receive(&msg);
-#ifdef ESP_PLATFORM
-        // The source surface is now free; wake every waiter without a tick delay.
-        xEventGroupSetBits(display_events, DISPLAY_FRAME_RELEASED);
-#endif
+        if (!source_released)
+            release_display_source();
 
         const int64_t drain_start = rg_system_timer();
         lcd_sync();

@@ -58,6 +58,7 @@ and [S3 SPI](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-r
 | ILI9341 320x240 | 40 MHz | 30.72 ms | 32.6 frames/s |
 | ST7789 320x240 | 80 MHz | 15.36 ms | 65.1 frames/s |
 | ST7789v2 300x240 | 80 MHz | 14.40 ms | 69.4 frames/s |
+| ILI9488 480x320 (16-bit i80) | 12 MHz | 12.80 ms | 78.1 frames/s |
 
 These bounds use the configured clocks and exclude command gaps, rendering,
 and panel scanout. Boot logs the actual ESP-IDF clock. The existing 80 MHz
@@ -81,8 +82,55 @@ prefer internal SRAM for their shared audio RAM, with a PSRAM fallback.
 The port batches audio submissions and reduces sprite-list and progressive
 depth-buffer writes. It uses the original Gaussian DSP interpolation.
 
+### Snes9x-full and Nestopia hot paths
+
+The P4 targets enable full Snes9x, its RV32 JIT, and Nestopia. A 60 Hz game
+has about 6.67 million cycles per frame at 400 MHz. The earlier slow Hagane
+capture spent roughly 8.1 million cycles per frame with only about one in six
+frames rendered. The APU accounted for roughly 3.3 million cycles per frame,
+and the measured PPU renderer accounted for about 0.6 million at that render
+cadence. The rest includes 65C816 instruction dispatch, mapped memory, DMA,
+events and work outside the PPU and APU scopes. The earlier FDS capture spent
+17.18 ms per frame in Nestopia execution alone. Both captures predate these
+changes and show why the LCD and emulation budgets need separate measurements.
+
+- **Snes9x APU.** The DSP checks the envelope and noise counters up to nine
+  times per output sample. P4 uses a multiply and comparison to check the
+  original divider's zero remainder. Counter phases and the Gaussian mixer
+  retain their upstream arithmetic. The DSP object includes a 64 KiB echo
+  buffer, so it lives in PSRAM and leaves internal SRAM available for the
+  active emulator and peripheral DMA buffers.
+- **Snes9x presentation.** The display borrows the completed PPU raster.
+  The core renders into the other padded framebuffer and keeps paired
+  interlace fields in the same buffer. At 60 rendered frames per second, a
+  256x224 RGB565 scene avoids about 13.1 MiB/s of PSRAM reads and writes from
+  the former framebuffer copy. The alternate raster adds 64 KiB of guard
+  rows relative to the old presentation buffer.
+- **Nestopia PPU.** CPU/mapper synchronization, background fetches and OAM
+  evaluation still advance during a dropped presentation. Batched rendering
+  now bypasses the sprite scratch raster for spans with no relevant sprites.
+  When the RGB raster is discarded, only sprite zero's pixels can matter to
+  the status register. Other sprites still advance their shifters. The
+  indexed path still updates the screen for light sensors.
+- **P4 display.** Once a blocking PPA scale completes, the display releases
+  the emulator's RGB or indexed input immediately. The display task continues
+  staging the PPA output and sending it over the LCD bus while the emulator
+  can reuse its input or queue the next frame. Nearest-neighbor and unsupported
+  scaling use the software renderer and release the input when that renderer
+  finishes reading it. The PPA accelerates RGB565 scaling. The 65C816, NES PPU
+  and audio emulators still execute their timing and state transitions on the
+  CPU. [Espressif PPA driver](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/ppa.html)
+
+The Nestopia host replay matched upstream video, PCM and save states across
+57,600 cartridge frames and 1,440 FDS frames. The Snes9x counter test covered
+all 2,097,152 combinations of rate and saved counter value. A host framebuffer
+test covered progressive and paired interlace frames, snapshot writes and LCD
+backpressure. These checks establish equivalence for the tested paths. The FPS
+change still needs measurement on a P4 board.
+
 Build `retro-core` with `-DRG_SNES_PROFILE=ON` to log emulated frames,
-rendered frames, display submissions, and frame, PPU and APU timings on UART.
+rendered frames, display submissions, and frame, PPU, APU and presentation
+timings on UART.
 The 40 MHz ILI9341 path needs at least 25.9 ms to transfer Hagane's 272×238
 viewport when every pixel changes, or at most 38.6 such updates per second
 before transfer overhead. Emulated frames and LCD updates are separate rates.

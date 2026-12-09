@@ -1,4 +1,4 @@
-file(GLOB COMPONENT_SRCS "*.c" "*.cpp")
+file(GLOB COMPONENT_SRCS "main_snes_full.cpp" "*.c" "*.cpp")
 if(CONFIG_RG_NES_EMULATOR_NESTOPIA)
     list(REMOVE_ITEM COMPONENT_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/main_nes.c")
 else()

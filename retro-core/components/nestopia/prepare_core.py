@@ -504,7 +504,7 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                   '\t\t\t\t    accessors[0].Is(this,&NmtMem::Access_Name_2000) && accessors[1].Is(this,&NmtMem::Access_Name_2400) &&\n'
                   '\t\t\t\t    accessors[2].Is(this,&NmtMem::Access_Name_2800) && accessors[3].Is(this,&NmtMem::Access_Name_2C00); }')
     ppu = replace(ppu, '\t\t\tNST_NO_INLINE void Run();',
-                  '\t\t\tNST_FORCE_INLINE void PrepareSpriteTile(word*);\n'
+                  '\t\t\tNST_FORCE_INLINE bool PrepareSpriteTile(word*);\n'
                   '\t\t\tNST_FORCE_INLINE void RenderTilePixel(word);\n'
                   '\t\t\tNST_FORCE_INLINE void RenderTilePixels(const word*, uint);\n'
                   '\t\t\ttemplate<bool Direct> NST_NO_INLINE void RenderTile();\n'

@@ -34,6 +34,15 @@ typedef struct { int width,height,format,stride,offset; void *data; uint16_t *pa
 static struct { int filter; } config = {3};
 static bool hardware_enabled;
 #if CONFIG_IDF_TARGET_ESP32P4
+static int source_releases;
+static rg_surface_t *borrowed_source;
+static void release_display_source(void) {
+    ++source_releases;
+    // Simulate a producer reusing its descriptor immediately on release.
+    borrowed_source->data = NULL;
+}
+#endif
+#if CONFIG_IDF_TARGET_ESP32P4
 // PPA's real pixel math/endian handling is checked on the device. This stub
 // isolates the renderer's hardware-surface row selection and SPI byte order.
 static const rg_surface_t *p4_scale_frame(const rg_surface_t *s,int w,int h) {
@@ -107,7 +116,7 @@ int main(void) {
         partial_updates = partial;
         memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
         memset(result, 0, sizeof(result)); send_count = window_count = 0;
-        assert(write_update(&surface));
+        assert(write_update(&surface, NULL));
         assert(window_count == 1);
         for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) {
@@ -119,17 +128,35 @@ int main(void) {
         }
         if (partial) {
             send_count = 0;
-            assert(!write_update(&surface));
+            assert(!write_update(&surface, NULL));
             assert(send_count == 0);
             pixels_sent = 0;
             memset(data + surface.offset + 7 * surface.stride, 0, src_w * pixel_size);
-            assert(write_update(&surface));
+            assert(write_update(&surface, NULL));
             assert(pixels_sent == 2 * w);
             for (int y = 14; y < 16; ++y)
                 for (int x = 0; x < w; ++x)
                     assert(result[y * w + x] == 0);
         }
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_surface_t surface = {.width=160,.height=120,.format=RG_PIXEL_565_LE,.stride=320,.data=data};
+    borrowed_source = &surface;
+    display.viewport.width = 320; display.viewport.height = 240;
+    partial_updates = false;
+    bool released = false;
+    hardware_enabled = true;
+    assert(write_update(&surface, &released));
+    assert(released && source_releases == 1 && !surface.data);
+    surface.data = data;
+    released = false;
+    hardware_enabled = false;
+    display.viewport.step_x = display.viewport.step_y = 0.5f;
+    for (int x = 0; x <= 320; ++x) map_viewport_to_source_x[x] = x/2;
+    for (int y = 0; y <= 240; ++y) map_viewport_to_source_y[y] = y/2;
+    assert(write_update(&surface, &released));
+    assert(!released && source_releases == 1 && surface.data == data);
+#endif
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

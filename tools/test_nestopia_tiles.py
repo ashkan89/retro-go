@@ -33,7 +33,7 @@ struct Ppu {
     } oam;
     struct { word palette[32], *target; const word* renderPalette; bool writePixels; } output;
     word buffer[256];
-    void RenderPixel(); void PrepareSpriteTile(word*); void RenderTilePixel(word);
+    void RenderPixel(); bool PrepareSpriteTile(word*); void RenderTilePixel(word);
     void RenderTilePixels(const word*, uint);
 };
 '''
@@ -66,7 +66,7 @@ int main() {
             s.deadline=scalar.oam.clock+wait;
             s.shift=randomWord()%9;
             s.behind=randomWord()&1?3:0;
-            s.zero=i==0?3:0;
+            s.zero=i==0 && (test&256)?3:0;
             s.palette=16+(randomWord()%4)*4;
             for(uint j=0;j<8;j++)s.pixels[j]=randomWord()&3;
         }
@@ -79,17 +79,18 @@ int main() {
         scalar.output.renderPalette=scalar.output.palette;
         batch.output.renderPalette=batch.output.palette;
         batch.oam.visible=batch.oam.output+visible;
-        word sprites[248]; batch.PrepareSpriteTile(sprites);
+        word sprites[248];
+        const bool composeSprites=batch.PrepareSpriteTile(sprites);
         Ppu grouped=batch;
         grouped.output.target=grouped.buffer+4;
         grouped.output.renderPalette=grouped.output.palette;
         grouped.oam.visible=grouped.oam.output+visible;
         for(uint dot=0;dot<dots;dot++) {
-            scalar.RenderPixel(); batch.RenderTilePixel(sprites[dot]);
+            scalar.RenderPixel(); batch.RenderTilePixel(composeSprites ? sprites[dot] : 0);
             if((dot&7)==7) {
                 const uint clock=grouped.cycles.hClock;
                 grouped.cycles.hClock+=8;
-                grouped.RenderTilePixels(sprites+dot-7,clock);
+                grouped.RenderTilePixels(composeSprites ? sprites+dot-7 : nullptr,clock);
             }
             if(dot==7) scalar.oam.mask=batch.oam.mask=grouped.oam.mask=randomWord()&1?3:0;
         }

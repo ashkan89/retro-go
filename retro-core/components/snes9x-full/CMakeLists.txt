@@ -14,8 +14,9 @@ if(NOT EXISTS "${upstream}/cpuexec.cpp")
     message(FATAL_ERROR "Snes9x sources missing. Run git submodule update --init retro-core/components/snes9x-full/upstream")
 endif()
 
+set(dsp_source_path "${upstream}/apu/bapu/dsp/sdsp.cpp")
 set(core_sources
-    apu/apu.cpp apu/bapu/dsp/sdsp.cpp apu/bapu/smp/smp.cpp apu/bapu/smp/smp_state.cpp
+    apu/apu.cpp apu/bapu/smp/smp.cpp apu/bapu/smp/smp_state.cpp
     bml.cpp bsx.cpp c4.cpp c4emu.cpp cheats.cpp cheats2.cpp clip.cpp controls.cpp cpu.cpp
     cpuexec.cpp cpuops.cpp crosshairs.cpp dma.cpp dsp.cpp dsp1.cpp dsp2.cpp dsp3.cpp dsp4.cpp
     fscompat.cpp fxemu.cpp fxinst.cpp gfx.cpp globals.cpp memmap.cpp movie.cpp msu1.cpp
@@ -24,6 +25,36 @@ set(core_sources
     snapshot.cpp snes9x.cpp spc7110.cpp srtc.cpp stream.cpp tile.cpp
     tileimpl-h2x1.cpp tileimpl-n1x1.cpp tileimpl-n2x1.cpp)
 list(TRANSFORM core_sources PREPEND "${upstream}/")
+
+if(CONFIG_IDF_TARGET_ESP32P4)
+    # Both callers only need to know whether the counter remainder is zero.
+    # Keep the original rates and phase offsets, with a multiply/compare in
+    # place of runtime division for each active envelope and noise clock.
+    set(dsp_core_path "${upstream}/apu/bapu/dsp/SPC_DSP.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dsp_core_path}" "${dsp_source_path}")
+    file(READ "${dsp_core_path}" dsp_core)
+    set(counter_remainder "return ((unsigned) m.counter + counter_offsets [rate]) % counter_rates [rate];")
+    string(REGEX MATCHALL "read_counter\\(" counter_uses "${dsp_core}")
+    list(LENGTH counter_uses counter_use_count)
+    string(FIND "${dsp_core}" "${counter_remainder}" counter_at)
+    if(NOT counter_use_count EQUAL 3 OR counter_at EQUAL -1)
+        message(FATAL_ERROR "The Snes9x DSP counter no longer matches upstream")
+    endif()
+    string(REPLACE "#include \"../../../snes9x.h\"" "#include \"snes9x.h\"" dsp_core "${dsp_core}")
+    string(REPLACE "static unsigned const counter_rates" "static constexpr unsigned counter_rates" dsp_core "${dsp_core}")
+    string(REPLACE "${counter_remainder}"
+        "static constexpr SnesDspCounterMultipliers<32> multipliers(counter_rates);\n\treturn !snes_dsp_counter_due(unsigned(m.counter) + counter_offsets[rate], multipliers.values[rate]);"
+        dsp_core "${dsp_core}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rg_spc_dsp.inc" CONTENT "${dsp_core}" @ONLY)
+    file(READ "${dsp_source_path}" dsp_source)
+    string(REPLACE "#include \"../snes/snes.hpp\"" "#include \"snes/snes.hpp\"\n#include \"dsp_counter.h\"" dsp_source "${dsp_source}")
+    string(REPLACE "#include \"SPC_DSP.cpp\"" "#include \"rg_spc_dsp.inc\"" dsp_source "${dsp_source}")
+    set(dsp_source_path "${CMAKE_CURRENT_BINARY_DIR}/sdsp.cpp")
+    file(CONFIGURE OUTPUT "${dsp_source_path}" CONTENT "${dsp_source}" @ONLY)
+    set_source_files_properties("${dsp_source_path}" PROPERTIES
+        INCLUDE_DIRECTORIES "${upstream}/apu/bapu;${upstream}/apu/bapu/dsp")
+endif()
+list(APPEND core_sources "${dsp_source_path}")
 
 # The fork checks the libc spelling of the byte-order macro, which this
 # Newlib toolchain omits. Keep little-endian register layout and use the
@@ -139,7 +170,7 @@ if(RG_SNES_PROFILE)
 endif()
 
 # The DSP mixes eight voices and echo on each audio sample.
-set_source_files_properties("${upstream}/apu/bapu/dsp/sdsp.cpp" PROPERTIES COMPILE_OPTIONS "-O3")
+set_source_files_properties("${dsp_source_path}" PROPERTIES COMPILE_OPTIONS "-O3")
 
 # Keep the ROM loader and state serialization compact to leave space for hot paths.
 set_source_files_properties(
