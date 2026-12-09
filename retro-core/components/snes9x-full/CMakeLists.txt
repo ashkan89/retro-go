@@ -27,6 +27,26 @@ set(core_sources
 list(TRANSFORM core_sources PREPEND "${upstream}/")
 
 if(CONFIG_IDF_TARGET_ESP32P4)
+    include(ppu_fast.cmake)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/tileimpl.h")
+    file(READ "${upstream}/tileimpl.h" tile_header)
+    rg_snes_prepare_tile_impl(tile_header)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rg_snes_tileimpl.h" CONTENT "${tile_header}" @ONLY)
+    foreach(tile_file IN ITEMS tile.cpp tileimpl-n1x1.cpp tileimpl-n2x1.cpp tileimpl-h2x1.cpp)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/${tile_file}")
+        file(READ "${upstream}/${tile_file}" tile_source)
+        if(tile_file STREQUAL "tile.cpp")
+            rg_snes_prepare_tile_source(tile_source)
+        else()
+            string(REPLACE "#include \"tileimpl.h\"" "#include \"rg_snes_tileimpl.h\"" tile_source "${tile_source}")
+        endif()
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${tile_file}" CONTENT "${tile_source}" @ONLY)
+        list(REMOVE_ITEM core_sources "${upstream}/${tile_file}")
+        list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/${tile_file}")
+    endforeach()
+endif()
+
+if(CONFIG_IDF_TARGET_ESP32P4)
     # Both callers only need to know whether the counter remainder is zero.
     # Keep the original rates and phase offsets, with a multiply/compare in
     # place of runtime division for each active envelope and noise clock.
@@ -149,18 +169,31 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp" CONTENT "${gfx_sourc
 list(REMOVE_ITEM core_sources "${upstream}/gfx.cpp")
 list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/gfx.cpp")
 
-if(CONFIG_RG_SNES_RV32_JIT)
-    # Insert the dispatch hook in a build-local copy of the pinned core.
+if(CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_RG_SNES_RV32_JIT)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/cpuexec.cpp")
     file(READ "${upstream}/cpuexec.cpp" cpu_source)
-    set(fetch "Op = CPU.PCBase[Registers.PCw];")
-    string(FIND "${cpu_source}" "${fetch}" hook)
-    if(hook EQUAL -1)
-        message(FATAL_ERROR "The Snes9x RV32 dispatch hook no longer matches upstream")
+    if(CONFIG_RG_SNES_RV32_JIT)
+        set(fetch "Op = CPU.PCBase[Registers.PCw];")
+        string(FIND "${cpu_source}" "${fetch}" hook)
+        if(hook EQUAL -1)
+            message(FATAL_ERROR "The Snes9x RV32 dispatch hook no longer matches upstream")
+        endif()
+        string(REPLACE "${fetch}" "${fetch}\n\t\t\t\tif (rg_snes_run_rv32_block(Op))\n\t\t\t\t\tcontinue;"
+            cpu_source "${cpu_source}")
+        string(REPLACE "#include \"movie.h\"" "#include \"movie.h\"\n#include \"rv32_jit.inc\"" cpu_source "${cpu_source}")
     endif()
-    string(REPLACE "${fetch}" "${fetch}\n\t\t\t\tif (rg_snes_run_rv32_block(Op))\n\t\t\t\t\tcontinue;"
-        cpu_source "${cpu_source}")
-    string(REPLACE "#include \"movie.h\"" "#include \"movie.h\"\n#include \"rv32_jit.inc\"" cpu_source "${cpu_source}")
+    if(CONFIG_IDF_TARGET_ESP32P4)
+        # 65C816 instructions are at most four bytes. Avoid loading the
+        # opcode-length table until a fetch is close to a mapping boundary.
+        set(boundary "if ((Registers.PCw & MEMMAP_MASK) + ICPU.S9xOpLengths[Op] >= MEMMAP_BLOCK_SIZE)")
+        string(FIND "${cpu_source}" "${boundary}" boundary_at)
+        if(boundary_at EQUAL -1)
+            message(FATAL_ERROR "The Snes9x opcode boundary check no longer matches upstream")
+        endif()
+        string(REPLACE "${boundary}"
+            "const unsigned page_offset = Registers.PCw & MEMMAP_MASK;\n\t\t\tif (page_offset >= MEMMAP_BLOCK_SIZE - 4 && page_offset + ICPU.S9xOpLengths[Op] >= MEMMAP_BLOCK_SIZE)"
+            cpu_source "${cpu_source}")
+    endif()
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cpuexec.cpp"
         CONTENT "${cpu_source}" @ONLY)
     list(REMOVE_ITEM core_sources "${upstream}/cpuexec.cpp")
@@ -185,3 +218,18 @@ set_source_files_properties(
     "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp" "${upstream}/snapshot.cpp"
     "${upstream}/snes9x.cpp" "${upstream}/bml.cpp" "${upstream}/cheats2.cpp"
     PROPERTIES COMPILE_OPTIONS "-Os")
+
+if(CONFIG_IDF_TARGET_ESP32P4)
+    include(resampler_fast.cmake)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/apu/resampler.h")
+    file(READ "${upstream}/apu/resampler.h" resampler_source)
+    rg_snes_prepare_resampler(resampler_source)
+    set(resampler_header "${CMAKE_CURRENT_BINARY_DIR}/rg_snes_resampler.h")
+    file(CONFIGURE OUTPUT "${resampler_header}" CONTENT "${resampler_source}" @ONLY)
+    # All core translation units that include upstream Resampler must see the
+    # same class definition, including save-state and MSU-1 audio code.
+    set_property(SOURCE
+        "${CMAKE_CURRENT_BINARY_DIR}/apu.cpp" "${dsp_source_path}"
+        "${CMAKE_CURRENT_BINARY_DIR}/smp.cpp" "${upstream}/apu/bapu/smp/smp_state.cpp" "${upstream}/msu1.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS -include "${resampler_header}")
+endif()

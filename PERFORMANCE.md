@@ -143,6 +143,42 @@ Build `retro-core` with `-DRG_SNES_PROFILE=ON` to log emulated frames,
 rendered frames, display submissions, and frame, PPU, APU and presentation
 timings on UART. `budget_skips` counts frames skipped by Auto's CPU budget.
 `lcd_skips` counts render starts refused by the busy display queue.
+
+### Snes9x CPU, renderer and resampler follow-up
+
+- The 65C816 interpreter reads the opcode length only within four bytes of a
+  mapping boundary. The RV32 translator handles immediate CMP, CPX and CPY
+  in both widths. It emits the final N/Z flags and open-bus byte once per
+  block, since these translated instructions have no intervening readers or
+  hardware events.
+- The PPU uses one cache-entry status read to decide whether a tile needs
+  conversion or is blank. A 1 KiB table expands two bitplanes per lookup for
+  normal 2-bit and 4-bit tiles. The normal-width backdrop without color math
+  checks four depth pixels at a time and writes only uncovered pixels.
+- The audio resampler advances the stereo ring with a single cursor read
+  and write. Its wrap no longer needs a modulo for each input sample. The
+  Hermite path uses single-precision constants for the same PCM arithmetic.
+
+RV32 QEMU instruction counts for isolated, repeatable workloads with the
+Espressif compiler at `-O2`:
+
+| Workload | Fewer retired instructions |
+| --- | ---: |
+| Cached six-instruction translation | 15.1% |
+| 2-bit tile conversion, blank through dense | 31.3–42.0% |
+| 4-bit tile conversion, blank through dense | 25.7–38.8% |
+| Normal backdrop, covered/mixed/empty depth | 22.2–56.8% |
+| Stereo audio ring and resampler, four rates | 3.9–6.2% |
+
+The candidate 8-bit plane-pair decoder regressed on sparse tiles. The table
+above reflects the paths selected for the firmware. Host checks cover 32,768
+tiles, 16,384 backdrop spans and exact PCM at six rates. A native full-core
+comparison matched video and PCM through 720 synthetic LoROM frames and
+save-state reloads, covering modes 0, 1 and 3, sprites and subscreen math. The
+RV32 JIT test checks flags, open bus, instruction timing and event boundaries.
+The QEMU counts exclude a physical P4's cache contention, LCD transfer time
+and FreeRTOS scheduling. Gameplay FPS still needs a board measurement.
+
 The 40 MHz ILI9341 path needs at least 25.9 ms to transfer Hagane's 272×238
 viewport when every pixel changes, or at most 38.6 such updates per second
 before transfer overhead. Emulated frames and LCD updates are separate rates.

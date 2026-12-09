@@ -102,6 +102,19 @@ extern "C" void test_main()
     for (unsigned i = 0; i < sizeof(logic) / sizeof(*logic); ++i)
         rom[192 + i] = logic[i];
     rom[224] = 0x8a; rom[225] = 0x9b; rom[226] = 0xbb; rom[227] = 0xba;
+    const uint8 compares8[] = {0xa9, 0x00, 0xc9, 0x01, 0xa2, 0xff, 0xe0, 0x80,
+                               0xa0, 0x20, 0xc0, 0x20, 0xb8};
+    const uint8 compares16[] = {0xa0, 0x00, 0x00, 0xc0, 0x01, 0x00, 0xf8};
+    const uint8 compare_then_change[] = {0xc9, 0x00, 0x80, 0x1a, 0xd8};
+    for (unsigned i = 0; i < sizeof(compares8); ++i)
+        rom[256 + i] = compares8[i];
+    for (unsigned i = 0; i < sizeof(compares16); ++i)
+        rom[272 + i] = compares16[i];
+    for (unsigned i = 0; i < sizeof(compare_then_change); ++i)
+        rom[288 + i] = compare_then_change[i];
+    const uint8 mixed_width[] = {0xa9, 0x34, 0x12, 0xa2, 0x81, 0xea};
+    for (unsigned i = 0; i < sizeof(mixed_width); ++i)
+        rom[304 + i] = mixed_width[i];
     rom[4094] = rom[4095] = 0xea;
     CPU.PCBase = Memory.ROM = rom;
     Memory.CalculatedSize = sizeof(rom);
@@ -145,7 +158,20 @@ extern "C" void test_main()
     Registers.Y.W = 0;
     Registers.S.W = 0x01f0;
     check(run(224, MemoryFlag | IndexFlag) && Registers.A.W == 0x5580 &&
-          Registers.X.W == 0x00f0 && Registers.Y.W == 0x0080 && ICPU._Negative == 0xf0, 18);
+          Registers.X.W == 0x00f0 && Registers.Y.W == 0x0080 && ICPU._Negative == 0xf0 && OpenBus == 0x08, 18);
+    check(run(256, Emulation) && Registers.PCw == 268 && CPU.Cycles == 96 &&
+          Registers.AL == 0 && Registers.XL == 0xff && Registers.YL == 0x20 &&
+          ICPU._Zero == 0 && ICPU._Negative == 0 && ICPU._Carry == 1 && OpenBus == 0x20, 20);
+    check(run(272, 0) && CPU.Cycles == 62 && Registers.Y.W == 0 &&
+          ICPU._Carry == 0 && ICPU._Negative == 0xff && ICPU._Zero != 0 &&
+          CheckDecimal() && OpenBus == 0, 21);
+    Registers.A.W = 0x7fff;
+    check(run(288, 0) && CPU.Cycles == 52 && Registers.A.W == 0x8000 &&
+          ICPU._Carry == 0 && ICPU._Negative == 0x80 && ICPU._Zero != 0 &&
+          !CheckDecimal() && OpenBus == 0x80, 22);
+    Registers.X.W = 0;
+    check(run(304, IndexFlag) && CPU.Cycles == 54 && Registers.A.W == 0x1234 &&
+          Registers.X.W == 0x0081 && ICPU._Negative == 0x81 && OpenBus == 0x81, 23);
     cache_error = 1;
     check(!run(160, 0) && disabled && !run(0, 0), 19);
     *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;

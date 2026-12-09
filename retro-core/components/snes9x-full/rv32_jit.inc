@@ -16,8 +16,8 @@ constexpr unsigned cache_line = 64;
 static_assert(offsetof(SRegisters, PL) == offsetof(SRegisters, P));
 static_assert(offsetof(SRegisters, AL) == offsetof(SRegisters, A));
 
-enum Register { zero = 0, ra = 1, t0 = 5, t1 = 6, a0 = 10, a1 = 11, a2 = 12 };
-enum Operation { unsupported, load, logic, change, transfer, set_flag, clear_decimal, set_decimal, nop };
+enum Register { zero = 0, ra = 1, t0 = 5, t1 = 6, t2 = 7, a0 = 10, a1 = 11, a2 = 12 };
+enum Operation : uint8 { unsupported, load, logic, compare, change, transfer, set_flag, clear_decimal, set_decimal, nop };
 
 struct Opcode
 {
@@ -36,6 +36,9 @@ constexpr auto make_opcodes()
     table.opcode[0x09] = {logic, offsetof(SRegisters, A), 6, true}; // or
     table.opcode[0x29] = {logic, offsetof(SRegisters, A), 7, true}; // and
     table.opcode[0x49] = {logic, offsetof(SRegisters, A), 4, true}; // xor
+    table.opcode[0xc9] = {compare, offsetof(SRegisters, A), 0, true};
+    table.opcode[0xe0] = {compare, offsetof(SRegisters, X), 0, false};
+    table.opcode[0xc0] = {compare, offsetof(SRegisters, Y), 0, false};
     table.opcode[0x1a] = {change, offsetof(SRegisters, A), 1, true};
     table.opcode[0x3a] = {change, offsetof(SRegisters, A), -1, true};
     table.opcode[0xe8] = {change, offsetof(SRegisters, X), 1, false};
@@ -87,6 +90,11 @@ struct Emitter
         *next++ = (rhs << 20) | (lhs << 15) | (funct << 12) | (dest << 7) | 0x33;
     }
 
+    void subtract(Register dest, Register lhs, Register rhs)
+    {
+        *next++ = (0x20U << 25) | (rhs << 20) | (lhs << 15) | (dest << 7) | 0x33;
+    }
+
     void constant(Register dest, unsigned value)
     {
         unsigned upper = (value + 0x800) & 0xfffff000;
@@ -110,6 +118,12 @@ struct Emitter
         }
         store(0, t0, a1, offsetof(SICPU, _Negative));
     }
+
+    void truncate_word()
+    {
+        imm(0x13, 1, t0, t0, 16); // slli
+        imm(0x13, 5, t0, t0, 16); // srli
+    }
 };
 
 static Block blocks[slot_count];
@@ -119,45 +133,85 @@ static bool disabled;
 static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
                     unsigned limit, unsigned mode)
 {
-    Emitter out{code};
+    struct Decoded
+    {
+        Opcode opcode;
+        uint16 value;
+        bool wide;
+    };
+    Decoded decoded[max_instructions];
     unsigned count = 0;
     unsigned bytes = 0;
     unsigned implied = 0;
+    int last_nz = -1;
+    int last_bus = -1;
     while (count < max_instructions && bytes < limit)
     {
         Opcode op = instructions.opcode[rom[bytes]];
         if (op.operation == unsupported)
             break;
         bool wide = !(mode & (op.accumulator ? MemoryFlag : IndexFlag));
-        bool immediate = op.operation == load || op.operation == logic;
+        bool immediate = op.operation == load || op.operation == logic || op.operation == compare;
         unsigned length = immediate ? (wide ? 3 : 2) : 1;
         // The interpreter changes PCBase when the next PC reaches a map boundary.
         if (bytes + length >= limit)
             break;
+        unsigned value = 0;
+        if (immediate)
+        {
+            const uint8 *operand = rom + bytes + 1;
+            value = wide ? operand[0] | (operand[1] << 8) : operand[0];
+            last_bus = operand[wide ? 1 : 0];
+        }
+        if (immediate || op.operation == change || op.operation == transfer)
+            last_nz = count;
+        decoded[count++] = {op, static_cast<uint16>(value), wide};
+        bytes += length;
+        implied += !immediate;
+    }
+    // Cache short sequences as interpreter-only so common adjacent branches
+    // do not repeatedly compile. Two guest instructions is the minimum.
+    block = {key, 0, 0};
+    if (count < 2)
+        return;
+
+    // No supported instruction reads N/Z or open bus. The dispatcher leaves
+    // scheduled events outside the block, so only their final values escape.
+    Emitter out{code};
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto [op, value, wide] = decoded[i];
+        const bool write_nz = int(i) == last_nz;
         switch (op.operation)
         {
             case load:
             case logic:
             {
-                const uint8 *operand = rom + bytes + 1;
-                unsigned value = wide ? operand[0] | (operand[1] << 8) : operand[0];
                 out.constant(t0, value);
-                if (wide)
-                {
-                    out.constant(t1, operand[1]);
-                    out.store(0, t1, a2, 0);
-                }
-                else
-                {
-                    out.store(0, t0, a2, 0);
-                }
                 if (op.operation == logic)
                 {
                     out.imm(0x03, wide ? 5 : 4, t1, a0, op.offset); // lhu/lbu
                     out.logical(op.operand, t0, t1, t0);
                 }
                 out.store(wide, t0, a0, op.offset);
-                out.nz(wide);
+                if (write_nz)
+                    out.nz(wide);
+                break;
+            }
+            case compare:
+            {
+                out.constant(t1, value);
+                out.imm(0x03, wide ? 5 : 4, t0, a0, op.offset);
+                out.logical(3, t2, t0, t1); // sltu
+                out.imm(0x13, 4, t2, t2, 1); // xori
+                out.store(0, t2, a1, offsetof(SICPU, _Carry));
+                if (write_nz)
+                {
+                    out.subtract(t0, t0, t1);
+                    if (wide)
+                        out.truncate_word();
+                    out.nz(wide);
+                }
                 break;
             }
             case change:
@@ -165,18 +219,19 @@ static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
                 out.imm(0x03, wide ? 5 : 4, t0, a0, op.offset); // lhu/lbu
                 out.imm(0x13, 0, t0, t0, op.operand); // addi
                 out.store(wide, t0, a0, op.offset);
-                if (wide)
+                if (write_nz)
                 {
-                    out.imm(0x13, 1, t0, t0, 16); // slli
-                    out.imm(0x13, 5, t0, t0, 16); // srli
+                    if (wide)
+                        out.truncate_word();
+                    out.nz(wide);
                 }
-                out.nz(wide);
                 break;
             }
             case transfer:
                 out.imm(0x03, wide ? 5 : 4, t0, a0, op.operand); // lhu/lbu
                 out.store(wide, t0, a0, op.offset);
-                out.nz(wide);
+                if (write_nz)
+                    out.nz(wide);
                 break;
             case set_flag:
                 out.imm(0x13, 0, t0, zero, op.operand);
@@ -194,18 +249,15 @@ static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
             case unsupported:
                 break;
         }
-        bytes += length;
-        implied += !immediate;
-        ++count;
     }
-    // Cache short sequences as interpreter-only so common adjacent branches
-    // do not repeatedly compile. Two guest instructions is the minimum.
-    block = {key, 0, 0};
-    if (count < 2)
-        return;
+    if (last_bus >= 0)
+    {
+        out.constant(t0, last_bus);
+        out.store(0, t0, a2, 0);
+    }
 
     out.imm(0x67, 0, zero, ra, 0); // ret
-    static_assert((max_instructions * 12 + 1) * sizeof(uint32) <= slot_bytes);
+    static_assert((max_instructions * 6 + 7 + 3) * sizeof(uint32) <= slot_bytes);
     size_t size = (reinterpret_cast<uintptr_t>(out.next) - reinterpret_cast<uintptr_t>(code)
                    + cache_line - 1) & ~(cache_line - 1);
     if (esp_cache_msync(code, size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA) != ESP_OK ||
