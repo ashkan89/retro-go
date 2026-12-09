@@ -562,7 +562,8 @@ static void display_task(void *arg)
         }
 
         bool source_released = false;
-        const bool changed = write_update(msg.dataPtr, &source_released);
+        const bool changed = write_update(msg.dataPtr,
+            (msg.type & RG_DISPLAY_SUBMIT_HOLD_SOURCE) ? NULL : &source_released);
         lcd_unlock();
         if (!source_released)
             release_display_source();
@@ -772,7 +773,10 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
         display.changed = true;
     }
 
-    rg_task_send(display_task_queue, &(rg_task_msg_t){.dataPtr = update});
+    rg_task_send(display_task_queue, &(rg_task_msg_t){
+        .type = flags & RG_DISPLAY_SUBMIT_HOLD_SOURCE,
+        .dataPtr = update,
+    });
     if (copy_frame)
         rg_mutex_give(frame_copy_lock);
 

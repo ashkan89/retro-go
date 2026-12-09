@@ -21,16 +21,16 @@ static unsigned present_cycles;
 static int profile_frames;
 static int profile_draws;
 static int profile_presents;
+static int profile_budget_skips;
+static int profile_lcd_skips;
 static int64_t profile_start;
 #endif
 
 static rg_surface_t *picture;
-static rg_surface_t *alternate_picture;
-static rg_surface_t core_picture;
 static std::string sram_path;
 static int rendered_width;
 static int rendered_height;
-static bool pending_field;
+static int rendered_pitch;
 static rg_audio_frame_t samples[256];
 
 static const struct
@@ -103,23 +103,11 @@ static bool save_state(const char *path)
     return S9xFreezeGame(path);
 }
 
-static void select_writable_picture()
-{
-    if (GFX.Screen == picture->data)
-        GFX.Screen = static_cast<uint16 *>(picture == &core_picture ? alternate_picture->data : core_picture.data);
-}
-
 static bool load_state(const char *path)
 {
-    // Unfreeze can write a screenshot into GFX.Screen. Keep the last
-    // completed picture available for menu redraws and in-flight transfers.
-    select_writable_picture();
     bool loaded = S9xUnfreezeGame(path);
     if (loaded)
-    {
-        pending_field = false;
         S9xClearSamples();
-    }
     return loaded;
 }
 
@@ -130,7 +118,6 @@ static bool reset_game(bool hard)
         S9xReset();
     else
         S9xSoftReset();
-    pending_field = false;
     S9xClearSamples();
     return true;
 }
@@ -145,7 +132,7 @@ static void event_handler(int event, void *)
     if (event == RG_EVENT_REDRAW)
     {
         rg_display_sync(true);
-        rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW);
+        rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW | RG_DISPLAY_SUBMIT_HOLD_SOURCE);
     }
     else if (event == RG_EVENT_SHUTDOWN)
         S9xAutoSaveSRAM();
@@ -155,10 +142,20 @@ static bool present_frame()
 {
     if (!rendered_width || !rendered_height || !rg_display_sync(false))
         return false;
-    picture = GFX.Screen == core_picture.data ? &core_picture : alternate_picture;
     picture->width = rendered_width;
     picture->height = rendered_height;
-    rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW);
+    // Keep the display-side raster packed. Snes9x renders 256-wide frames
+    // with its maximum-width pitch, but DMA/cache sync needs only the pixels.
+    const int row_bytes = rendered_width * sizeof(uint16_t);
+    picture->stride = row_bytes;
+    auto *dest = static_cast<uint8_t *>(picture->data);
+    const auto *source = reinterpret_cast<const uint8_t *>(GFX.Screen);
+    if (rendered_pitch == row_bytes)
+        memcpy(dest, source, size_t(row_bytes) * rendered_height);
+    else
+        for (int y = 0; y < rendered_height; ++y)
+            memcpy(dest + y * row_bytes, source + y * rendered_pitch, row_bytes);
+    rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW | RG_DISPLAY_SUBMIT_HOLD_SOURCE);
     return true;
 }
 
@@ -172,6 +169,13 @@ void snes_main()
         .event = event_handler,
     };
     rg_app_t *app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, nullptr);
+    picture = rg_surface_create(MAX_SNES_WIDTH, MAX_SNES_HEIGHT, RG_PIXEL_565_LE, 0);
+    if (!picture)
+        RG_PANIC("Snes9x framebuffer allocation failed");
+    picture->width = SNES_WIDTH;
+    picture->height = SNES_HEIGHT;
+    rg_surface_fill(picture, nullptr, 0);
+
     Settings.FrameTimePAL = 20000;
     Settings.FrameTimeNTSC = 16667;
     Settings.SixteenBitSound = TRUE;
@@ -188,17 +192,6 @@ void snes_main()
     Settings.DontSaveOopsSnapshot = TRUE;
     if (!Memory.Init() || !S9xInitAPU() || !S9xInitSound(64) || !S9xGraphicsInit())
         RG_PANIC("Snes9x initialization failed");
-    // Match the core's 32 guard rows on both sides, used by its renderer
-    // and screenshot code. Each completed raster can be borrowed directly.
-    alternate_picture = rg_surface_create(MAX_SNES_WIDTH, MAX_SNES_HEIGHT + 64, RG_PIXEL_565_LE, MEM_SLOW);
-    if (!alternate_picture)
-        RG_PANIC("Snes9x framebuffer allocation failed");
-    alternate_picture->data = static_cast<uint16 *>(alternate_picture->data) + GFX.RealPPL * 32;
-    alternate_picture->width = SNES_WIDTH;
-    alternate_picture->height = SNES_HEIGHT;
-    core_picture = *alternate_picture;
-    core_picture.data = GFX.Screen;
-    picture = alternate_picture;
     S9xSetSoundMute(FALSE);
     S9xSetSamplesAvailableCallback(submit_audio, nullptr);
     init_controls();
@@ -271,7 +264,10 @@ void snes_main()
 #endif
         rendered_width = rendered_height = 0;
         bool manual = app->frameskipManual;
-        IPPU.RenderThisFrame = pending_field || (manual ? skip == 0 : render_debt <= 0 || unpresented >= 5);
+        IPPU.RenderThisFrame = manual ? skip == 0 : render_debt <= 0 || unpresented >= 5;
+#ifdef RG_SNES_PROFILE
+        profile_budget_skips += !manual && !IPPU.RenderThisFrame;
+#endif
         update_controls();
         S9xMainLoop();
 #ifdef RG_SNES_PROFILE
@@ -289,13 +285,14 @@ void snes_main()
 #ifdef RG_SNES_PROFILE
         if (start - profile_start >= 3000000)
         {
-            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u audio_submit=%u present_cycles=%u render_debt=%d\n",
+            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u audio_submit=%u present_cycles=%u budget_skips=%d lcd_skips=%d render_debt=%d\n",
                    profile_frames, profile_draws, profile_presents, (long long)(start - profile_start),
                    frame_cycles / profile_frames, snes_profile_ppu / profile_frames,
                    snes_profile_apu / profile_frames, audio_submit_cycles / profile_frames,
-                   present_cycles / profile_frames, render_debt);
+                   present_cycles / profile_frames, profile_budget_skips, profile_lcd_skips, render_debt);
             profile_frames = profile_draws = profile_presents = 0;
             snes_profile_ppu = snes_profile_apu = audio_submit_cycles = frame_cycles = present_cycles = 0;
+            profile_budget_skips = profile_lcd_skips = 0;
             profile_start = start;
         }
 #endif
@@ -324,23 +321,18 @@ bool8 S9xInitUpdate()
 {
     // Skip work on frames the LCD cannot accept. Keep Interlace's two fields
     // together and let the emulator's CPU-based frameskip handle heavy games.
-    if (!rg_system_get_app()->frameskipManual && !IPPU.Interlace && !GFX.DoInterlace && !rg_display_sync(false))
-        return FALSE;
-    // Snes9x calls this at the start of a new picture. The second interlace
-    // field may bypass this hook and must draw into the same working buffer.
-    select_writable_picture();
-    return TRUE;
+    const bool ready = rg_system_get_app()->frameskipManual || IPPU.Interlace || GFX.DoInterlace || rg_display_sync(false);
+#ifdef RG_SNES_PROFILE
+    profile_lcd_skips += !ready;
+#endif
+    return ready;
 }
-bool8 S9xContinueUpdate(int, int)
-{
-    pending_field = true;
-    return TRUE;
-}
+bool8 S9xContinueUpdate(int, int) { return TRUE; }
 bool8 S9xDeinitUpdate(int width, int height)
 {
-    pending_field = false;
     rendered_width = width;
     rendered_height = height;
+    rendered_pitch = GFX.Pitch;
     return TRUE;
 }
 

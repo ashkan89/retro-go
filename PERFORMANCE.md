@@ -79,8 +79,9 @@ under the core's control.
 
 The 65C816, PPU and SPC700 hot state use internal SRAM. The SPC700 and DSP
 prefer internal SRAM for their shared audio RAM, with a PSRAM fallback.
-The port batches audio submissions and reduces sprite-list and progressive
-depth-buffer writes. It uses the original Gaussian DSP interpolation.
+The port batches audio submissions, SPC700 timer updates and DSP clock
+accounting. It also reduces sprite-list and progressive depth-buffer writes.
+It uses the original Gaussian DSP interpolation.
 
 ### Snes9x-full and Nestopia hot paths
 
@@ -100,37 +101,48 @@ changes and show why the LCD and emulation budgets need separate measurements.
   retain their upstream arithmetic. The DSP object includes a 64 KiB echo
   buffer, so it lives in PSRAM and leaves internal SRAM available for the
   active emulator and peripheral DMA buffers.
-- **Snes9x presentation.** The display borrows the completed PPU raster.
-  The core renders into the other padded framebuffer and keeps paired
-  interlace fields in the same buffer. At 60 rendered frames per second, a
-  256x224 RGB565 scene avoids about 13.1 MiB/s of PSRAM reads and writes from
-  the former framebuffer copy. The alternate raster adds 64 KiB of guard
-  rows relative to the old presentation buffer.
+- **Snes9x presentation.** Following the reported FPS regression, Snes9x uses
+  its original renderer buffer and render budget again. It copies completed
+  pictures to a separate, tightly packed display buffer and keeps the display
+  queue busy through LCD staging. Early release after PPA scaling can otherwise
+  admit another PPU render while the display is still busy. The packed
+  256x224 RGB565 source uses 112 KiB for the PPA input cache writeback, down
+  from 224 KiB with a 512-pixel pitch. A 512-wide frame copies in one pass.
+- **Snes9x SPC700.** The P4 interpreter publishes timer and DSP clock changes
+  before each MMIO access and when it returns to the 65C816. This removes
+  timer updates and DSP clock writes from ordinary SPC700 bus cycles while
+  retaining the original MMIO timestamps, timer latches, and save-state format.
+  The 6.28-million-clock synthetic differential run matched SPC700 registers,
+  RAM, timer values, CPU ports and DSP access timing. In RV32 QEMU with the
+  ESP toolchain at `-O2`, the same test retired 235.1 million instructions,
+  down from 348.6 million with the per-cycle clock updates. These are retired
+  guest instructions from the test, and gameplay FPS needs a board measurement.
 - **Nestopia PPU.** CPU/mapper synchronization, background fetches and OAM
   evaluation still advance during a dropped presentation. Batched rendering
   now bypasses the sprite scratch raster for spans with no relevant sprites.
   When the RGB raster is discarded, only sprite zero's pixels can matter to
   the status register. Other sprites still advance their shifters. The
   indexed path still updates the screen for light sensors.
-- **P4 display.** Once a blocking PPA scale completes, the display releases
+- **P4 display.** Once a blocking PPA scale completes, the display can release
   the emulator's RGB or indexed input immediately. The display task continues
   staging the PPA output and sending it over the LCD bus while the emulator
   can reuse its input or queue the next frame. Nearest-neighbor and unsupported
   scaling use the software renderer and release the input when that renderer
-  finishes reading it. The PPA accelerates RGB565 scaling. The 65C816, NES PPU
+  finishes reading it. Snes9x holds its queue entry through staging even on
+  the PPA path. The PPA accelerates RGB565 scaling. The 65C816, NES PPU
   and audio emulators still execute their timing and state transitions on the
   CPU. [Espressif PPA driver](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/ppa.html)
 
 The Nestopia host replay matched upstream video, PCM and save states across
 57,600 cartridge frames and 1,440 FDS frames. The Snes9x counter test covered
-all 2,097,152 combinations of rate and saved counter value. A host framebuffer
-test covered progressive and paired interlace frames, snapshot writes and LCD
-backpressure. These checks establish equivalence for the tested paths. The FPS
-change still needs measurement on a P4 board.
+all 2,097,152 combinations of rate and saved counter value. The packed Snes9x
+framebuffer path passed pixel and borrow checks for 256/512-pixel widths and
+224/478-line heights.
 
 Build `retro-core` with `-DRG_SNES_PROFILE=ON` to log emulated frames,
 rendered frames, display submissions, and frame, PPU, APU and presentation
-timings on UART.
+timings on UART. `budget_skips` counts frames skipped by Auto's CPU budget.
+`lcd_skips` counts render starts refused by the busy display queue.
 The 40 MHz ILI9341 path needs at least 25.9 ms to transfer Hagane's 272×238
 viewport when every pixel changes, or at most 38.6 such updates per second
 before transfer overhead. Emulated frames and LCD updates are separate rates.
