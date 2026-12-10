@@ -80,6 +80,7 @@ typedef struct
 
 #define H_FLIP 0x4000
 #define V_FLIP 0x8000
+#define TILE_CACHE_READY 1
 #define BLANK_TILE 2
 
 typedef struct
@@ -93,7 +94,6 @@ typedef struct
    uint32_t StartPalette;
    uint32_t PaletteShift;
    uint32_t PaletteMask;
-   uint8_t  Depth;
    uint8_t* Buffer;
    uint8_t* Buffered;
    bool     DirectColourMode;

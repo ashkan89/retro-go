@@ -147,8 +147,12 @@ bool S9xInitMemory(void)
 
    IPPU.ScreenColors = (uint16_t *)calloc(256 * 9, sizeof(uint16_t));
    IPPU.DirectColors = IPPU.ScreenColors + 256;
-   IPPU.TileCache = (uint8_t*) calloc(MAX_2BIT_TILES, 128);
-   IPPU.TileCached = (uint8_t*) calloc(MAX_2BIT_TILES, 1);
+   IPPU.TileCache = (uint8_t*) calloc(TILE_CACHE_COUNT, 64);
+#ifdef RETRO_GO
+   IPPU.TileCached = rg_alloc(TILE_CACHE_COUNT, MEM_FAST | MEM_NOPANIC);
+#else
+   IPPU.TileCached = (uint8_t*) calloc(TILE_CACHE_COUNT, 1);
+#endif
 
    bytes0x2000 = (uint8_t *)malloc(0x2000);
 

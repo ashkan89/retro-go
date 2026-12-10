@@ -637,6 +637,14 @@ void S9xSetupOBJ(void)
    IPPU.OBJChanged = false;
 }
 
+static INLINE void SelectTileCache(unsigned depth)
+{
+   const unsigned base = depth == TILE_2BIT ? 0 :
+                         depth == TILE_4BIT ? TILE_CACHE_4BIT : TILE_CACHE_8BIT;
+   BG.Buffer = IPPU.TileCache + base * 64;
+   BG.Buffered = IPPU.TileCached + base;
+}
+
 RG_EMULATOR_IRAM_ATTR static void DrawOBJS(bool OnMain, uint8_t D)
 {
    struct
@@ -653,9 +661,7 @@ RG_EMULATOR_IRAM_ATTR static void DrawOBJS(bool OnMain, uint8_t D)
    BG.StartPalette = 128;
    BG.PaletteShift = 4;
    BG.PaletteMask = 7;
-   BG.Depth = TILE_4BIT;
-   BG.Buffer = IPPU.TileCache;
-   BG.Buffered = IPPU.TileCached;
+   SelectTileCache(TILE_4BIT);
    BG.NameSelect = PPU.OBJNameSelect;
    BG.DirectColourMode = false;
    GFX.PixSize = 1;
@@ -1581,9 +1587,7 @@ RG_EMULATOR_IRAM_ATTR static void DrawBackground(uint32_t BGMode, uint32_t bg, u
    BG.TileShift = TileShifts[BGMode][bg];
    BG.TileAddress = PPU.BG[bg].NameBase << 1;
    BG.NameSelect = 0;
-   BG.Depth = Depths [BGMode][bg];
-   BG.Buffer = IPPU.TileCache;
-   BG.Buffered = IPPU.TileCached;
+   SelectTileCache(Depths [BGMode][bg]);
    BG.PaletteShift = PaletteShifts[BGMode][bg];
    BG.PaletteMask = PaletteMasks[BGMode][bg];
    BG.DirectColourMode = (BGMode == 3 || BGMode == 4) && bg == 0 && (GFX.r2130 & 1);

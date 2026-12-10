@@ -7,20 +7,21 @@
 
 extern uint8_t OpenBus;
 
-uint8_t S9xGetByte(uint32_t Address)
+RG_EMULATOR_IRAM_ATTR uint8_t S9xGetByte(uint32_t Address)
 {
    int32_t block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK;
    uint8_t* GetAddress = Memory.Map [block];
 
-   if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MapInfo[block].Speed;
-
    if (GetAddress >= (uint8_t*) MAP_LAST)
    {
+      CPU.Cycles += Memory.MapInfo[block].Speed;
       if (Memory.MapInfo[block].Type == MAP_TYPE_RAM)
          CPU.WaitAddress = CPU.PCAtOpcodeStart;
       return GetAddress[Address & 0xffff];
    }
+
+   if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
+      CPU.Cycles += Memory.MapInfo[block].Speed;
 
    switch ((intptr_t) GetAddress)
    {
@@ -53,7 +54,7 @@ uint8_t S9xGetByte(uint32_t Address)
    }
 }
 
-uint16_t S9xGetWord(uint32_t Address)
+RG_EMULATOR_IRAM_ATTR uint16_t S9xGetWord(uint32_t Address)
 {
    if ((Address & 0x0fff) == 0x0fff)
    {
@@ -64,11 +65,9 @@ uint16_t S9xGetWord(uint32_t Address)
    int32_t block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK;
    uint8_t* GetAddress = Memory.Map[block];
 
-   if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += (Memory.MapInfo[block].Speed << 1);
-
    if (GetAddress >= (uint8_t*) MAP_LAST)
    {
+      CPU.Cycles += (Memory.MapInfo[block].Speed << 1);
       if (Memory.MapInfo[block].Type == MAP_TYPE_RAM)
          CPU.WaitAddress = CPU.PCAtOpcodeStart;
 #ifdef FAST_LSB_WORD_ACCESS
@@ -77,6 +76,9 @@ uint16_t S9xGetWord(uint32_t Address)
       return *(GetAddress + (Address & 0xffff)) | (*(GetAddress + (Address & 0xffff) + 1) << 8);
 #endif
    }
+
+   if ((intptr_t) GetAddress != MAP_CPU || !CPU.InDMA)
+      CPU.Cycles += (Memory.MapInfo[block].Speed << 1);
 
    switch ((intptr_t) GetAddress)
    {

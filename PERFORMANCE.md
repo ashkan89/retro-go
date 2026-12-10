@@ -1,5 +1,41 @@
 # Retro-Go performance audit
 
+## Legacy Snes9x and SMS Plus
+
+On ESP32-S3, the legacy Snes9x renderer uses separate decoded tile ranges for
+2-, 4-, and 8-bit formats. A draw can reuse a transparent tile, and a different
+bit depth can reuse the same tile index without evicting it. VRAM writes
+invalidate the affected tiles in each format. The combined cache and tags use
+61 KiB less memory, and the tags prefer internal SRAM. The CPU's mapped
+byte and word reads take the direct path before checking DMA and device
+register conditions.
+
+In an ESP32-S3 QEMU comparison of 8,192 repeated tile requests per case, the
+legacy renderer used 29–91% fewer guest cycles across blank, sparse, and
+mixed-depth workloads. The compared pixel hashes matched. The focused host
+test exercises all VRAM invalidation addresses and verifies 24,576 tile
+decodes against a scalar model. A 360-frame host replay matched baseline
+video, PCM, and CPU state in NTSC and PAL.
+
+SMS Plus uses 5 KiB of SRAM lookup tables for Mode 4 tiles and sprite
+priority. The former tables occupied 320 KiB. The background renderer expands
+packed bitplanes directly into scanline words, handles vertical scroll locking
+once per span, and uses aligned stores where possible. Sprites shift packed
+pixels through the priority and collision logic. The Z80 fetches both bytes
+of a word from one page when possible and resolves each side of a page
+boundary independently. The PSG computes routing per batch and mixes once
+when all channels feed both outputs.
+
+In RV32 QEMU with the Espressif compiler, 1,024 Mode 4 scanlines per case used
+13–23% fewer background instructions and 3.5–4.2% fewer sprite instructions.
+The word-read tests retired 18–21% fewer instructions, including cross-page
+operands. The Xtensa QEMU renderer used 5.6% fewer guest cycles across the six
+scanline cases combined. Scanline output, collision flags, CPU address
+progression, and PCM matched the reference runs. A separate host replay
+matched video, PCM, and state across 1,080 synthetic Master System,
+Game Gear, and SG-1000 frames in NTSC and PAL. These workloads measure core
+execution. Hardware game FPS also depends on memory and display timing.
+
 ## NES emulation hot paths
 
 On ESP32-P4, Nestopia batches the background bus work for complete tiles when

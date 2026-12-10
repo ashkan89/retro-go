@@ -374,10 +374,16 @@ static const UINT8 cc[6][0x100] = {
 /***************************************************************
  * Read a word from given memory location
  ***************************************************************/
-#define RM16(addr, r) {                         \
-  ((PAIR*)r)->b.l = RM(addr);                   \
-  ((PAIR*)r)->b.h = RM((addr+1)&0xffff);        \
+static inline UINT16 read_mapped_word(UINT16 address)
+{
+  const UINT8 *page = cpu_readmap[address >> 10];
+  const unsigned offset = address & 0x03ff;
+  const UINT8 lo = page[offset];
+  const UINT8 hi = offset != 0x03ff ? page[offset + 1] : RM((UINT16)(address + 1));
+  return lo | (hi << 8);
 }
+
+#define RM16(addr, r) { ((PAIR *)(r))->w.l = read_mapped_word(addr); }
 
 /***************************************************************
  * Write a byte to given memory location
@@ -415,7 +421,12 @@ static const UINT8 cc[6][0x100] = {
   RM(pc);                                       \
 })
 
-#define ARG16() ((UINT32)(ARG() | ARG() << 8))
+static inline UINT32 ARG16(void)
+{
+  const UINT16 address = PC;
+  PC += 2;
+  return read_mapped_word(address);
+}
 
 /***************************************************************
  * Calculate the effective address EA of an opcode using

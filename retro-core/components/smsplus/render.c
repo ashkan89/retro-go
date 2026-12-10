@@ -22,6 +22,7 @@
  *
  ******************************************************************************/
 
+#include <stdint.h>
 #include "shared.h"
 #include "hvc.h"
 
@@ -45,7 +46,7 @@ static uint8 sms_cram_expand_table[4];
 static uint8 gg_cram_expand_table[16];
 
 /* Internal buffer for drawing non 8-bit displays */
-static uint8 internal_buffer[0x200];
+static _Alignas(4) uint8 internal_buffer[0x200];
 
 /* Precalculated pixel table */
 static uint16 pixel[PALETTE_SIZE];
@@ -126,7 +127,7 @@ static const uint8 tms_palette[16*3][3] =
 };
 
 /* Attribute expansion table */
-static uint32 atex[4] =
+static const uint32_t atex[4] =
 {
   0x00000000,
   0x10101010,
@@ -134,66 +135,18 @@ static uint32 atex[4] =
   0x30303030,
 };
 
-/* Pixel look-up table */
-static const uint8 *lut; // )[0x10000];
-
-/* Bitplane to packed pixel LUT */
-static const uint32 *bp_lut; // 0x10000
+// The sprite mixer only observes the seven low background bits and a
+// four-bit sprite color. Keep both lookup tables small enough for SRAM.
+#ifdef ESP_PLATFORM
+#define VDP_TABLE_RAM DRAM_ATTR
+#else
+#define VDP_TABLE_RAM
+#endif
+static VDP_TABLE_RAM uint8 sprite_mix[128][16];
+static VDP_TABLE_RAM uint32_t plane_pixels[256];
+static VDP_TABLE_RAM uint32_t plane_pair[2][256];
 
 static inline void parse_satb(int line);
-
-
-
-/* Macros to access memory 32-bits at a time (from MAME's drawgfx.c) */
-// ESP32 supports unaligned access
-// #define ALIGN_DWORD 0
-
-#ifdef ALIGN_DWORD
-static inline uint32 read_dword(void *address)
-{
-  if ((uint32)address & 3)
-  {
-#ifndef IS_BIG_ENDIAN  /* little endian version */
-    return ( *((uint8 *)address) +
-            (*((uint8 *)address+1) << 8)  +
-            (*((uint8 *)address+2) << 16) +
-            (*((uint8 *)address+3) << 24) );
-#else       /* big endian version */
-    return ( *((uint8 *)address+3) +
-            (*((uint8 *)address+2) << 8)  +
-            (*((uint8 *)address+1) << 16) +
-            (*((uint8 *)address)   << 24) );
-#endif
-  }
-  else
-    return *(uint32 *)address;
-}
-
-static inline void write_dword(void *address, uint32 data)
-{
-  if ((uint32)address & 3)
-  {
-#ifndef IS_BIG_ENDIAN
-    *((uint8 *)address) =  data;
-    *((uint8 *)address+1) = (data >> 8);
-    *((uint8 *)address+2) = (data >> 16);
-    *((uint8 *)address+3) = (data >> 24);
-#else
-    *((uint8 *)address+3) =  data;
-    *((uint8 *)address+2) = (data >> 8);
-    *((uint8 *)address+1) = (data >> 16);
-    *((uint8 *)address)   = (data >> 24);
-#endif
-    return;
-  }
-  else
-    *(uint32 *)address = data;
-}
-#else
-#define read_dword(address) *(uint32 *)address
-#define write_dword(address,data) *(uint32 *)address=data
-#endif
-
 
 /****************************************************************************/
 
@@ -205,109 +158,48 @@ void render_shutdown(void)
 /* Initialize the rendering data */
 void render_init(void)
 {
-  int i, j;
-  int bx, sx, b, s, bp, bf, sf, c;
-
   make_tms_tables();
 
-  /* Generate 64k of data for the look up table */
-  uint8 *_lut = malloc(0x10000);
-
-  for(bx = 0; bx < 0x100; bx++)
+  for (unsigned bg = 0; bg < 128; ++bg)
   {
-    for(sx = 0; sx < 0x100; sx++)
+    for (unsigned sp = 0; sp < 16; ++sp)
     {
-      /* Background pixel */
-      b  = (bx & 0x0F);
-
-      /* Background priority */
-      bp = (bx & 0x20) ? 1 : 0;
-
-      /* Full background pixel + priority + sprite marker */
-      bf = (bx & 0x7F);
-
-      /* Sprite pixel */
-      s  = (sx & 0x0F);
-
-      /* Full sprite pixel, w/ palette and marker bits added */
-      sf = (sx & 0x0F) | 0x10 | 0x40;
-
-      /* Overwriting a sprite pixel ? */
-      if(bx & 0x40)
-      {
-        /* Return the input */
-        c = bf;
-      }
+      if ((bg & 0x40) || !sp)
+        sprite_mix[bg][sp] = bg;
+      else if ((bg & 0x20) && (bg & 15))
+        sprite_mix[bg][sp] = bg | 0x40;
       else
-      {
-        /* Work out priority and transparency for both pixels */
-        if(bp)
-        {
-          /* Underlying pixel is high priority */
-          if(b)
-          {
-            c = bf | 0x40;
-          }
-          else
-          {
-            if(s)
-            {
-              c = sf;
-            }
-            else
-            {
-              c = bf;
-            }
-          }
-        }
-        else
-        {
-          /* Underlying pixel is low priority */
-          if(s)
-          {
-            c = sf;
-          }
-          else
-          {
-            c = bf;
-          }
-        }
-      }
-
-      /* Store result */
-      _lut[(bx << 8) | (sx)] = c;
+        sprite_mix[bg][sp] = sp | 0x50;
     }
   }
-  lut = _lut;
 
-
-  /* Make bitplane to pixel lookup table */
-  uint32 *_bp_lut = malloc(0x10000 * 4);
-
-  for(i = 0; i < 0x100; i++)
-  for(j = 0; j < 0x100; j++)
+  for (unsigned bits = 0; bits < 256; ++bits)
   {
-    int x;
-    uint32 out = 0;
-    for(x = 0; x < 8; x++)
-    {
-      out |= (j & (0x80 >> x)) ? (uint32)(8 << (x << 2)) : 0;
-      out |= (i & (0x80 >> x)) ? (uint32)(4 << (x << 2)) : 0;
-    }
-#ifndef IS_BIG_ENDIAN
-    _bp_lut[(j << 8) | (i)] = out;
-#else
-    _bp_lut[(i << 8) | (j)] = out;
-#endif
+    uint32_t pixels = 0;
+    for (unsigned x = 0; x < 8; ++x)
+      pixels |= ((bits >> (7 - x)) & 1U) << (4 * x);
+    plane_pixels[bits] = pixels;
   }
-  bp_lut = _bp_lut;
+
+  // Four consecutive pixels from two nibbles, in both horizontal orders.
+  for (unsigned bits = 0; bits < 256; ++bits)
+  {
+    uint32_t word = 0;
+    for (unsigned x = 0; x < 4; ++x)
+      word |= (((bits >> (3 - x)) & 1U) | ((bits >> (6 - x)) & 2U)) << (8 * x);
+#ifdef IS_BIG_ENDIAN
+    word = __builtin_bswap32(word);
+#endif
+    plane_pair[0][bits] = word;
+    plane_pair[1][bits] = __builtin_bswap32(word);
+  }
 
   sms_cram_expand_table[0] =  0;
   sms_cram_expand_table[1] = (5 << 3)  + (1 << 2);
   sms_cram_expand_table[2] = (15 << 3) + (1 << 2);
   sms_cram_expand_table[3] = (27 << 3) + (1 << 2);
 
-  for(i = 0; i < 16; i++)
+  for (int i = 0; i < 16; ++i)
   {
     gg_cram_expand_table[i] = (i << 4) | i;
   }
@@ -491,31 +383,68 @@ RG_EMULATOR_IRAM_ATTR void render_line(int line)
   }
 }
 
-static uint8 data[8];
-
-RG_EMULATOR_IRAM_ATTR
-__attribute__((optimize("unroll-loops")))
-static inline void* tile_get(int attr, int line)
+// One low-to-high nibble per left-to-right pixel. Each plane uses the
+// same small table, so VRAM writes are visible immediately without a cache.
+static inline uint32_t tile_pixels(unsigned attr, unsigned line)
 {
-    // ---p cvhn nnnn nnnn
-    const uint16 name = attr & 0x1ff;
-    const uint16 y = (attr & 0x400) ? (line ^ 7) : line;
-    const uint16* ptr = (uint16*)&vdp.vram[(name << 5) | (y << 2) | (0)];
-    const uint32 temp = (bp_lut[*ptr] >> 2) | (bp_lut[*(ptr+1)]);
+  const unsigned y = (attr & 0x400) ? (line ^ 7) : line;
+  const uint8 *ptr = &vdp.vram[((attr & 0x1ff) << 5) | (y << 2)];
+  uint32_t pixels = plane_pixels[ptr[0]] | (plane_pixels[ptr[1]] << 1) |
+                    (plane_pixels[ptr[2]] << 2) | (plane_pixels[ptr[3]] << 3);
+  if (attr & 0x200)
+  {
+    pixels = __builtin_bswap32(pixels);
+    pixels = ((pixels & 0x0F0F0F0F) << 4) | ((pixels >> 4) & 0x0F0F0F0F);
+  }
+  return pixels;
+}
 
-    for (size_t x = 0; x < 8; x++)
-        data[(attr & 0x200) ? (x ^ 7) : x] = (temp >> (x << 2)) & 0x0F;
+static inline void draw_bg_span(uint8 *out, const uint16 *nt, unsigned column,
+                               unsigned end, unsigned scroll, unsigned line)
+{
+  const bool aligned = ((uintptr_t)out & 3) == 0;
+  for (; column < end; ++column, out += 8)
+  {
+    unsigned attr = nt[(column + scroll) & 31];
+#ifdef IS_BIG_ENDIAN
+    attr = (attr << 8 | attr >> 8) & 0xFFFF;
+#endif
+    const unsigned y = (attr & 0x400) ? (line ^ 7) : line;
+    const uint8 *src = &vdp.vram[((attr & 0x1FF) << 5) | (y << 2)];
+    const unsigned flip = (attr >> 9) & 1;
+    const uint32_t *table = plane_pair[flip];
+    const uint32_t flags = atex[(attr >> 11) & 3];
+    uint32_t left = table[(src[0] >> 4) | (src[1] & 0xF0)] |
+                    (table[(src[2] >> 4) | (src[3] & 0xF0)] << 2) | flags;
+    uint32_t right = table[(src[0] & 15) | ((src[1] & 15) << 4)] |
+                     (table[(src[2] & 15) | ((src[3] & 15) << 4)] << 2) | flags;
+    if (flip)
+    {
+      const uint32_t swap = left;
+      left = right;
+      right = swap;
+    }
 
-    return data;
+    if (aligned)
+    {
+      uint8 *dest = __builtin_assume_aligned(out, 4);
+      memcpy(dest, &left, sizeof(left));
+      memcpy(dest + 4, &right, sizeof(right));
+    }
+    else
+    {
+      memcpy(out, &left, sizeof(left));
+      memcpy(out + 4, &right, sizeof(right));
+    }
+  }
 }
 
 /* Draw the Master System background */
 RG_EMULATOR_IRAM_ATTR void render_bg_sms(int line)
 {
-  int locked = 0;
-  int yscroll_mask = (vdp.extended) ? 256 : 224;
-  int v_line = (line + vdp.vscroll) % yscroll_mask;
-  int v_row  = (v_line & 7) << 3;
+  int v_line = line + vdp.vscroll;
+  v_line = vdp.extended ? (v_line & 255) : (v_line % 224);
+  unsigned row = v_line & 7;
   int hscroll = ((vdp.reg[0] & 0x40) && (line < 0x10) && (sms.console != CONSOLE_GG)) ? 0 : (0x100 - vdp.reg[8]);
   int column = 0;
   uint16 attr;
@@ -523,9 +452,6 @@ RG_EMULATOR_IRAM_ATTR void render_bg_sms(int line)
   uint16 *nt = (uint16 *)&vdp.vram[nt_addr];
   int nt_scroll = (hscroll >> 3);
   int shift = (hscroll & 7);
-  uint32 atex_mask;
-  uint32 *cache_ptr;
-  uint32 *linebuf_ptr = (uint32 *)&linebuf[0 - shift];
 
   /* Draw first column (clipped) */
   if(shift)
@@ -538,40 +464,19 @@ RG_EMULATOR_IRAM_ATTR void render_bg_sms(int line)
     column++;
   }
 
-  /* Draw a line of the background */
-  for(; column < 32; column++)
+  const unsigned split = (vdp.reg[0] & 0x80) ? 24 : 32;
+  draw_bg_span(linebuf + 8 * column - shift, nt, column, split, nt_scroll, row);
+  if (split < 32)
   {
-    /* Stop vertical scrolling for leftmost eight columns */
-    if((vdp.reg[0] & 0x80) && (!locked) && (column >= 24))
-    {
-      locked = 1;
-      v_row = (line & 7) << 3;
-      nt = (uint16 *)&vdp.vram[nt_addr];
-    }
-
-    /* Get name table attribute word */
-    attr = nt[(column + nt_scroll) & 0x1F];
-
-#ifdef IS_BIG_ENDIAN
-    attr = (attr << 8) | (attr >> 8);
-#endif
-
-    /* Expand priority and palette bits */
-    atex_mask = atex[(attr >> 11) & 3];
-
-    cache_ptr = tile_get(attr, v_row >> 3);
-
-    /* Copy the left half, adding the attribute bits in */
-    write_dword( &linebuf_ptr[(column << 1)] , read_dword( &cache_ptr[0] ) | (atex_mask));
-
-    /* Copy the right half, adding the attribute bits in */
-    write_dword( &linebuf_ptr[(column << 1) | (1)], read_dword( &cache_ptr[1] ) | (atex_mask));
+    row = line & 7;
+    draw_bg_span(linebuf + 8 * split - shift, nt, split, 32, nt_scroll, row);
   }
+  column = 32;
 
   /* Draw last column (clipped) */
   if(shift)
   {
-    int x, c, a;
+    int x, a;
 
     uint8 *p = &linebuf[(0 - shift)+(column << 3)];
 
@@ -583,12 +488,9 @@ RG_EMULATOR_IRAM_ATTR void render_bg_sms(int line)
 
     a = (attr >> 7) & 0x30;
 
-    uint8* ptr = (uint8*)tile_get(attr, v_row >> 3);
-    for(x = 0; x < shift; x++)
-    {
-      c = *(ptr + x);
-      p[x] = ((c) | (a));
-    }
+    uint32_t packed = tile_pixels(attr, row);
+    for (x = 0; x < shift; ++x, packed >>= 4)
+      p[x] = (packed & 15) | a;
   }
 }
 
@@ -599,7 +501,6 @@ RG_EMULATOR_IRAM_ATTR void render_obj_sms(int line)
   int i,x,start,end,xp,yp,n;
   uint8 sp,bg;
   uint8 *linebuf_ptr;
-  uint8 *cache_ptr;
 
   int width = 8;
 
@@ -632,9 +533,6 @@ RG_EMULATOR_IRAM_ATTR void render_obj_sms(int line)
     /* Mask LSB for 8x16 sprites */
     if(vdp.reg[1] & 0x02) n &= 0x01FE;
 
-    /* Point to offset in line buffer */
-    linebuf_ptr = (uint8 *)&linebuf[xp];
-
     /* Clip sprites on left edge */
     if(xp < 0)
       start = (0 - xp);
@@ -643,25 +541,30 @@ RG_EMULATOR_IRAM_ATTR void render_obj_sms(int line)
     if((xp + width) > 256)
       end = (256 - xp);
 
+    if (start >= end)
+      continue;
+    linebuf_ptr = linebuf + (xp + start);
+
     /* Draw double size sprite */
     if(vdp.reg[1] & 0x01)
     {
-      cache_ptr = tile_get(n, yp >> 1);
+      uint32_t pixels = tile_pixels(n, yp >> 1) >> ((start >> 1) << 2);
+      if (!pixels) continue;
 
       /* Draw sprite line (at 1/2 dot rate) */
-      for(x = start; x < end; x+=2)
+      for(x = start; x < end; x+=2, pixels >>= 4)
       {
         /* Source pixel from cache */
-        sp = cache_ptr[(x >> 1)];
+        sp = pixels & 15;
 
         /* Only draw opaque sprite pixels */
         if(sp)
         {
           /* Background pixel from line buffer */
-          bg = linebuf_ptr[x];
+          bg = linebuf_ptr[x - start];
 
           /* Look up result */
-          linebuf_ptr[x] = linebuf_ptr[x+1] = lut[(bg << 8) | (sp)];
+          linebuf_ptr[x - start] = linebuf_ptr[x - start + 1] = sprite_mix[bg & 0x7F][sp];
 
           /* Check sprite collision */
           if ((bg & 0x40) && !(vdp.status & 0x20))
@@ -675,22 +578,23 @@ RG_EMULATOR_IRAM_ATTR void render_obj_sms(int line)
     }
     else /* Regular size sprite (8x8 / 8x16) */
     {
-      cache_ptr = tile_get(n, yp);
+      uint32_t pixels = tile_pixels(n, yp) >> (start << 2);
+      if (!pixels) continue;
 
       /* Draw sprite line */
-      for(x = start; x < end; x++)
+      for(x = start; x < end; x++, pixels >>= 4)
       {
         /* Source pixel from cache */
-        sp = cache_ptr[x];
+        sp = pixels & 15;
 
         /* Only draw opaque sprite pixels */
         if(sp)
         {
           /* Background pixel from line buffer */
-          bg = linebuf_ptr[x];
+          bg = linebuf_ptr[x - start];
 
           /* Look up result */
-          linebuf_ptr[x] = lut[(bg << 8) | (sp)];
+          linebuf_ptr[x - start] = sprite_mix[bg & 0x7F][sp];
 
           /* Check sprite collision */
           if ((bg & 0x40) && !(vdp.status & 0x20))

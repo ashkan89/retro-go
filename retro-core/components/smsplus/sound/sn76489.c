@@ -151,27 +151,50 @@ void SN76489_GGStereoWrite(int which, int data)
 
 void SN76489_Update(int which, INT16 **buffer, int length)
 {
+    if (length <= 0)
+        return;
+
     SN76489_Context *p = &SN76489[which];
     int i, j;
+    const int stereo = p->PSGStereo;
+    const bool both = (stereo & 0xff) == 0xff;
+    const bool shared = buffer[0] == buffer[1];
+    int left_mask[4], right_mask[4];
+    if (!both)
+    {
+        for (i = 0; i < 4; ++i)
+        {
+            left_mask[i] = -((stereo >> (i+4)) & 1);
+            right_mask[i] = -((stereo >> i) & 1);
+        }
+    }
+    int volume[4];
+    for (i = 0; i < 4; ++i)
+        volume[i] = (p->Mute >> i & 1) * PSGVolumeValues[p->VolumeArray][p->Registers[2*i+1]];
 
     for(j = 0; j < length; j++)
     {
         for (i=0;i<=2;++i)
             if (p->IntermediatePos[i]!=LONG_MIN)
-                p->Channels[i]=(p->Mute >> i & 0x1)*PSGVolumeValues[p->VolumeArray][p->Registers[2*i+1]]*p->IntermediatePos[i]/65536;
+                p->Channels[i]=volume[i]*p->IntermediatePos[i]/65536;
             else
-                p->Channels[i]=(p->Mute >> i & 0x1)*PSGVolumeValues[p->VolumeArray][p->Registers[2*i+1]]*p->ToneFreqPos[i];
+                p->Channels[i]=volume[i]*p->ToneFreqPos[i];
 
-        p->Channels[3]=(short)((p->Mute >> 3 & 0x1)*PSGVolumeValues[p->VolumeArray][p->Registers[7]]*(p->NoiseShiftRegister & 0x1));
+        p->Channels[3]=(short)(volume[3]*(p->NoiseShiftRegister & 0x1));
 
         if (p->BoostNoise) p->Channels[3]<<=1; /* Double noise volume to make some people happy */
 
-        buffer[0][j] =0;
-        buffer[1][j] =0;
-        for (i=0;i<=3;++i) {
-            buffer[0][j] +=(p->PSGStereo >> (i+4) & 0x1)*p->Channels[i]; /* left */
-            buffer[1][j] +=(p->PSGStereo >>  i    & 0x1)*p->Channels[i]; /* right */
+        int left = 0, right = 0;
+        if (both) {
+            left = right = p->Channels[0] + p->Channels[1] + p->Channels[2] + p->Channels[3];
+        } else {
+            for (i=0;i<=3;++i) {
+                left  += left_mask[i] & p->Channels[i];
+                right += right_mask[i] & p->Channels[i];
+            }
         }
+        buffer[0][j] = left;
+        buffer[1][j] = right + (shared ? left : 0);
 
         p->Clock+=p->dClock;
         p->NumClocksForSample=(int)p->Clock;  /* truncates */
@@ -192,7 +215,8 @@ void SN76489_Update(int which, INT16 **buffer, int length)
         /* Tone channels: */
         for (i=0;i<=2;++i) {
             if (p->ToneFreqVals[i]<=0) {   /* If it gets below 0... */
-                if (p->Registers[i*2]>PSG_CUTOFF) {
+                const int period = p->Registers[i*2];
+                if (period > PSG_CUTOFF) {
                     /* Calculate how much of the sample is + and how much is - */
                     /* Go to floating point and include the clock fraction for extreme accuracy :D */
                     /* Store as long int, maybe it's faster? I'm not very good at this */
@@ -202,7 +226,8 @@ void SN76489_Update(int which, INT16 **buffer, int length)
                     p->ToneFreqPos[i]=1;   /* stuck value */
                     p->IntermediatePos[i]=LONG_MIN;
                 }
-                p->ToneFreqVals[i]+=p->Registers[i*2]*(p->NumClocksForSample/p->Registers[i*2]+1);
+                p->ToneFreqVals[i] += p->NumClocksForSample < period
+                                     ? period : period * (p->NumClocksForSample / period + 1);
             } else p->IntermediatePos[i]=LONG_MIN;
         }
 
