@@ -9,8 +9,12 @@
 #include "../../video.cc"
 
 u8 vram[96 * 1024];
+u16 oam_ram[512];
 u16 palette_ram_converted[512];
 u16 io_registers[512];
+u32 reg[64];
+u32 skip_next_frame;
+int sprite_limit;
 
 static const s32 x_refs[] = {
   -0x08000000, -61441, -61440, -61439, -2049, -1025, -1024,
@@ -134,6 +138,38 @@ static unsigned test_mode4_backdrop(void)
   return cases;
 }
 
+static void test_backdrop_fill()
+{
+  for (const auto &segment : segments)
+  {
+    alignas(4) u16 line[242];
+    for (u32 offset = 0; offset < 2; offset++)
+    {
+      memset(line, 0x55, sizeof(line));
+      palette_ram_converted[0] = 0xcafe;
+      fill_line_background<FULLCOLOR>(segment[0], segment[1], line + offset);
+      for (u32 i = 0; i < 242; i++)
+        if (line[i] != (i >= offset + segment[0] && i < offset + segment[1] ? 0xcafe : 0x5555))
+          abort();
+    }
+  }
+
+  u16 screen[GPSP_SCREEN_BUFFER_BYTES / sizeof(u16)] = {};
+  gpsp_screen_set_buffer(screen);
+  palette_ram_converted[0] = 0x1234;
+  write_ioreg(REG_DISPCNT, 0x80);
+  update_scanline();
+  for (u32 i = 0; i < 240; i++)
+    if (screen[i] != 0xffff)
+      abort();
+  write_ioreg(REG_DISPCNT, 0);
+  update_scanline();
+  for (u32 i = 0; i < 240; i++)
+    if (screen[i] != 0x1234)
+      abort();
+  puts("PASS: aligned and misaligned backdrop spans");
+}
+
 int main(void)
 {
   for (unsigned i = 0; i < sizeof(vram); i++)
@@ -153,5 +189,6 @@ int main(void)
   cases += test_blit<STCKCOLOR, u32, 4, u8, 240, 160, true>();
   printf("PASS: %u bitmap BLIT clipping cases\n", cases);
   printf("PASS: %u mode 4 backdrop cases\n", test_mode4_backdrop());
+  test_backdrop_fill();
   return 0;
 }

@@ -48,17 +48,20 @@ void sound_timer_queue32(u32 channel, u32 value)
 {
   direct_sound_struct *ds = &direct_sound_channel[channel];
 
-  ds->fifo[ds->fifo_top++] = value & 0xFF;
-  ds->fifo_top &= 31;
-
-  ds->fifo[ds->fifo_top++] = (value >> 8) & 0xFF;
-  ds->fifo_top &= 31;
-
-  ds->fifo[ds->fifo_top++] = (value >> 16) & 0xFF;
-  ds->fifo_top &= 31;
-
-  ds->fifo[ds->fifo_top++] = (value >> 24);
-  ds->fifo_top &= 31;
+  u32 top = ds->fifo_top;
+  if (!(top & 3))
+  {
+    u32 word = eswap32(value);
+    memcpy(__builtin_assume_aligned(ds->fifo + top, 4), &word, sizeof(word));
+  }
+  else
+  {
+    ds->fifo[top] = value;
+    ds->fifo[(top + 1) & 31] = value >> 8;
+    ds->fifo[(top + 2) & 31] = value >> 16;
+    ds->fifo[(top + 3) & 31] = value >> 24;
+  }
+  ds->fifo_top = (top + 4) & 31;
 }
 
 
@@ -73,24 +76,28 @@ GPSP_XTENSA_HOT unsigned sound_timer(fixed8_24 frequency_step, u32 channel)
 #if defined(GPSP_BENCHMARK_PHASE_WORK)
   u32 start_buffer_index = buffer_index;
 #endif
-  s32 current_sample, next_sample;
 #if defined(GPSP_BENCHMARK)
   gpsp_benchmark_timing_enter(GPSP_BENCHMARK_SOUND);
 #endif
 
-  /* 8-bit FIFO samples placed at full 16-bit scale; x256 is exact, so no
-   * precision is created or lost here, but the interpolator below now
-   * resolves 4 more fractional bits than it did at the old x16 scale. */
-  current_sample = ds->fifo[ds->fifo_base] * 256;
-  ds->fifo_base = (ds->fifo_base + 1) % 32;
-  next_sample = ds->fifo[ds->fifo_base] * 256;
-
+  u32 fifo_base = ds->fifo_base;
+  u32 fifo_next = (fifo_base + 1) & 31;
+  ds->fifo_base = fifo_next;
   if(sound_on == 1)
-  {
-    current_sample >>= ds->volume_halve;
-    next_sample >>= ds->volume_halve;
-
     sample_status = ds->status;
+
+  s32 current_sample = 0, delta = 0, interp_round = 0;
+  u32 interp_shift = 0;
+  /* Factor the common x128 or x256 scale out of the interpolation. The
+   * product then fits in 32 bits and uses the original rounding rule. */
+  if (sample_status != DIRECT_SOUND_INACTIVE && fifo_fractional <= 0xFFFFFF)
+  {
+    s32 current = ds->fifo[fifo_base];
+    u32 halve = ds->volume_halve;
+    current_sample = (current * 256) >> halve;
+    delta = ds->fifo[fifo_next] - current;
+    interp_shift = 8 + halve;
+    interp_round = 128u << halve;
   }
 
   // Unqueue 1 sample from the base of the DS FIFO and place it on the audio
@@ -113,10 +120,8 @@ GPSP_XTENSA_HOT unsigned sound_timer(fixed8_24 frequency_step, u32 channel)
         /* render samples RIGHT */
         while(fifo_fractional <= 0xFFFFFF)
         {
-           /* diff can reach +/-65280 and the fraction 65535, so the
-            * product needs 64 bits (single smull/mulh on 32-bit targets). */
-           s32 dest_sample = current_sample + (s32)
-              ((((s64)(next_sample - current_sample) * (fifo_fractional >> 8)) + (1 << 15)) >> 16);
+           s32 dest_sample = current_sample +
+             ((delta * (s32)(fifo_fractional >> 8) + interp_round) >> interp_shift);
 
            sound_buffer[buffer_index + 1]     += dest_sample;
 
@@ -129,8 +134,8 @@ GPSP_XTENSA_HOT unsigned sound_timer(fixed8_24 frequency_step, u32 channel)
         /* render samples LEFT */
         while(fifo_fractional <= 0xFFFFFF)
         {
-           s32 dest_sample = current_sample + (s32)
-              ((((s64)(next_sample - current_sample) * (fifo_fractional >> 8)) + (1 << 15)) >> 16);
+           s32 dest_sample = current_sample +
+             ((delta * (s32)(fifo_fractional >> 8) + interp_round) >> interp_shift);
 
            sound_buffer[buffer_index]     += dest_sample;
 
@@ -143,8 +148,8 @@ GPSP_XTENSA_HOT unsigned sound_timer(fixed8_24 frequency_step, u32 channel)
         /* render samples LEFT and RIGHT. */
         while(fifo_fractional <= 0xFFFFFF)
         {
-           s32 dest_sample = current_sample + (s32)
-              ((((s64)(next_sample - current_sample) * (fifo_fractional >> 8)) + (1 << 15)) >> 16);
+           s32 dest_sample = current_sample +
+             ((delta * (s32)(fifo_fractional >> 8) + interp_round) >> interp_shift);
 
            sound_buffer[buffer_index]     += dest_sample;
            sound_buffer[buffer_index + 1] += dest_sample;
@@ -443,14 +448,14 @@ void render_gbc_sound()
 #if defined(GPSP_BENCHMARK)
   gpsp_benchmark_timing_enter(GPSP_BENCHMARK_SOUND);
 #endif
-  /* tick_delta * sound_frequency / GBC_BASE_RATE, in 16.16 fixed point.
-   * Done in 64-bit integer so the result is exact and bit-reproducible
-   * across toolchains/arches (the old float form depended on x87 vs SSE
-   * rounding and FMA contraction, and lost mantissa bits for large deltas
-   * in the overclock build). In the default build this is exactly
-   * tick_delta * 256 at 65536 Hz, tick_delta * 128 at 32768 Hz. */
+  /* Convert CPU ticks to 16.16 samples. At the normal 2^24 Hz clock,
+   * all supported sample rates are divisible by 256. */
+#ifdef OVERCLOCK_60FPS
   fixed16_16 buffer_ticks = (fixed16_16)
    ((((u64)tick_delta * sound_frequency) << 16) / GBC_BASE_RATE_INT);
+#else
+  fixed16_16 buffer_ticks = tick_delta * (sound_frequency >> 8);
+#endif
   if (!tick_delta)
   {
 #if defined(GPSP_BENCHMARK)
@@ -910,9 +915,18 @@ unsigned sound_write_savestate(u8 *dst)
   return (unsigned int)(dst - startp);
 }
 
+static inline void sound_read_span(s16 *out, s32 *source, u32 count, u32 shift)
+{
+   for (u32 i = 0; i < count; i++)
+   {
+      s32 sample = source[i] >> shift;
+      source[i] = 0;
+      out[i] = MIN(32767, MAX(-32768, sample));
+   }
+}
+
 u32 sound_read_samples(s16 *out, u32 frames)
 {
-   u32 i;
    u32 samples_to_read   = frames << 1;
    /* Get total number of samples in the buffer */
    u32 samples_available = (gbc_sound_buffer_index - sound_buffer_base) & BUFFER_SIZE_MASK;
@@ -925,20 +939,10 @@ u32 sound_read_samples(s16 *out, u32 frames)
    if (samples_to_read > samples_available)
       samples_to_read = samples_available;
 
-   for(i = 0; i < samples_to_read; i++)
-   {
-      u32 source_index   = (sound_buffer_base + i) & BUFFER_SIZE_MASK;
-      s32 current_sample = sound_buffer[source_index] >> sound_headroom_shift;
-
-      sound_buffer[source_index] = 0;
-
-      if(current_sample > 32767)
-         current_sample = 32767;
-      if(current_sample < -32768)
-         current_sample = -32768;
-
-      out[i] = current_sample;
-   }
+   u32 contiguous = MIN(samples_to_read, BUFFER_SIZE - sound_buffer_base);
+   sound_read_span(out, sound_buffer + sound_buffer_base, contiguous, sound_headroom_shift);
+   if (contiguous < samples_to_read)
+      sound_read_span(out + contiguous, sound_buffer, samples_to_read - contiguous, sound_headroom_shift);
 
    sound_buffer_base += samples_to_read;
    sound_buffer_base &= BUFFER_SIZE_MASK;

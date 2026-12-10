@@ -1516,21 +1516,21 @@ cpu_alert_type flag_interrupt(irq_type irq_raised)
 
 // When switching modes set spsr[new_mode] to cpsr. Modifying PC as the
 // target of a data proc instruction will set cpsr to spsr[cpu_mode].
-GPSP_XTENSA_STATE u32 reg[64];
+GPSP_HOT_DATA u32 reg[64];
 u32 spsr[6];
 u32 reg_mode[7][7];
 
 u8 *memory_map_read [8 * 1024];
 u16 oam_ram[512];
 u16 palette_ram[512];
-u16 palette_ram_converted[512];
+GPSP_HOT_DATA u16 palette_ram_converted[512];
 #if defined(PALETTE_EXPANDED)
 u32 palette_ram_expanded[512];
 #endif
 u8 ewram[1024 * 256 * 2];
 u8 iwram[1024 * 32 * 2];
 u8 vram[1024 * 96];
-u16 io_registers[512];
+GPSP_HOT_DATA u16 io_registers[512];
 #endif
 
 #if defined(GPSP_RV32_JIT) && defined(GPSP_BENCHMARK)

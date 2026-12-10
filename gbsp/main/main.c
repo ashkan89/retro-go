@@ -1,7 +1,8 @@
-// Retro-Go frontend for gpSP: P4 RV32 JIT / S3 interpreter (GPL-3.0-or-later).
+// Retro-Go frontend for gpSP on ESP32-P4 and ESP32-S3 (GPL-3.0-or-later).
 #include "rg_system.h"
 #include "libretro.h"
 #include "gpsp_memory.h"
+#include "gpsp_screen.h"
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "gpsp_rv32_platform.h"
 #endif
@@ -18,6 +19,10 @@ extern const struct gpsp_rv32_platform_ops gpsp_platform;
 #endif
 static rg_app_t *app;
 static rg_surface_t *screen;
+static rg_surface_t core_screen = {
+    .width = 240, .height = 160, .stride = 240 * sizeof(uint16_t),
+    .format = RG_PIXEL_565_LE,
+};
 static char *sram_path;
 static uint32_t keys, sram_hash;
 static int64_t last_save;
@@ -94,12 +99,15 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
     selftest_video_frames++;
 #endif
     size_t row_bytes = width * sizeof(uint16_t);
-    if (pitch == row_bytes && screen->stride == row_bytes)
-        memcpy(screen->data, data, row_bytes * height);
-    else
-        for (unsigned y = 0; y < height; ++y)
-            memcpy((uint8_t *)screen->data + y * screen->stride,
-                   (const uint8_t *)data + y * pitch, row_bytes);
+    if (data != screen->data)
+    {
+        if (pitch == row_bytes && screen->stride == row_bytes)
+            memcpy(screen->data, data, row_bytes * height);
+        else
+            for (unsigned y = 0; y < height; ++y)
+                memcpy((uint8_t *)screen->data + y * screen->stride,
+                       (const uint8_t *)data + y * pitch, row_bytes);
+    }
     rg_display_submit(screen, 0);
 }
 
@@ -197,9 +205,14 @@ void app_main(void)
 #endif
     RG_ASSERT(RG_GBA_SELFTEST || (app->romPath && app->romPath[0]), "Select a GBA ROM from the launcher");
     rg_gui_draw_message(_("Loading game..."));
-    screen = rg_surface_create(240, 160, RG_PIXEL_565_LE, MEM_SLOW);
-    RG_ASSERT(screen, "Unable to allocate GBA display");
-    memset(screen->data, 0, screen->stride * screen->height);
+    if (rg_display_uses_frame_copy())
+        screen = &core_screen;
+    else
+    {
+        screen = rg_surface_create(240, 160, RG_PIXEL_565_LE, MEM_SLOW);
+        RG_ASSERT(screen, "Unable to allocate GBA display");
+        memset(screen->data, 0, screen->stride * screen->height);
+    }
     sram_path = rg_emu_get_path(RG_PATH_SAVE_SRAM, app->romPath);
     char *save_dir = strdup(sram_path);
     if (save_dir)
@@ -257,6 +270,13 @@ void app_main(void)
     const struct retro_game_info game = {.path = rom_path};
     RG_LOGI("Loading GBA cartridge: %s", rom_path);
     RG_ASSERT(retro_load_game(&game), "Unable to load GBA ROM");
+    // The display queue snapshots the visible rows before returning.
+    if (screen == &core_screen)
+    {
+        screen->data = gpsp_screen_set_buffer(NULL);
+        RG_ASSERT(screen->data, "gpSP framebuffer is unavailable");
+        memset(screen->data, 0, screen->stride * screen->height);
+    }
     RG_LOGI("GBA cartridge loaded");
     loaded = true;
     struct retro_system_av_info av;

@@ -71,6 +71,52 @@ static void check_page(unsigned page)
         assert(memory_map_read[(base >> 15) + page] == p);
 }
 
+static void test_vram_dma(void)
+{
+    static u8 expected[sizeof(vram)];
+    const u32 sources[] = {
+        0x02000102, 0x0203ff80, 0x03007f80, 0x03000100, 0x08000000, 0x0a007f80
+    };
+    const u32 targets[] = {0x06000102, 0x06017f80, 0x06018000, 0x0601ff80};
+    for (u32 i = 0; i < 0x40000; i++)
+        ewram[i] = (i ^ (i >> 8)) & 255;
+    for (u32 i = 0; i < 0x8000; i++)
+        iwram[i + 0x8000] = (i ^ (i >> 4)) & 255;
+
+    for (u32 word = DMA_16BIT; word <= DMA_32BIT; word++)
+        for (u32 si = 0; si < sizeof(sources) / sizeof(sources[0]); si++)
+            for (u32 di = 0; di < sizeof(targets) / sizeof(targets[0]); di++)
+                for (u32 reload = 0; reload < 2; reload++)
+                {
+                    const u32 beat = word == DMA_16BIT ? 2 : 4;
+                    const u32 src = sources[si] & ~(beat - 1);
+                    const u32 dst = targets[di] & ~(beat - 1);
+                    const u32 length = 128;
+                    dma_transfer_type actual = {
+                        .source_address = src, .dest_address = dst,
+                        .source_direction = DMA_INCREMENT,
+                        .dest_direction = reload ? DMA_RELOAD : DMA_INCREMENT,
+                        .length_type = word,
+                    };
+                    dma_transfer_type reference = actual;
+                    memset(vram, 0x5a, sizeof(vram));
+                    dma_bus_val = 0x12345678;
+                    cpu_alert_type expected_alert = word == DMA_16BIT
+                        ? dma_tf_loop16(src, dst, beat, beat, !reload, length, &reference)
+                        : dma_tf_loop32(src, dst, beat, beat, !reload, length, &reference);
+                    u32 expected_bus = dma_bus_val;
+                    memcpy(expected, vram, sizeof(vram));
+                    memset(vram, 0x5a, sizeof(vram));
+                    dma_bus_val = 0x12345678;
+                    assert(dma_transfer_copy(&actual, src, dst, length) == expected_alert);
+                    assert(dma_bus_val == expected_bus);
+                    assert(actual.source_address == reference.source_address);
+                    assert(actual.dest_address == reference.dest_address);
+                    assert(!memcmp(vram, expected, sizeof(vram)));
+                }
+    puts("VRAM DMA: PASS (16/32-bit, RAM/ROM, reload, mirror and page edges)");
+}
+
 int main(void)
 {
     test_resize();
@@ -110,6 +156,7 @@ int main(void)
     check_page(0);
     check_page(31);
     assert(reads == 129);
+    test_vram_dma();
     clear_gamepak_stickybits();
     assert(!filestream_close(gamepak_file_large));
     gamepak_file_large = NULL;

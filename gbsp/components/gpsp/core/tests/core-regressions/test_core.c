@@ -171,7 +171,7 @@ static void test_sound(void)
     assert(gbc_sound_channel[2].frequency_step == 4096);
     assert(gbc_sound_channel[3].frequency_step == 524288);
 
-    for (u32 bits = 15; bits <= 16; bits++)
+    for (u32 bits = 14; bits <= 16; bits++)
     {
         reset_sound();
         set_rate(bits);
@@ -209,7 +209,67 @@ static void test_sound(void)
         sound_flush_ring();
         assert(sound_read_samples(samples, 1) == 0);
     }
-    puts("sound: PASS (rate, state, length clock, noise wrap, headroom)");
+    /* Read two stereo pairs across the physical end of the ring. */
+    sound_buffer_base = BUFFER_SIZE - 2;
+    gbc_sound_buffer_index = 514;
+    sound_headroom_shift = 1;
+    sound_buffer[BUFFER_SIZE - 2] = 90000;
+    sound_buffer[BUFFER_SIZE - 1] = -90000;
+    sound_buffer[0] = 30;
+    sound_buffer[1] = -40;
+    s16 wrapped[4];
+    assert(sound_read_samples(wrapped, 3) == 2);
+    assert(wrapped[0] == 32767 && wrapped[1] == -32768);
+    assert(wrapped[2] == 15 && wrapped[3] == -20);
+    assert(sound_buffer_base == 2 && sound_buffer[BUFFER_SIZE - 2] == 0 &&
+           sound_buffer[BUFFER_SIZE - 1] == 0 && sound_buffer[0] == 0 &&
+           sound_buffer[1] == 0);
+    puts("sound: PASS (rate, state, length clock, noise wrap, headroom, ring wrap)");
+}
+
+static void test_direct_sound(void)
+{
+    direct_sound_struct *ds = &direct_sound_channel[0];
+    static const s8 samples[] = {-128, -127, -1, 0, 1, 126, 127};
+    static const u32 fractions[] = {0, 127, 128, 255, 256, 32767, 32768, 65535};
+    dma[1].direct_sound_channel = dma[2].direct_sound_channel = DMA_NO_DIRECT_SOUND;
+    sound_on = 1;
+    for (u32 mode = DIRECT_SOUND_INACTIVE; mode <= DIRECT_SOUND_LEFTRIGHT; mode++)
+        for (u32 shift = 0; shift < 2; shift++)
+            for (u32 i = 0; i < sizeof(samples); i++)
+                for (u32 j = 0; j < sizeof(samples); j++)
+                    for (u32 f = 0; f < sizeof(fractions) / sizeof(fractions[0]); f++)
+                    {
+                        ds->fifo_base = 31;
+                        ds->fifo[31] = samples[i];
+                        ds->fifo[0] = samples[j];
+                        ds->fifo_fractional = fractions[f] << 8;
+                        ds->buffer_index = BUFFER_SIZE - 2;
+                        ds->volume_halve = shift;
+                        ds->status = mode;
+                        sound_buffer[BUFFER_SIZE - 2] = 0;
+                        sound_buffer[BUFFER_SIZE - 1] = 0;
+                        assert(sound_timer(1u << 24, 0) == 0);
+                        s32 first = (samples[i] * 256) >> shift;
+                        s32 next = (samples[j] * 256) >> shift;
+                        s32 mixed = first + (s32)(((s64)(next - first) * fractions[f] + 32768) >> 16);
+                        assert(sound_buffer[BUFFER_SIZE - 2] == ((mode & DIRECT_SOUND_LEFT) ? mixed : 0));
+                        assert(sound_buffer[BUFFER_SIZE - 1] == ((mode & DIRECT_SOUND_RIGHT) ? mixed : 0));
+                        assert(ds->fifo_base == 0 && ds->buffer_index == 0);
+                        assert(ds->fifo_fractional == fractions[f] << 8);
+                    }
+    for (u32 top = 0; top < 32; top++)
+    {
+        memset(ds->fifo, 0, sizeof(ds->fifo));
+        ds->fifo_top = top;
+        sound_timer_queue32(0, 0x87654321);
+        assert((u8)ds->fifo[top] == 0x21);
+        assert((u8)ds->fifo[(top + 1) & 31] == 0x43);
+        assert((u8)ds->fifo[(top + 2) & 31] == 0x65);
+        assert((u8)ds->fifo[(top + 3) & 31] == 0x87);
+        assert(ds->fifo_top == ((top + 4) & 31));
+    }
+    puts("Direct Sound: PASS (mixing, signed extremes, volume, FIFO wrap)");
 }
 
 int main(void)
@@ -243,6 +303,7 @@ int main(void)
     test_state();
     test_irq();
     test_sound();
+    test_direct_sound();
     retro_unload_game();
     retro_deinit();
     assert(!gpsp_screen_set_buffer(NULL));

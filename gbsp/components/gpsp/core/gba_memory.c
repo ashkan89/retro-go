@@ -2574,6 +2574,61 @@ dma_tf_loop_builder(32);
 
 static const int dma_stride[4] = {1, -1, 0, 1};
 
+/* Transfer a contiguous run without remapping both addresses on every beat.
+ * The caller has already split transfers that cross memory regions. */
+static bool dma_copy_to_vram(dma_transfer_type *dma, u32 src, u32 dest,
+                             u32 byte_length, u32 beat_size)
+{
+  u32 dest_offset = dest & 0x1FFFF;
+  u32 dest_limit = dest_offset < 0x18000 ? 0x18000 : 0x20000;
+  if (byte_length > dest_limit - dest_offset)
+    return false;
+  if (dest_offset >= 0x18000)
+    dest_offset -= 0x8000;
+
+  const u8 *source;
+  u32 source_size, source_offset;
+  switch (src >> 24)
+  {
+    case 0x02:
+      source = ewram;
+      source_size = 0x40000;
+      break;
+    case 0x03:
+      source = iwram + 0x8000;
+      source_size = 0x8000;
+      break;
+    case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
+      source = memory_map_read[src >> 15];
+      if (!source)
+        return false;
+      source_size = 0x8000;
+      break;
+    default:
+      return false;
+  }
+  source_offset = src & (source_size - 1);
+  if (byte_length > source_size - source_offset)
+    return false;
+  source += source_offset;
+
+  u8 *target = vram + dest_offset;
+  if (((uintptr_t)target ^ (uintptr_t)source) & 2)
+  {
+    // Opposite halfword alignments make libc copy one byte at a time.
+    for (u32 offset = 0; offset < byte_length; offset += 2)
+      address16(target, offset) = address16(source, offset);
+  }
+  else
+    memcpy(target, source, byte_length);
+  dma_bus_val = beat_size == 2 ? readaddress16(source, byte_length - 2)
+                              : readaddress32(source, byte_length - 4);
+  dma->source_address = src + byte_length;
+  if (dma->dest_direction != DMA_RELOAD)
+    dma->dest_address = dest + byte_length;
+  return true;
+}
+
 static cpu_alert_type dma_transfer_copy(
   dma_transfer_type *dmach, u32 src_ptr, u32 dest_ptr, u32 length)
 {
@@ -2582,6 +2637,12 @@ static cpu_alert_type dma_transfer_copy(
     int dst_stride = dma_stride[dmach->dest_direction];
     int src_stride = dma_stride[dmach->source_direction];
     bool dst_wb = dmach->dest_direction < 3;
+    u32 beat_size = dmach->length_type == DMA_16BIT ? 2 : 4;
+
+    if (length >= 64 && (dest_ptr >> 24) == 0x06 &&
+        src_stride == 1 && dst_stride == 1 &&
+        dma_copy_to_vram(dmach, src_ptr, dest_ptr, length * beat_size, beat_size))
+      return CPU_ALERT_NONE;
 
     if(dmach->length_type == DMA_16BIT)
        return dma_tf_loop16(src_ptr, dest_ptr, 2 * src_stride, 2 * dst_stride, dst_wb, length, dmach);

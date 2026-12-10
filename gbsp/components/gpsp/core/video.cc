@@ -1666,7 +1666,12 @@ void render_scanline_objs(
   s32 vcount = read_ioreg(REG_VCOUNT);
   s32 objn;
   u32 objcnt = obj_priority_count[priority][vcount];
-  u8 *objlist = obj_priority_list[priority][vcount];
+  if (!objcnt)
+    return;
+  const u8 *objlist = obj_priority_list[priority][vcount];
+  const u32 obj_enable = rdtype == PIXCOPY ? read_ioreg(REG_WINOUT) >> 8 : 0;
+  const u32 px_flags = color_flags(4);
+  const u32 mosaic = read_ioreg(REG_MOSAIC) & 0xFF00;
 
   // Render all the visible objects for this priority (back to front)
   for (objn = objcnt-1; objn >= 0; objn--) {
@@ -1710,8 +1715,6 @@ void render_scanline_objs(
     if (rdtype == PIXCOPY) {
       u32 sec_start = MAX((signed)start, obji.obj_x);
       u32 sec_end   = MIN((signed)end, obji.obj_x + obj_maxw);
-      u32 obj_enable = read_ioreg(REG_WINOUT) >> 8;
-
       // Render at the next scanline!
       u16 *tmp_ptr = (u16*)&scanline[GBA_SCREEN_PITCH];
       render_scanline_conditional(sec_start, sec_end, tmp_ptr, obj_enable);
@@ -1720,15 +1723,13 @@ void render_scanline_objs(
     // Calculate combine masks. These store 2 bits of info: 1st and 2nd target.
     // If set, the current pixel belongs to a layer that is 1st or 2nd target.
     // For ST-objs, we set an extra bit, for later blending.
-    u32 pxcomb = (forcebld ? 0x800 : 0) | color_flags(4);
+    u32 pxcomb = (forcebld ? 0x800 : 0) | px_flags;
 
     bool emosaic = (obj_attr0 & 0x1000) != 0;
     bool is_8bpp = (obj_attr0 & 0x2000) != 0;
 
     // Some games enable mosaic but set it to size 0 (1), so ignore.
-    const u32 mosreg = read_ioreg(REG_MOSAIC) & 0xFF00;
-
-    if (emosaic && mosreg) {
+    if (emosaic && mosaic) {
       if (is_8bpp)
         render_sprite<stype, rdtype, true, true>(
           &obji, is_affine, start, end, scanline, pxcomb, palptr);
@@ -2081,16 +2082,41 @@ static void merge_brightness(u32 start, u32 end, u16 *srcdst) {
 #endif
 }
 
+template<typename Pixel>
+static inline void fill_pixels(Pixel *out, u32 count, Pixel color)
+{
+  for (u32 i = 0; i < count; i++)
+    out[i] = color;
+}
+
+// Fill RGB565 or indexed pixels in aligned blocks of four words.
+static inline void fill_pixels(u16 *out, u32 count, u16 color)
+{
+  if (count >= 16)
+  {
+    if ((uintptr_t)out & 2)
+    {
+      *out++ = color;
+      --count;
+    }
+    const u32 pair = color | ((u32)color << 16);
+    const u32 block[] = {pair, pair, pair, pair};
+    u16 *aligned = (u16 *)__builtin_assume_aligned(out, 4);
+    u32 blocks = count / 8;
+    for (u32 i = 0; i < blocks; i++)
+      memcpy(aligned + i * 8, block, sizeof(block));
+    out += blocks * 8;
+    count %= 8;
+  }
+  for (u32 i = 0; i < count; i++)
+    out[i] = color;
+}
+
 // Fills a segment using the backdrop color (in the right mode).
 template<rendtype rdmode, typename dsttype>
 void fill_line_background(u32 start, u32 end, dsttype *scanline) {
-  dsttype bgcol = palette_ram_converted[0];
-  u16 bg_comb = color_flags(5);
-  while (start < end)
-    if (rdmode == FULLCOLOR)
-      scanline[start++] = bgcol;
-    else
-      scanline[start++] = 0 | bg_comb;
+  dsttype color = rdmode == FULLCOLOR ? palette_ram_converted[0] : color_flags(5);
+  fill_pixels(scanline + start, end - start, color);
 }
 
 // Renders the backdrop color (ie. whenever no layer is active) applying
@@ -2119,8 +2145,7 @@ static void render_backdrop(u32 start, u32 end, u16 *scanline) {
   }
 
   // Fill the line with that color
-  while (start < end)
-    scanline[start++] = pixcol;
+  fill_pixels(scanline + start, end - start, pixcol);
 }
 
 // Renders all the available and enabled layers (in tiled mode).
@@ -2720,7 +2745,9 @@ GPSP_XTENSA_HOT void update_scanline(void)
 #if defined(GPSP_BENCHMARK) && defined(GPSP_BENCHMARK_VIDEO_DETAIL)
   phase_start = gpsp_benchmark_video_detail_now();
 #endif
-  order_layers((dispcnt >> 8) & active_layers[video_mode], vcount);
+  const bool forced_blank = dispcnt & 0x80;
+  if (!forced_blank)
+    order_layers((dispcnt >> 8) & active_layers[video_mode], vcount);
 #if defined(GPSP_BENCHMARK) && defined(GPSP_BENCHMARK_VIDEO_DETAIL)
   gpsp_benchmark_video_detail_add(GPSP_BENCHMARK_VIDEO_LAYERS,
     gpsp_benchmark_video_detail_now() - phase_start);
@@ -2728,7 +2755,7 @@ GPSP_XTENSA_HOT void update_scanline(void)
 #endif
 
   // If the screen is in in forced blank draw pure white.
-  if(dispcnt & 0x80)
+  if (forced_blank)
     memset(screen_offset, 0xff, 240*sizeof(u16));
   else
     render_scanline_window(screen_offset);

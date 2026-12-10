@@ -6,13 +6,17 @@
 #define GPSP_VERSION             "v1.1.0"
 #define GPSP_NETPACKET_VERSION   "gpSP v1.0"
 
-#if defined(GPSP_XTENSA_JIT) && defined(ESP_PLATFORM)
+#ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#define GPSP_HOT_DATA DRAM_ATTR
+#else
+#define GPSP_HOT_DATA
+#endif
+
+#if defined(GPSP_XTENSA_JIT) && defined(ESP_PLATFORM)
 #define GPSP_XTENSA_HOT IRAM_ATTR
-#define GPSP_XTENSA_STATE DRAM_ATTR
 #else
 #define GPSP_XTENSA_HOT
-#define GPSP_XTENSA_STATE
 #endif
 
 /* Default ROM buffer size in megabytes (this is a maximum value!) */
