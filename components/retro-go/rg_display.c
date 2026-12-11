@@ -73,6 +73,19 @@ static inline void lcd_lock(void) {}
 static inline void lcd_unlock(void) {}
 #endif
 
+#ifndef LCD_RGB565_LE
+#define LCD_RGB565_LE 0
+#endif
+#if LCD_RGB565_LE
+#define LCD_PIXEL_FORMAT RG_PIXEL_565_LE
+#define LCD_SWAP_PIXEL_FORMAT RG_PIXEL_565_BE
+#define LCD_SWAP_PALETTE_FORMAT RG_PIXEL_PAL565_BE
+#else
+#define LCD_PIXEL_FORMAT RG_PIXEL_565_BE
+#define LCD_SWAP_PIXEL_FORMAT RG_PIXEL_565_LE
+#define LCD_SWAP_PALETTE_FORMAT RG_PIXEL_PAL565_LE
+#endif
+
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "drivers/display/p4_ppa.h"
 #include "drivers/display/p4_pixels.h"
@@ -128,14 +141,16 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
 
     // Not the original author, but a good explanation is found at:
     // https://medium.com/@luc.trudeau/fast-averaging-of-high-color-16-bit-pixels-cb4ac7fd1488
+#if !LCD_RGB565_LE
     a = (a << 8) | (a >> 8);
     b = (b << 8) | (b >> 8);
+#endif
     unsigned s = a ^ b;
     unsigned v = ((s & 0xF7DEU) >> 1) + (a & b) + (s & 0x0821U);
-    return (v << 8) | (v >> 8);
-
-    // This is my attempt at averaging two 565BE values without swapping bytes (3x the speed of the code above)
-    // return (((a ^ b) & 0b1101111011110110U) >> 1) + (a & b);
+#if !LCD_RGB565_LE
+    v = (v << 8) | (v >> 8);
+#endif
+    return v;
 }
 
 static rg_display_transfer_stats_t transfer_stats;
@@ -213,10 +228,9 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     const void *data = update->data + update->offset + (crop_top * stride) + (crop_left * RG_PIXEL_GET_SIZE(format));
     const uint16_t *palette = update->palette;
     uint16_t wire_palette[256];
-    if (format == RG_PIXEL_PAL565_LE && palette)
+    if (format == LCD_SWAP_PALETTE_FORMAT && palette)
     {
-        // Convert once per palette, not once per displayed pixel. The CPU
-        // path is also the fallback when PPA cannot handle this frame.
+        // Convert the palette once before expanding indexed source pixels.
         for (int i = 0; i < 256; ++i)
             wire_palette[i] = (palette[i] << 8) | (palette[i] >> 8);
         palette = wire_palette;
@@ -245,7 +259,14 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 --lines_to_copy;
         }
 
-        uint16_t *line_buffer = lcd_get_buffer(lcd_buffer_pixels);
+        const uint16_t *packed_rows = NULL;
+#if RG_SCREEN_DRIVER == 2
+        // The PPA surface is packed native RGB565. Its lifetime extends
+        // through lcd_sync() in the display task.
+        if (hardware_scaled)
+            packed_rows = (const uint16_t *)data + y * draw_width;
+#endif
+        uint16_t *line_buffer = packed_rows ? NULL : lcd_get_buffer(lcd_buffer_pixels);
         uint16_t *line_buffer_ptr = line_buffer;
 
         uint32_t checksum = 0xFFFFFFFF;
@@ -254,7 +275,12 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
         for (int i = 0; i < lines_to_copy; ++i)
         {
-            if (!hardware_scaled && i > 0 && LINE_IS_REPEATED(y))
+            if (packed_rows)
+            {
+                if (partial_update)
+                    checksum = rg_hash((const char *)(packed_rows + i * draw_width), draw_width * 2);
+            }
+            else if (!hardware_scaled && i > 0 && LINE_IS_REPEATED(y))
             {
                 memcpy(line_buffer_ptr, line_buffer_ptr - draw_width, draw_width * 2);
                 line_buffer_ptr += draw_width;
@@ -273,15 +299,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                         } \
                     } \
                 }
-                // Native-width RGB565 BE surfaces already match the SPI wire format.
-                // Copy a row directly instead of loading the x map for every pixel.
-                if (format == RG_PIXEL_565_BE && unscaled_x)
+                if (format == LCD_PIXEL_FORMAT && unscaled_x)
                 {
                     memcpy(line_buffer_ptr, data + (hardware_scaled ? y : map_viewport_to_source_y[y]) * stride, draw_width * 2);
                     line_buffer_ptr += draw_width;
                 }
 #if CONFIG_IDF_TARGET_ESP32P4
-                else if (format == RG_PIXEL_565_LE && unscaled_x)
+                else if (format == LCD_SWAP_PIXEL_FORMAT && unscaled_x)
                 {
                     p4_copy_rgb565_be(line_buffer_ptr,
                         data + (hardware_scaled ? y : map_viewport_to_source_y[y]) * stride, draw_width);
@@ -290,7 +314,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 #endif
                 else if (format & RG_PIXEL_PALETTE)
                     RENDER_LINE(uint8_t, palette[buffer[x]])
-                else if (format == RG_PIXEL_565_LE)
+                else if (format == LCD_SWAP_PIXEL_FORMAT)
                     RENDER_LINE(uint16_t, (buffer[x] << 8) | (buffer[x] >> 8))
                 else
                     RENDER_LINE(uint16_t, buffer[x])
@@ -357,11 +381,31 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             int send_lines = last_dirty - first_dirty + 1;
             size_t send_pixels = draw_width * send_lines;
             // Reuse the aligned DMA address when skipping leading clean rows.
-            if (first_dirty)
+            if (first_dirty && !packed_rows)
                 memmove(line_buffer, line_buffer + first_dirty * draw_width, send_pixels * sizeof(*line_buffer));
             if (top != window_top)
                 lcd_set_window(left, top, draw_width, lines_remaining - first_dirty);
-            lcd_send_buffer(line_buffer, send_pixels);
+#if RG_SCREEN_DRIVER == 2 && defined(RG_GPIO_LCD_TE)
+            if (!lines_updated)
+            {
+                lcd_sync();
+                lcd_wait_for_vblank();
+            }
+#endif
+#if RG_SCREEN_DRIVER == 2
+            if (packed_rows)
+            {
+                const uint16_t *rows = packed_rows + first_dirty * draw_width;
+                if (!lcd_send_ppa_rows(rows, send_pixels))
+                {
+                    line_buffer = lcd_get_buffer(lcd_buffer_pixels);
+                    memcpy(line_buffer, rows, send_pixels * sizeof(*rows));
+                    lcd_send_buffer(line_buffer, send_pixels);
+                }
+            }
+            else
+#endif
+                lcd_send_buffer(line_buffer, send_pixels);
             window_top = top + send_lines;
             lines_updated += send_lines;
         }
@@ -488,14 +532,14 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
         int64_t start = rg_system_timer();
         for (int i = 0; i < 8; ++i)
         {
-            // Force equal full-frame SPI work, independent of fixture content.
+            // Force equal full-frame transfers, independent of fixture content.
             memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
             write_update(source, NULL);
             lcd_sync();
         }
         lcd_diagnostic_sync();
-        RG_LOGI("P4 renderer %s: %dx%d format=%x => %dx%d avg=%lld us/frame including SPI",
-                pass ? "PPA+PIE" : "software", source->width, source->height, source->format,
+        RG_LOGI("P4 renderer %s: %dx%d format=%x => %dx%d avg=%lld us/frame including LCD",
+                pass ? "PPA" : "software", source->width, source->height, source->format,
                 display.viewport.width, display.viewport.height,
                 (long long)((rg_system_timer() - start) / 8));
     }
@@ -833,13 +877,14 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
 
         // Treat tightly packed stripes as one span, including GUI surfaces.
         const bool contiguous = stride == width * (int)sizeof(*buffer);
+        const bool source_is_le = !(flags & RG_DISPLAY_WRITE_NOSWAP);
         const size_t spans = contiguous ? 1 : num_lines;
         const size_t pixels = contiguous ? width * num_lines : width;
         for (size_t line = 0; line < spans; ++line)
         {
             const uint16_t *src = (const void *)((const uint8_t *)buffer + (y + line) * stride);
             uint16_t *dst = lcd_buffer + line * width;
-            if (flags & RG_DISPLAY_WRITE_NOSWAP)
+            if (source_is_le == LCD_RGB565_LE)
                 memcpy(dst, src, pixels * sizeof(*dst));
 #if CONFIG_IDF_TARGET_ESP32P4
             else
@@ -861,7 +906,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
 
 void rg_display_clear_rect(int left, int top, int width, int height, uint16_t color_le)
 {
-    const uint16_t color_be = (color_le << 8) | (color_le >> 8);
+    const uint16_t color = LCD_RGB565_LE ? color_le : __builtin_bswap16(color_le);
 
     // Painting the panel directly invalidates whatever the GUI thought was behind its overlays: a
     // dialog composited over a stale surface would show the screen that used to be there (which is
@@ -889,11 +934,11 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
     {
         uint16_t *buffer = lcd_get_buffer(lcd_buffer_pixels);
         int count = RG_MIN(remaining, lcd_buffer_pixels);
-        if ((uint8_t)color_be == (color_be >> 8))
-            memset(buffer, color_be, count * sizeof(*buffer));
+        if ((uint8_t)color == (color >> 8))
+            memset(buffer, color, count * sizeof(*buffer));
         else
             for (int i = 0; i < count; ++i)
-                buffer[i] = color_be;
+                buffer[i] = color;
         lcd_send_buffer(buffer, count);
         remaining -= count;
     }

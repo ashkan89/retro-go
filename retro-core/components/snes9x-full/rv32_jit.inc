@@ -4,6 +4,11 @@
 #include "esp_heap_caps.h"
 #include <algorithm>
 #include <cstddef>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#elif !defined(DRAM_ATTR)
+#define DRAM_ATTR
+#endif
 
 extern uint8 OpenBus;
 
@@ -17,7 +22,8 @@ static_assert(offsetof(SRegisters, PL) == offsetof(SRegisters, P));
 static_assert(offsetof(SRegisters, AL) == offsetof(SRegisters, A));
 
 enum Register { zero = 0, ra = 1, t0 = 5, t1 = 6, t2 = 7, a0 = 10, a1 = 11, a2 = 12 };
-enum Operation : uint8 { unsupported, load, logic, compare, change, transfer, set_flag, clear_decimal, set_decimal, nop };
+enum Operation : uint8 { unsupported, load, logic, compare, change, shift, transfer, set_flag, clear_decimal, set_decimal, nop };
+enum Shift : int8 { asl, lsr, rol, ror };
 
 struct Opcode
 {
@@ -45,6 +51,10 @@ constexpr auto make_opcodes()
     table.opcode[0xca] = {change, offsetof(SRegisters, X), -1, false};
     table.opcode[0xc8] = {change, offsetof(SRegisters, Y), 1, false};
     table.opcode[0x88] = {change, offsetof(SRegisters, Y), -1, false};
+    table.opcode[0x0a] = {shift, offsetof(SRegisters, A), asl, true};
+    table.opcode[0x4a] = {shift, offsetof(SRegisters, A), lsr, true};
+    table.opcode[0x2a] = {shift, offsetof(SRegisters, A), rol, true};
+    table.opcode[0x6a] = {shift, offsetof(SRegisters, A), ror, true};
     table.opcode[0xaa] = {transfer, offsetof(SRegisters, X), offsetof(SRegisters, A), false};
     table.opcode[0xa8] = {transfer, offsetof(SRegisters, Y), offsetof(SRegisters, A), false};
     table.opcode[0x8a] = {transfer, offsetof(SRegisters, A), offsetof(SRegisters, X), true};
@@ -60,7 +70,9 @@ constexpr auto make_opcodes()
     table.opcode[0xea] = {nop, 0, 0, false};
     return table;
 }
-constexpr auto instructions = make_opcodes();
+// Every opcode probes this table. Keep dispatch metadata in internal SRAM
+// while the native code arena and cartridge ROM share PSRAM bandwidth.
+DRAM_ATTR constexpr auto instructions = make_opcodes();
 
 struct Block
 {
@@ -126,7 +138,7 @@ struct Emitter
     }
 };
 
-static Block blocks[slot_count];
+DRAM_ATTR static Block blocks[slot_count];
 static uint32 *arena;
 static bool disabled;
 
@@ -163,7 +175,7 @@ static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
             value = wide ? operand[0] | (operand[1] << 8) : operand[0];
             last_bus = operand[wide ? 1 : 0];
         }
-        if (immediate || op.operation == change || op.operation == transfer)
+        if (immediate || op.operation == change || op.operation == shift || op.operation == transfer)
             last_nz = count;
         decoded[count++] = {op, static_cast<uint16>(value), wide};
         bytes += length;
@@ -227,6 +239,32 @@ static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
                 }
                 break;
             }
+            case shift:
+            {
+                const bool right = op.operand == lsr || op.operand == ror;
+                const bool rotate = op.operand == rol || op.operand == ror;
+                const int high_bit = wide ? 15 : 7;
+                out.imm(0x03, wide ? 5 : 4, t0, a0, op.offset); // lhu/lbu
+                out.imm(0x13, right ? 7 : 5, t1, t0, right ? 1 : high_bit); // andi/srli
+                if (rotate)
+                    out.imm(0x03, 4, t2, a1, offsetof(SICPU, _Carry)); // lbu
+                out.store(0, t1, a1, offsetof(SICPU, _Carry));
+                out.imm(0x13, right ? 5 : 1, t0, t0, 1); // srli/slli
+                if (rotate)
+                {
+                    if (right)
+                        out.imm(0x13, 1, t2, t2, high_bit); // slli
+                    out.logical(6, t0, t0, t2); // or
+                }
+                out.store(wide, t0, a0, op.offset);
+                if (write_nz)
+                {
+                    if (wide && !right)
+                        out.truncate_word();
+                    out.nz(wide);
+                }
+                break;
+            }
             case transfer:
                 out.imm(0x03, wide ? 5 : 4, t0, a0, op.operand); // lhu/lbu
                 out.store(wide, t0, a0, op.offset);
@@ -257,7 +295,7 @@ static void compile(Block &block, uint32 *code, uintptr_t key, const uint8 *rom,
     }
 
     out.imm(0x67, 0, zero, ra, 0); // ret
-    static_assert((max_instructions * 6 + 7 + 3) * sizeof(uint32) <= slot_bytes);
+    static_assert((max_instructions * 8 + 7 + 3) * sizeof(uint32) <= slot_bytes);
     size_t size = (reinterpret_cast<uintptr_t>(out.next) - reinterpret_cast<uintptr_t>(code)
                    + cache_line - 1) & ~(cache_line - 1);
     if (esp_cache_msync(code, size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA) != ESP_OK ||

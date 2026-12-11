@@ -17,3 +17,7 @@ rg_setup_compile_options(
     -DNO_ZERO_LUT
     -O2
 )
+option(RG_SNES_PROFILE "Log Snes9x frame timings on the serial console" OFF)
+if(RG_SNES_PROFILE)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC RG_SNES_PROFILE=1)
+endif()

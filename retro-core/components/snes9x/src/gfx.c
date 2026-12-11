@@ -502,6 +502,8 @@ void S9xSetupOBJ(void)
          if (HPos > -GFX.OBJWidths[S] && HPos <= 256)
          {
             uint8_t line, Y;
+            // Tall, narrow objects flip vertically as two square blocks.
+            const uint8_t flip = PPU.OBJ[S].VFlip ? GFX.OBJWidths[S] - 1 : 0;
             if (HPos < 0)
                GFX.OBJVisibleTiles[S] = (GFX.OBJWidths[S] + HPos + 7) >> 3;
             else if (HPos + GFX.OBJWidths[S] >= 257)
@@ -521,25 +523,21 @@ void S9xSetupOBJ(void)
                if (GFX.OBJLines[Y].Tiles < 0)
                   GFX.OBJLines[Y].RTOFlags |= 0x80;
                GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = S;
-               if (PPU.OBJ[S].VFlip)
-               {
-                  /* Yes, Width not Height. It so happens that the
-                   * sprites with H = 2 * W flip as two W * W sprites. */
-                  GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line ^ (GFX.OBJWidths[S] - 1);
-               }
-               else
-                  GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line;
+               GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line ^ flip;
                LineOBJ[Y]++;
             }
          }
          S = (S + 1) & 0x7F;
       } while (S != FirstSprite);
 
+      uint8_t overflow = 0;
       for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
+      {
          if (LineOBJ[Y] < 32) /* Add the sentinel */
             GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;
-      for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++)
-         GFX.OBJLines[Y].RTOFlags |= GFX.OBJLines[Y - 1].RTOFlags;
+         overflow |= GFX.OBJLines[Y].RTOFlags;
+         GFX.OBJLines[Y].RTOFlags = overflow;
+      }
    }
    else /* evil FirstSprite+Y case */
    {
@@ -2586,8 +2584,15 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
    }
 }
 
+#ifdef RG_SNES_PROFILE
+unsigned snes_legacy_ppu_us;
+#endif
+
 void S9xUpdateScreen(void)
 {
+#ifdef RG_SNES_PROFILE
+   const int64_t profile_start = rg_system_timer();
+#endif
    int32_t x2 = 1;
    uint32_t starty, endy, black;
 
@@ -3100,4 +3105,7 @@ void S9xUpdateScreen(void)
    FIX_INTERLACE(GFX.Screen, false, GFX.ZBuffer);
 
    IPPU.PreviousLine = IPPU.CurrentLine;
+#ifdef RG_SNES_PROFILE
+   snes_legacy_ppu_us += rg_system_timer() - profile_start;
+#endif
 }

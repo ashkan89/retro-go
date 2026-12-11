@@ -15,6 +15,7 @@
 #include "snes_profile.h"
 unsigned snes_profile_ppu;
 unsigned snes_profile_apu;
+unsigned snes_profile_dsp;
 static unsigned audio_submit_cycles;
 static unsigned frame_cycles;
 static unsigned present_cycles;
@@ -285,13 +286,13 @@ void snes_main()
 #ifdef RG_SNES_PROFILE
         if (start - profile_start >= 3000000)
         {
-            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u audio_submit=%u present_cycles=%u budget_skips=%d lcd_skips=%d render_debt=%d\n",
+            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u dsp=%u audio_submit=%u present_cycles=%u budget_skips=%d lcd_skips=%d render_debt=%d\n",
                    profile_frames, profile_draws, profile_presents, (long long)(start - profile_start),
                    frame_cycles / profile_frames, snes_profile_ppu / profile_frames,
-                   snes_profile_apu / profile_frames, audio_submit_cycles / profile_frames,
+                   snes_profile_apu / profile_frames, snes_profile_dsp / profile_frames, audio_submit_cycles / profile_frames,
                    present_cycles / profile_frames, profile_budget_skips, profile_lcd_skips, render_debt);
             profile_frames = profile_draws = profile_presents = 0;
-            snes_profile_ppu = snes_profile_apu = audio_submit_cycles = frame_cycles = present_cycles = 0;
+            snes_profile_ppu = snes_profile_apu = snes_profile_dsp = audio_submit_cycles = frame_cycles = present_cycles = 0;
             profile_budget_skips = profile_lcd_skips = 0;
             profile_start = start;
         }

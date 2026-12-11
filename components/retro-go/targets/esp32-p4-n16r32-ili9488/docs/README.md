@@ -55,6 +55,36 @@ The onboard microSD slot, audio, battery monitor and optional ESP-Hosted
 Wi-Fi companion follow the existing P4 wiring. [Board peripherals](../../esp32-p4-n16r32-st7796/docs/BOARD.md#external-peripherals) ·
 [Wi-Fi wiring](../../esp32-p4-n16r32-st7796/docs/WIFI.md)
 
+## Transfer speed and tearing
+
+The firmware uses a 20 MHz WR clock. One 480×320 RGB565 image takes 7.68 ms
+on the wire, plus address-window, rendering and DMA overhead. ILITEK specifies
+a 40 ns minimum for the DBI Type B write cycle. The 80 MHz LCD peripheral clock
+divided by four gives a 50 ns period. The next faster integer division gives
+37.5 ns. Two DMA buffers hold 24 rows each, reducing a contiguous full-screen
+transfer from 20 DMA submissions to 14 at the same SRAM footprint. Aligned
+PPA output rows can go straight to LCD DMA, and ESP-IDF handles the cache
+writeback. [ILI9488
+datasheet, §17.4.1](https://device.report/m/d9d7ecd61ed69c845bc34c4a8c4acb2bd75b099fb0ff49efdecfa827b4e33469#page=329)
+· [ESP-IDF i80 driver](https://github.com/espressif/esp-idf/blob/v5.5.5/components/esp_lcd/i80/esp_lcd_panel_io_i80.c)
+
+If your module exposes TE, wire it to an unused 3.3 V GPIO input and define
+`RG_GPIO_LCD_TE` to that GPIO in this target's `config.h`. The documented
+40-pin wiring above has no confirmed TE contact. With TE enabled the driver
+requests one pulse per vertical blank and sets FRMCTR1 to `B0 11`. The
+datasheet's nominal scan rate at that setting is about 65.65 Hz with the TE
+porch. The display waits at the first dirty stripe. If the pulse times out,
+updates continue asynchronously until an edge returns. [ILI9488 datasheet, §§5.3.2
+and 7](https://files.waveshare.com/upload/2/2d/ILI9488_Data_Sheet.pdf#page=221)
+
+TE sets the start phase of a GRAM write. The write must also keep ahead of
+or behind scanout for its entire duration. Check WRX and TE together on the
+module, especially in landscape, where the first logical row and the panel's
+first scan line can run along different axes. The 20 MHz path reduces the
+time spent writing GRAM even on modules without TE. Confirmation of tear-free
+output requires that panel and its actual wiring. [Espressif guide to LCD
+tearing](https://docs.espressif.com/projects/esp-iot-solution/en/latest/display/lcd/lcd_screen_tearing.html)
+
 ## Build
 
 ```sh

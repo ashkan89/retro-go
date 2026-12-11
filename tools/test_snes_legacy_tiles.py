@@ -17,6 +17,7 @@ def section(name, start, end):
 
 PRELUDE = """
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,7 @@ static struct {
 } BG;
 
 static unsigned conversions;
+static struct { uint8_t *S, *DB; unsigned Z1, Z2; } GFX;
 #include "tile.h"
 """
 
@@ -108,7 +110,35 @@ int main(void)
         for (unsigned depth = 0; depth < 3; ++depth)
             compare_tile(depth, addr >> (4 + depth));
     }
+    for (unsigned trial = 0; trial < 65536; ++trial)
+    {
+        uint16_t screen[8];
+        uint8_t depth[8];
+        _Alignas(4) uint8_t pixels[4];
+        for (unsigned n = 0; n < 8; ++n)
+        {
+            palette[n] = 1000 + n;
+            screen[n] = 42;
+            depth[n] = (trial >> (n + 2)) & 15;
+        }
+        for (unsigned n = 0; n < 4; ++n)
+            pixels[n] = (trial >> (n * 3)) & 7;
+        const unsigned offset = trial % 5;
+        const bool flipped = (trial & 16) != 0;
+        GFX.S = (uint8_t *)screen; GFX.DB = depth; GFX.Z1 = (trial >> 12); GFX.Z2 = 19;
+        write_pixels_s3(offset, pixels, palette, flipped);
+        for (unsigned n = 0; n < 8; ++n)
+        {
+            const unsigned old_depth = (trial >> (n + 2)) & 15;
+            unsigned pixel = 0;
+            if (n >= offset && n < offset + 4 && GFX.Z1 > old_depth)
+                pixel = pixels[flipped ? 3 - (n - offset) : n - offset];
+            assert(screen[n] == (pixel ? palette[pixel] : 42));
+            assert(depth[n] == (pixel ? GFX.Z2 : old_depth));
+        }
+    }
     puts("PASS: mixed-depth blank tile reuse, all VRAM invalidations and 24576 decoded tiles");
+    puts("PASS: 65536 Xtensa tile composition cases with flips, transparency and priority");
     return 0;
 }
 """
@@ -125,6 +155,7 @@ def main():
     source = (PRELUDE + section("ppu.h", "#define TILE_2BIT", "#define PPU_H_BEAM_IRQ_SOURCE")
               + section("gfx.h", "#define TILE_CACHE_READY", "typedef struct")
               + STUB + decode
+              + section("tile.c", "static INLINE void write_pixels_s3", "\n#endif")
               + section("gfx.c", "static INLINE void SelectTileCache", "RG_EMULATOR_IRAM_ATTR static void DrawOBJS")
               + section("ppu.h", "static INLINE void InvalidateTileCache", "static INLINE void REGISTER_2118(")
               + RUNNER)

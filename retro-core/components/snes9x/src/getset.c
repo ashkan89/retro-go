@@ -115,25 +115,26 @@ RG_EMULATOR_IRAM_ATTR uint16_t S9xGetWord(uint32_t Address)
    }
 }
 
-void S9xSetByte(uint8_t Byte, uint32_t Address)
+RG_EMULATOR_IRAM_ATTR void S9xSetByte(uint8_t Byte, uint32_t Address)
 {
    int32_t block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK;
    uint8_t* SetAddress = Memory.Map[block];
+   const SMapInfo info = Memory.MapInfo[block];
 
-   if (Memory.MapInfo[block].Type == MAP_TYPE_ROM)
+   if (info.Type == MAP_TYPE_ROM)
       SetAddress = (uint8_t*) MAP_NONE;
 
    CPU.WaitAddress = NULL;
 
-   if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MapInfo[block].Speed;
-
    if (SetAddress >= (uint8_t*) MAP_LAST)
    {
-      SetAddress += Address & 0xffff;
-      *SetAddress = Byte;
+      CPU.Cycles += info.Speed;
+      SetAddress[Address & 0xffff] = Byte;
       return;
    }
+
+   if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
+      CPU.Cycles += info.Speed;
 
    switch ((intptr_t) SetAddress)
    {
@@ -178,7 +179,7 @@ void S9xSetByte(uint8_t Byte, uint32_t Address)
    }
 }
 
-void S9xSetWord(uint16_t Word, uint32_t Address)
+RG_EMULATOR_IRAM_ATTR void S9xSetWord(uint16_t Word, uint32_t Address)
 {
    if ((Address & 0x0FFF) == 0x0FFF)
    {
@@ -189,17 +190,16 @@ void S9xSetWord(uint16_t Word, uint32_t Address)
 
    int32_t block = (Address >> MEMMAP_SHIFT) & MEMMAP_MASK;
    uint8_t* SetAddress = Memory.Map[block];
+   const SMapInfo info = Memory.MapInfo[block];
 
    CPU.WaitAddress = NULL;
 
-   if (Memory.MapInfo[block].Type == MAP_TYPE_ROM)
+   if (info.Type == MAP_TYPE_ROM)
       SetAddress = (uint8_t*) MAP_NONE;
-
-   if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
-      CPU.Cycles += Memory.MapInfo[block].Speed << 1;
 
    if (SetAddress >= (uint8_t*) MAP_LAST)
    {
+      CPU.Cycles += info.Speed << 1;
       SetAddress += Address & 0xffff;
 #ifdef FAST_LSB_WORD_ACCESS
       *(uint16_t*)SetAddress = Word;
@@ -209,6 +209,9 @@ void S9xSetWord(uint16_t Word, uint32_t Address)
 #endif
       return;
    }
+
+   if ((intptr_t) SetAddress != MAP_CPU || !CPU.InDMA)
+      CPU.Cycles += info.Speed << 1;
 
    switch ((intptr_t) SetAddress)
    {

@@ -129,10 +129,10 @@ and [S3 SPI](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/api-r
 | ILI9341 320x240 | 40 MHz | 30.72 ms | 32.6 frames/s |
 | ST7789 320x240 | 80 MHz | 15.36 ms | 65.1 frames/s |
 | ST7789v2 300x240 | 80 MHz | 14.40 ms | 69.4 frames/s |
-| ILI9488 480x320 (16-bit i80) | 12 MHz | 12.80 ms | 78.1 frames/s |
+| ILI9488 480x320 (16-bit i80) | 20 MHz | 7.68 ms | 130.2 frames/s |
 
 These bounds use the configured clocks and exclude command gaps, rendering,
-and panel scanout. Boot logs the actual ESP-IDF clock. The existing 80 MHz
+and panel scanout. The SPI driver logs the actual ESP-IDF clock at boot. The existing 80 MHz
 ST7796 setting exceeds the controller's published 4-wire write timing, so
 its margin is specific to the module and harness. A 480x320 RGB565 panel
 needs at least 147.5 Mbit/s of payload bandwidth for 60 full-screen updates
@@ -253,6 +253,40 @@ and FreeRTOS scheduling. Gameplay FPS still needs a board measurement.
 The 40 MHz ILI9341 path needs at least 25.9 ms to transfer Hagane's 272×238
 viewport when every pixel changes, or at most 38.6 such updates per second
 before transfer overhead. Emulated frames and LCD updates are separate rates.
+
+### SNES execution and ILI9488 follow-up
+
+| Hot path | ESP32-P4 full core | ESP32-S3 legacy core |
+| --- | --- | --- |
+| 65C816, memory and DMA | Native blocks include accumulator shifts and rotates in both widths, with dispatch metadata in internal SRAM. Interrupt, event and map boundaries still select the interpreter as needed. DMA, HDMA and enhancement chips use the core's timed handlers. | Mapped writes take the direct IRAM path. Writes to ROM and hardware registers retain their side effects and timing. |
+| SPC700 and DSP | Silent envelopes and noise avoid unused interpolation. Muted contributions avoid unnecessary mixing. Whole 32-clock samples bypass per-phase countdown tests, and partial samples keep the original phase schedule. | Ordinary SPC700 RAM reads bypass the MMIO tests. The 64 KiB audio RAM prefers internal SRAM on S3. The mixer computes the next audio batch's SNES scanline directly, preserving the original PCM batch boundaries and sample count. |
+| PPU and frame delivery | The core still owns the sprite, Mode 7, clipping, color-math and interlace work. The ILI9488 path can send aligned PPA output without a CPU staging copy or byte swap. | Packed tile indexes let a transparent four-pixel group skip all depth and palette accesses. Sprite setup computes the flip mask per sprite. With asynchronous display, a second 256-pixel-wide render surface lets the display borrow the finished frame. |
+
+With Espressif GCC at `-O3` in RV32 QEMU, the five Gaussian DSP fixtures
+retired 27–32% fewer instructions. Each fixture ran 36,000 batches of 1–64
+DSP clocks. PCM, echo RAM and serialized DSP state matched across those and
+all four other interpolation modes. On Xtensa S3 QEMU at `-O2`, the packed
+pixel writer took 29–60% fewer guest cycles across five video cases with
+49,152 four-pixel draws each. Pixel and depth hashes matched. The host test
+covered 65,536 combinations of priority, transparency, clipping offsets
+and flips. The legacy audio test matched every mix call and sample count at
+PAL and NTSC scanline boundaries.
+
+Mode 7, heavy color math, mid-frame register writes, and Super FX or SA-1
+games add workload that these microbenchmarks do not represent. At nominal
+60 Hz, the CPU has about 6.67 million cycles per frame on a 400 MHz P4 and
+4 million on a 240 MHz S3. An NTSC emulation rate around 60 FPS and a PAL
+rate around 50 FPS preserve original game speed. LCD scan rate, GRAM write
+rate and emulator frame rate are separate measurements. [Espressif P4
+performance guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32p4/api-guides/performance/speed.html)
+· [Espressif S3 performance guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/performance/speed.html)
+
+`-DRG_SNES_PROFILE=ON` records emulated, drawn and submitted frames on both
+cores. P4 includes DSP cycles alongside APU scanline time, so those scopes
+can overlap. S3 reports core, PPU, PCM mix, I2S submission and presentation
+time in microseconds per frame. The [ILI9488 target
+notes](components/retro-go/targets/esp32-p4-n16r32-ili9488/docs/README.md#transfer-speed-and-tearing)
+describe scanout synchronization and the panel wiring requirement.
 
 ## FDS rendering and program-memory follow-up (November 14, 2026)
 

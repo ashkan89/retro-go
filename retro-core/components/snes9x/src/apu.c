@@ -12,7 +12,11 @@ extern const int32_t NoiseFreq[32];
 
 bool S9xInitAPU()
 {
+#if defined(RETRO_GO) && defined(CONFIG_IDF_TARGET_ESP32S3)
+   IAPU.RAM = rg_alloc(0x10000, MEM_FAST | MEM_NOPANIC);
+#else
    IAPU.RAM = (uint8_t*) malloc(0x10000);
+#endif
 
    if (!IAPU.RAM)
    {

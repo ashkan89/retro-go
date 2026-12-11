@@ -115,6 +115,9 @@ extern "C" void test_main()
     const uint8 mixed_width[] = {0xa9, 0x34, 0x12, 0xa2, 0x81, 0xea};
     for (unsigned i = 0; i < sizeof(mixed_width); ++i)
         rom[304 + i] = mixed_width[i];
+    const uint8 shifts[] = {0x0a, 0x4a, 0x38, 0x6a, 0x2a, 0x2a};
+    for (unsigned i = 0; i < sizeof(shifts); ++i)
+        rom[336 + i] = shifts[i];
     rom[4094] = rom[4095] = 0xea;
     CPU.PCBase = Memory.ROM = rom;
     Memory.CalculatedSize = sizeof(rom);
@@ -172,6 +175,28 @@ extern "C" void test_main()
     Registers.X.W = 0;
     check(run(304, IndexFlag) && CPU.Cycles == 54 && Registers.A.W == 0x1234 &&
           Registers.X.W == 0x0081 && ICPU._Negative == 0x81 && OpenBus == 0x81, 23);
+    for (unsigned bits : {8u, 16u})
+    {
+        unsigned mask = (1u << bits) - 1;
+        for (unsigned input = 0; input <= mask; input += bits == 8 ? 1 : 17)
+        {
+            unsigned a = input;
+            a = (a << 1) & mask;
+            a >>= 1;
+            unsigned carry = a & 1;
+            a = (a >> 1) | (1u << (bits - 1)); // SEC; ROR.
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                unsigned result = ((a << 1) | carry) & mask;
+                carry = a >> (bits - 1);
+                a = result;
+            }
+            Registers.A.W = input | (bits == 8 ? 0x5500 : 0);
+            check(run(336, bits == 8 ? Emulation : 0) && Registers.PCw == 342 && CPU.Cycles == 84, 24);
+            check(Registers.A.W == (a | (bits == 8 ? 0x5500 : 0)) && ICPU._Carry == carry &&
+                  (ICPU._Zero == 0) == (a == 0) && ICPU._Negative == (a >> (bits - 8)) && OpenBus == 0x81, 25);
+        }
+    }
     cache_error = 1;
     check(!run(160, 0) && disabled && !run(0, 0), 19);
     *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;

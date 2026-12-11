@@ -23,7 +23,17 @@ code = r'''
 #define RG_PIXEL_PALETTE 0x80
 #define RG_PIXEL_565_BE 1
 #define RG_PIXEL_565_LE 2
+#define RG_PIXEL_PAL565_BE (RG_PIXEL_PALETTE|RG_PIXEL_565_BE)
 #define RG_PIXEL_PAL565_LE (RG_PIXEL_PALETTE|RG_PIXEL_565_LE)
+#if RG_SCREEN_DRIVER == 2
+#define LCD_PIXEL_FORMAT RG_PIXEL_565_LE
+#define LCD_SWAP_PIXEL_FORMAT RG_PIXEL_565_BE
+#define LCD_SWAP_PALETTE_FORMAT RG_PIXEL_PAL565_BE
+#else
+#define LCD_PIXEL_FORMAT RG_PIXEL_565_BE
+#define LCD_SWAP_PIXEL_FORMAT RG_PIXEL_565_LE
+#define LCD_SWAP_PALETTE_FORMAT RG_PIXEL_PAL565_LE
+#endif
 #define RG_DISPLAY_FILTER_BOTH 3
 #define RG_PIXEL_GET_SIZE(f) ((f)&RG_PIXEL_PALETTE ? 1 : 2)
 #define RG_SCREEN_PARTIAL_UPDATES partial_updates
@@ -77,8 +87,8 @@ static bool partial_updates;
 static uint16_t dma_buffer[LCD_BUFFER_LENGTH], result[480*320];
 static int out_pos, send_count, pixels_sent, window_count;
 static long rg_system_timer(void) { return 0; }
-static uint32_t rg_hash(void *data, int size) {
-    uint8_t *p = data; uint32_t h = 2166136261u;
+static uint32_t rg_hash(const void *data, int size) {
+    const uint8_t *p = data; uint32_t h = 2166136261u;
     while (size--) h = (h ^ *p++) * 16777619u;
     return h;
 }
@@ -88,6 +98,16 @@ static void lcd_set_window(int l, int t, int w, int h) { out_pos = t*w+l; ++wind
 static void lcd_send_buffer(uint16_t *data, size_t count) {
     if (count) { memcpy(result+out_pos, data, count*2); out_pos += count; ++send_count; pixels_sent += count; }
 }
+#if RG_SCREEN_DRIVER == 2
+static int ppa_attempts, ppa_sends;
+static bool lcd_send_ppa_rows(const uint16_t *rows, size_t count) {
+    if (++ppa_attempts & 1) return false;
+    ++ppa_sends;
+    memcpy(result + out_pos, rows, count * 2);
+    out_pos += count; ++send_count; pixels_sent += count;
+    return true;
+}
+#endif
 static int draw_on_screen_display(int end, bool *wrote_to_panel) { return 0; }
 '''
 code += source[start:end]
@@ -122,8 +142,13 @@ int main(void) {
         for (int x = 0; x < w; ++x) {
             uint8_t *p = data + surface.offset + (y/2)*surface.stride + (x/scale)*pixel_size;
             uint16_t expected;
-            if (format >= 3) { expected = palette[*p]; if(format==4) expected=(expected<<8)|(expected>>8); }
-            else { memcpy(&expected, p, 2); if (format == 2) expected = (expected<<8)|(expected>>8); }
+            if (format >= 3) {
+                expected = palette[*p];
+                if (surface.format == LCD_SWAP_PALETTE_FORMAT) expected = __builtin_bswap16(expected);
+            } else {
+                memcpy(&expected, p, 2);
+                if (format == LCD_SWAP_PIXEL_FORMAT) expected = __builtin_bswap16(expected);
+            }
             assert(result[y*w+x] == expected);
         }
         if (partial) {
@@ -157,17 +182,21 @@ int main(void) {
     assert(write_update(&surface, &released));
     assert(!released && source_releases == 1 && surface.data == data);
 #endif
+#if RG_SCREEN_DRIVER == 2
+    assert(ppa_sends > 0 && ppa_attempts > ppa_sends);
+#endif
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'render.c'
     exe = Path(tmp) / ('render.exe' if os.name == 'nt' else 'render')
     src.write_text(code)
-    for hardware in (0, 1):
+    for hardware, driver in ((0, 0), (1, 0), (1, 2)):
         subprocess.run([args.cc, '-std=gnu99', '-O2', '-UNDEBUG', f'-DCONFIG_IDF_TARGET_ESP32P4={hardware}',
+                        f'-DRG_SCREEN_DRIVER={driver}',
                         str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: 240 software/hardware/fallback render cases, RGB565/palettes BE/LE, padded stride, offset, repeated and dirty rows')
+print('PASS: SPI and i80 RGB565/palette rendering, PPA DMA and staging fallback, padded stride, and dirty rows')
 
 # Run the production SPI ring and window serializer with a FIFO that leaves
 # descriptors and buffers in flight until a producer reclaims them.

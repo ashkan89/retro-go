@@ -9,6 +9,7 @@ if(NOT CONFIG_RG_SNES_EMULATOR_FULL)
     return()
 endif()
 
+option(RG_SNES_PROFILE "Log Snes9x frame timings on the serial console" OFF)
 set(upstream "${CMAKE_CURRENT_LIST_DIR}/upstream")
 if(NOT EXISTS "${upstream}/cpuexec.cpp")
     message(FATAL_ERROR "Snes9x sources missing. Run git submodule update --init retro-core/components/snes9x-full/upstream")
@@ -65,9 +66,17 @@ if(CONFIG_IDF_TARGET_ESP32P4)
     string(REPLACE "${counter_remainder}"
         "static constexpr SnesDspCounterMultipliers<32> multipliers(counter_rates);\n\treturn !snes_dsp_counter_due(unsigned(m.counter) + counter_offsets[rate], multipliers.values[rate]);"
         dsp_core "${dsp_core}")
-    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rg_spc_dsp.inc" CONTENT "${dsp_core}" @ONLY)
+    include(dsp_fast.cmake)
+    rg_snes_prepare_dsp(dsp_core)
     file(READ "${dsp_source_path}" dsp_source)
     string(REPLACE "#include \"../snes/snes.hpp\"" "#include \"snes/snes.hpp\"\n#include \"dsp_counter.h\"" dsp_source "${dsp_source}")
+    if(RG_SNES_PROFILE)
+        string(PREPEND dsp_source "#include \"snes_profile.h\"\n")
+        string(REPLACE "void SPC_DSP::run( int clocks_remain )\n{"
+            "void SPC_DSP::run( int clocks_remain )\n{\n\tSnesProfileScope profile(snes_profile_dsp);"
+            dsp_core "${dsp_core}")
+    endif()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rg_spc_dsp.inc" CONTENT "${dsp_core}" @ONLY)
     string(REPLACE "#include \"SPC_DSP.cpp\"" "#include \"rg_spc_dsp.inc\"" dsp_source "${dsp_source}")
     set(dsp_source_path "${CMAKE_CURRENT_BINARY_DIR}/sdsp.cpp")
     file(CONFIGURE OUTPUT "${dsp_source_path}" CONTENT "${dsp_source}" @ONLY)
@@ -132,7 +141,6 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/apu/
 file(READ "${upstream}/apu/apu.cpp" apu_source)
 # Deliver audio in 4 ms batches at 32 kHz. Keep scanline DSP timing unchanged.
 string(REPLACE "APU_SAMPLE_BLOCK       = 48;" "APU_SAMPLE_BLOCK       = 256;" apu_source "${apu_source}")
-option(RG_SNES_PROFILE "Log Snes9x frame timings on the serial console" OFF)
 if(RG_SNES_PROFILE)
     string(REPLACE "void S9xUpdateScreen (void)\n{" "void S9xUpdateScreen (void)\n{\n\tSnesProfileScope profile(snes_profile_ppu);" gfx_source "${gfx_source}")
     string(PREPEND gfx_source "#include \"snes_profile.h\"\n")

@@ -69,6 +69,11 @@ static const char *SNES_BUTTONS[] = {
 static rg_app_t *app;
 static rg_surface_t *updates[2];
 static rg_surface_t *currentUpdate;
+static rg_surface_t *borrowedUpdate;
+#ifdef RG_SNES_PROFILE
+extern unsigned snes_legacy_ppu_us;
+static unsigned profile_mix_us, profile_i2s_us;
+#endif
 static rg_audio_sample_t *audioBuffer;
 
 static bool apu_enabled = true;
@@ -113,7 +118,12 @@ static void event_handler(int event, void *arg)
 {
     if (event == RG_EVENT_REDRAW)
     {
-        rg_display_submit(currentUpdate, 0);
+        if (updates[1])
+        {
+            rg_display_sync(true);
+            borrowedUpdate = currentUpdate;
+        }
+        rg_display_submit(currentUpdate, updates[1] ? RG_DISPLAY_SUBMIT_BORROW : 0);
     }
 }
 
@@ -294,6 +304,7 @@ void S9xAudioTick(int v_counter, int v_counter_max)
 {
     static int audio_samples_done = 0;
     static int frame_samples = 0;
+    static int next_mix_line = 0;
     static unsigned sample_remainder = 0;
 
     if (!apu_enabled)
@@ -308,20 +319,37 @@ void S9xAudioTick(int v_counter, int v_counter_max)
         sample_remainder += AUDIO_SAMPLE_RATE;
         frame_samples = sample_remainder / Memory.ROMFramesPerSecond;
         sample_remainder %= Memory.ROMFramesPerSecond;
+        next_mix_line = ((frame_samples / 4) * v_counter_max + frame_samples - 1) / frame_samples;
     }
-    int target_samples = (v_counter == 0) ? frame_samples
-                                           : (int)((int64_t)frame_samples * v_counter / v_counter_max);
-    int pending = target_samples - audio_samples_done;
+    if (v_counter && v_counter < next_mix_line)
+        return;
 
-    if (pending > 0 && (pending >= frame_samples / 4 || v_counter == 0))
+    const int target_samples = v_counter ? frame_samples * v_counter / v_counter_max : frame_samples;
+    const int pending = target_samples - audio_samples_done;
+
+    if (pending > 0)
     {
+#ifdef RG_SNES_PROFILE
+        int64_t profile_start = rg_system_timer();
+#endif
         if (lowpass_filter)
             S9xMixSamplesLowPass((void *)(audioBuffer + audio_samples_done), pending << 1, AUDIO_LOW_PASS_RANGE);
         else
             S9xMixSamples((void *)(audioBuffer + audio_samples_done), pending << 1);
 
+#ifdef RG_SNES_PROFILE
+        profile_mix_us += rg_system_timer() - profile_start;
+        profile_start = rg_system_timer();
+#endif
         rg_audio_submit(audioBuffer + audio_samples_done, pending);
-        audio_samples_done += pending;
+#ifdef RG_SNES_PROFILE
+        profile_i2s_us += rg_system_timer() - profile_start;
+#endif
+        audio_samples_done = target_samples;
+        // Invert floor(samples * line / lines) to find the next line
+        // where a quarter-frame batch is ready.
+        const int next_sample = audio_samples_done + frame_samples / 4;
+        next_mix_line = (next_sample * v_counter_max + frame_samples - 1) / frame_samples;
     }
 
     if (v_counter == 0)
@@ -413,11 +441,23 @@ void snes_main(void)
 
     rg_system_apply_saved_overclock();
     rg_system_set_tick_rate(Memory.ROMFramesPerSecond);
-    app->frameskip = rg_display_uses_frame_copy() ? 0 : 3;
+    const bool async_display = rg_display_uses_frame_copy();
+    if (async_display)
+    {
+        updates[1] = rg_surface_create(SNES_WIDTH, SNES_HEIGHT_EXTENDED, RG_PIXEL_565_LE, MEM_SLOW | MEM_NOPANIC);
+        if (updates[1])
+            updates[1]->height = SNES_HEIGHT;
+    }
+    app->frameskip = async_display ? 0 : 3;
 
     bool menuCancelled = false;
     bool menuPressed = false;
     int skipFrames = 0;
+#ifdef RG_SNES_PROFILE
+    int64_t profile_start = rg_system_timer();
+    unsigned profile_frames = 0, profile_draws = 0, profile_presents = 0;
+    unsigned profile_core_us = 0, profile_present_us = 0;
+#endif
 
     while (1)
     {
@@ -448,8 +488,13 @@ void snes_main(void)
         bool drawFrame = (skipFrames == 0);
         bool slowFrame = false;
 
+        // The display borrows the last submitted surface. Draw into the
+        // other one and publish it only when the single display slot is free.
+        rg_surface_t *draw_update = currentUpdate;
+        if (drawFrame && updates[1])
+            draw_update = borrowedUpdate == updates[0] ? updates[1] : updates[0];
         IPPU.RenderThisFrame = drawFrame;
-        GFX.Screen = currentUpdate->data;
+        GFX.Screen = draw_update->data;
 
         // Audio is mixed and queued incrementally by S9xAudioTick() (called from
         // cpuexec.c once per scanline) as S9xMainLoop() progresses, instead of
@@ -458,13 +503,43 @@ void snes_main(void)
         frame_buttons[RG_PLAYER_2] = rg_input_read_gamepad_gameplay(RG_PLAYER_2);
         S9xMainLoop();
 
+#ifdef RG_SNES_PROFILE
+        const int64_t present_start = rg_system_timer();
+        profile_core_us += present_start - startTime;
+        ++profile_frames;
+        profile_draws += drawFrame;
+#endif
         if (drawFrame)
         {
+            currentUpdate = draw_update;
             slowFrame = !rg_display_sync(false);
-            rg_display_submit(currentUpdate, 0);
+            if (!updates[1] || !slowFrame)
+            {
+                if (updates[1])
+                    borrowedUpdate = currentUpdate;
+                rg_display_submit(currentUpdate, updates[1] ? RG_DISPLAY_SUBMIT_BORROW : 0);
+#ifdef RG_SNES_PROFILE
+                ++profile_presents;
+#endif
+            }
         }
 
-        rg_system_tick(rg_system_timer() - startTime);
+        const int64_t frame_end = rg_system_timer();
+        rg_system_tick(frame_end - startTime);
+#ifdef RG_SNES_PROFILE
+        profile_present_us += frame_end - present_start;
+        const int64_t elapsed_us = frame_end - profile_start;
+        if (elapsed_us >= 2000000)
+        {
+            printf("SNES-LEGACY %.2f fps frames=%u draws=%u presents=%u core_us=%u ppu_us=%u mix_us=%u i2s_us=%u present_us=%u\n",
+                   profile_frames * 1000000.0 / elapsed_us, profile_frames, profile_draws, profile_presents,
+                   profile_core_us / profile_frames, snes_legacy_ppu_us / profile_frames,
+                   profile_mix_us / profile_frames, profile_i2s_us / profile_frames, profile_present_us / profile_frames);
+            profile_start = frame_end;
+            profile_frames = profile_draws = profile_presents = 0;
+            profile_core_us = profile_present_us = snes_legacy_ppu_us = profile_mix_us = profile_i2s_us = 0;
+        }
+#endif
         if (skipFrames == 0)
         {
             int elapsed = rg_system_timer() - startTime;

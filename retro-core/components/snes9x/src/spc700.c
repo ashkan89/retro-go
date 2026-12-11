@@ -64,16 +64,16 @@ static void S9xAPUSetByteZ(uint8_t byte, uint8_t Address)
 
 static uint8_t S9xAPUGetByte(uint32_t Address)
 {
-   bool zero;
-   uint8_t t;
-
    Address &= 0xffff;
+
+   if ((Address & 0xfff0) != 0xf0)
+      return IAPU.RAM[Address];
 
    if (Address == 0xf3)
       return S9xGetAPUDSP();
 
-   zero = (Address >= 0xfd && Address <= 0xff);
-   t    = IAPU.RAM [Address];
+   const bool zero = Address >= 0xfd;
+   const uint8_t t = IAPU.RAM[Address];
 
    if (zero || (Address >= 0xf4 && Address <= 0xf7))
    {
@@ -91,7 +91,7 @@ static void S9xAPUSetByte(uint8_t byte, uint32_t Address)
 {
    Address &= 0xffff;
 
-   if (Address <= 0xff && Address >= 0xf0)
+   if ((Address & 0xfff0) == 0xf0)
    {
       if (Address == 0xf3)
          S9xSetAPUDSP(byte);

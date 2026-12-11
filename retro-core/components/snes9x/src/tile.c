@@ -171,6 +171,31 @@ static uint8_t ConvertTile(uint8_t* pCache, uint32_t TileAddr)
 
 #define PLOT_PIXEL(screen, pixel) (pixel)
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+static INLINE void write_pixels_s3(int32_t offset, const uint8_t *pixels,
+                                   const uint16_t *colors, bool flipped)
+{
+   // Tile rows start on eight-byte boundaries, and clipped rows use a
+   // uint32_t mask temporary. Load four palette indexes with one Xtensa load.
+   uint32_t packed;
+   memcpy(&packed, __builtin_assume_aligned(pixels, 4), sizeof(packed));
+   if (!packed)
+      return;
+   uint16_t *restrict screen = (uint16_t *)GFX.S + offset;
+   uint8_t *restrict depth = GFX.DB + offset;
+   const unsigned compare = GFX.Z1, set = GFX.Z2;
+   for (unsigned n = 0; n < 4; ++n)
+   {
+      const unsigned pixel = (uint8_t)(packed >> (8 * (flipped ? 3 - n : n)));
+      if (compare > depth[n] && pixel)
+      {
+         screen[n] = colors[pixel];
+         depth[n] = set;
+      }
+   }
+}
+#endif
+
 static INLINE void WRITE_4PIXELS16(int32_t Offset, uint8_t* Pixels, uint16_t* ScreenColors)
 {
 #if defined(__MIPSEL) && defined(__GNUC__) && !defined(NO_ASM)
@@ -242,6 +267,8 @@ static INLINE void WRITE_4PIXELS16(int32_t Offset, uint8_t* Pixels, uint16_t* Sc
 		: /* input */   [Out16] "r" (Screen), [Z] "r" (Depth), [In8] "r" (Pixels), [Palette] "r" (ScreenColors), [ZCompare] "r" (GFX.Z1), [ZSet] "r" (GFX.Z2)
 		: /* clobber */ "memory"
 	);
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+   write_pixels_s3(Offset, Pixels, ScreenColors, false);
 #else
    uint8_t  Pixel, N;
    uint16_t* Screen = (uint16_t*) GFX.S + Offset;
@@ -329,6 +356,8 @@ static INLINE void WRITE_4PIXELS16_FLIPPED(int32_t Offset, uint8_t* Pixels, uint
 		: /* input */   [Out16] "r" (Screen), [Z] "r" (Depth), [In8] "r" (Pixels), [Palette] "r" (ScreenColors), [ZCompare] "r" (GFX.Z1), [ZSet] "r" (GFX.Z2)
 		: /* clobber */ "memory"
 	);
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+   write_pixels_s3(Offset, Pixels, ScreenColors, true);
 #else
    uint8_t  Pixel, N;
    uint16_t* Screen = (uint16_t*) GFX.S + Offset;

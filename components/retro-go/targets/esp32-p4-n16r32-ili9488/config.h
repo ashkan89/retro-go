@@ -35,8 +35,8 @@
 
 // Video: ILI9488, 8080 16-bit parallel, RGB565
 #define RG_SCREEN_DRIVER            2
-#define RG_SCREEN_SPEED             12000000
-#define RG_SCREEN_BUFFER_LINES      16
+#define RG_SCREEN_SPEED             20000000  // 50 ns WR period from the 80 MHz LCD clock
+#define RG_SCREEN_BUFFER_LINES      24
 #define RG_DISPLAY_ASYNC_FRAMES     1
 #define RG_DISPLAY_PPA_VIEWPORT     1
 #define RG_SCREEN_BACKLIGHT         1
@@ -78,6 +78,7 @@
 #define RG_GPIO_LCD_DC              GPIO_NUM_31
 #define RG_GPIO_LCD_RST             GPIO_NUM_32
 #define RG_GPIO_LCD_BCKL            GPIO_NUM_33
+// Define RG_GPIO_LCD_TE to the input wired to the module's TE output, if exposed.
 
 // Onboard J5 TF socket: slot 0's native IOMUX pins, no external SD wiring.
 #define RG_GPIO_SDMMC_CLK          GPIO_NUM_43
