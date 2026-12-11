@@ -78,7 +78,7 @@
 #define RG_GPIO_LCD_DC              GPIO_NUM_31
 #define RG_GPIO_LCD_RST             GPIO_NUM_32
 #define RG_GPIO_LCD_BCKL            GPIO_NUM_33
-// Define RG_GPIO_LCD_TE to the input wired to the module's TE output, if exposed.
+#define RG_GPIO_LCD_TE              GPIO_NUM_48  // LCD FPC pin 8 (FMark), right header pin 18
 
 // Onboard J5 TF socket: slot 0's native IOMUX pins, no external SD wiring.
 #define RG_GPIO_SDMMC_CLK          GPIO_NUM_43

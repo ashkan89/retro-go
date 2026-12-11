@@ -37,6 +37,7 @@ breakout. [WT9932P4-TINY header pinout](https://wiki.wireless-tag.com/docs/en/WT
 | D/CX or RS | 31 |
 | RESX | 32 |
 | RDX | LCD I/O supply (high) |
+| FMark / TE (LCD FPC pin 8) | GPIO48 (right header pin 18, labeled IO48) |
 | IM2 / IM1 / IM0 | GND / LCD I/O supply / GND |
 | Backlight driver PWM input | 33, active high |
 | LCD power and logic | 3.3 V and common ground, per panel pinout |
@@ -68,12 +69,13 @@ writeback. [ILI9488
 datasheet, §17.4.1](https://device.report/m/d9d7ecd61ed69c845bc34c4a8c4acb2bd75b099fb0ff49efdecfa827b4e33469#page=329)
 · [ESP-IDF i80 driver](https://github.com/espressif/esp-idf/blob/v5.5.5/components/esp_lcd/i80/esp_lcd_panel_io_i80.c)
 
-If your module exposes TE, wire it to an unused 3.3 V GPIO input and define
-`RG_GPIO_LCD_TE` to that GPIO in this target's `config.h`. The documented
-40-pin wiring above has no confirmed TE contact. With TE enabled the driver
-requests one pulse per vertical blank and sets FRMCTR1 to `B0 11`. The
-datasheet's nominal scan rate at that setting is about 65.65 Hz with the TE
-porch. The display waits at the first dirty stripe. If the pulse times out,
+With power off, wire the LCD flex's FMark output on pin 8 to IO48 on
+right header pin 18. Use 3.3 V LCD logic and a shared ground. Right header
+pin 27 is GND. This target's 4-bit SD bus leaves GPIO48 free, and the
+firmware sets its I/O bank (LDO4) to 3.3 V. The driver requests one pulse
+per vertical blank and sets FRMCTR1 to `B0 11`, which gives a nominal scan
+rate of about 65.65 Hz with the TE porch. The display waits at the first
+dirty stripe. If the pulse times out,
 updates continue asynchronously until an edge returns. [ILI9488 datasheet, §§5.3.2
 and 7](https://files.waveshare.com/upload/2/2d/ILI9488_Data_Sheet.pdf#page=221)
 
