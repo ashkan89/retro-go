@@ -670,9 +670,8 @@ static void system_monitor_task(void *arg)
         if (!app.frameskipManual && !app.frameskipDisplayOnly && statistics.ticks > app.tickRate * 2)
         {
             float speed = ((float)statistics.totalFPS / app.tickRate) * 100.f / app.speed;
-            // We don't fully go back to 0 frameskip because if we dip below 95% once, we're clearly
-            // borderline in power and going back to 0 is just asking for stuttering...
-            if (speed > 99.f && statistics.busyPercent < 85.f && app.frameskip > 1)
+            if (speed > 99.f && statistics.busyPercent < 85.f &&
+                app.frameskip > app.frameskipAutoMinimum)
             {
                 app.frameskip--;
                 RG_LOGI("Reduced frameskip to %d", app.frameskip);
@@ -823,6 +822,7 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
         .tickRate = 60,
         .frameTime = 1000000 / 60,
         .frameskip = 1, // This can be overriden on a per-app basis if needed, do not set 0 here!
+        .frameskipAutoMinimum = 1,
         .overclock = 0,
         .tickTimeout = 3000000,
         .lowMemoryMode = false,
@@ -1869,7 +1869,7 @@ void rg_system_set_frameskip(bool manual, int value)
 {
     app.frameskipValue = RG_MIN(5, RG_MAX(0, value));
     if (app.frameskipManual && !manual)
-        app.frameskip = 1;
+        app.frameskip = app.frameskipAutoMinimum;
     app.frameskipManual = manual;
     rg_settings_set_boolean(NS_APP, "FrameskipManual", manual);
     rg_settings_set_number(NS_APP, "FrameskipValue", app.frameskipValue);

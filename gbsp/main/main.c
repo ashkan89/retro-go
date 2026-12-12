@@ -23,6 +23,10 @@ static rg_surface_t core_screen = {
     .width = 240, .height = 160, .stride = 240 * sizeof(uint16_t),
     .format = RG_PIXEL_565_LE,
 };
+#if CONFIG_IDF_TARGET_ESP32S3
+static rg_surface_t second_screen;
+static rg_surface_t *draw_screen;
+#endif
 static char *sram_path;
 static uint32_t keys, sram_hash;
 static int64_t last_save;
@@ -99,15 +103,35 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
     selftest_video_frames++;
 #endif
     size_t row_bytes = width * sizeof(uint16_t);
-    if (data != screen->data)
+    rg_surface_t *target = screen;
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (draw_screen)
+        target = draw_screen;
+#endif
+    if (data != target->data)
     {
-        if (pitch == row_bytes && screen->stride == row_bytes)
-            memcpy(screen->data, data, row_bytes * height);
+        if (pitch == row_bytes && target->stride == row_bytes)
+            memcpy(target->data, data, row_bytes * height);
         else
             for (unsigned y = 0; y < height; ++y)
-                memcpy((uint8_t *)screen->data + y * screen->stride,
+                memcpy((uint8_t *)target->data + y * target->stride,
                        (const uint8_t *)data + y * pitch, row_bytes);
     }
+    screen = target;
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (draw_screen)
+    {
+        // The other buffer becomes writable only when the display has
+        // consumed its source. A busy panel can drop a presentation.
+        if (rg_display_sync(false))
+        {
+            rg_display_submit(screen, RG_DISPLAY_SUBMIT_BORROW);
+            draw_screen = screen == &core_screen ? &second_screen : &core_screen;
+            gpsp_screen_set_buffer(draw_screen->data);
+        }
+        return;
+    }
+#endif
     rg_display_submit(screen, 0);
 }
 
@@ -195,6 +219,11 @@ void app_main(void)
         .screenshot = screenshot, .event = event,
     };
     app = rg_system_init(32768, &handlers, NULL);
+#if CONFIG_IDF_TARGET_ESP32S3
+    // Let Auto start at full rendering and adapt if emulation falls behind.
+    app->frameskip = 0;
+    app->frameskipAutoMinimum = 0;
+#endif
     const int runtime_tick_timeout = app->tickTimeout;
     // Large SPI cartridges and ZIP extraction legitimately exceed the normal
     // 3-second responsiveness timeout. Restore it after refreshing the tick.
@@ -270,12 +299,18 @@ void app_main(void)
     const struct retro_game_info game = {.path = rom_path};
     RG_LOGI("Loading GBA cartridge: %s", rom_path);
     RG_ASSERT(retro_load_game(&game), "Unable to load GBA ROM");
-    // The display queue snapshots the visible rows before returning.
     if (screen == &core_screen)
     {
         screen->data = gpsp_screen_set_buffer(NULL);
         RG_ASSERT(screen->data, "gpSP framebuffer is unavailable");
         memset(screen->data, 0, screen->stride * screen->height);
+#if CONFIG_IDF_TARGET_ESP32S3
+        second_screen = core_screen;
+        second_screen.data = rg_alloc((size_t)screen->stride * screen->height,
+                                      MEM_SLOW | MEM_NOPANIC);
+        if (second_screen.data)
+            draw_screen = &core_screen;
+#endif
     }
     RG_LOGI("GBA cartridge loaded");
     loaded = true;

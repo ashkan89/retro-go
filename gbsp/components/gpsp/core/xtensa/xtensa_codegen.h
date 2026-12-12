@@ -14,6 +14,7 @@ struct gpsp_xtensa_translation
   unsigned size;
   unsigned count;
   unsigned literal_loads;
+  unsigned ram_load_width;
   bool last_literal;
 };
 

@@ -10,7 +10,10 @@
 #include "esp_mmu_map.h"
 
 enum { CACHE_ENTRIES = 1 << GPSP_XTENSA_CACHE_BITS,
-       CODE_CAPACITY = 128 * 1024, CACHE_LINE = 64, BLOCK_ALIGNMENT = 4 };
+       CODE_BANK_SIZE = 128 * 1024, CODE_CAPACITY = 2 * CODE_BANK_SIZE,
+       CACHE_LINE = 64, BLOCK_ALIGNMENT = 4 };
+
+_Static_assert(sizeof(struct gpsp_xtensa_block) == 16, "JIT table entry size");
 
 static const char *const TAG = "gpSP Xtensa";
 DRAM_ATTR struct gpsp_xtensa_block *gpsp_xtensa_cache;
@@ -18,6 +21,7 @@ static struct gpsp_xtensa_block *entries;
 static uint8_t *data_code;
 static uint8_t *exec_code;
 static size_t used;
+static size_t bank_start;
 
 static bool publish(size_t offset, size_t size)
 {
@@ -42,7 +46,7 @@ void gpsp_xtensa_deinit(void)
   entries = NULL;
   data_code = NULL;
   exec_code = NULL;
-  used = 0;
+  used = bank_start = 0;
 }
 
 void gpsp_xtensa_init(void)
@@ -107,10 +111,14 @@ void gpsp_xtensa_prepare(struct gpsp_xtensa_block *block, u32 key, const u8 *pag
 
   size_t occupied = (translated.size + BLOCK_ALIGNMENT - 1) &
       ~(size_t)(BLOCK_ALIGNMENT - 1);
-  if (used + occupied > CODE_CAPACITY)
+  if (used + occupied > bank_start + CODE_BANK_SIZE)
   {
-    memset(entries, 0, CACHE_ENTRIES * sizeof(*entries));
-    used = 0;
+    bank_start ^= CODE_BANK_SIZE;
+    uintptr_t first = (uintptr_t)exec_code + bank_start;
+    for (unsigned i = 0; i < CACHE_ENTRIES; ++i)
+      if ((uintptr_t)entries[i].run - first < CODE_BANK_SIZE)
+        entries[i] = (struct gpsp_xtensa_block){0};
+    used = bank_start;
   }
   memcpy(data_code + used, code, translated.size);
   if (!publish(used, translated.size))
@@ -125,6 +133,7 @@ void gpsp_xtensa_prepare(struct gpsp_xtensa_block *block, u32 key, const u8 *pag
     .run = (gpsp_xtensa_native)(exec_code + used),
     .count = translated.count,
     .literal_loads = translated.literal_loads,
+    .ram_load_width = translated.ram_load_width,
     .last_literal = translated.last_literal,
   };
   used += occupied;

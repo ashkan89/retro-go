@@ -828,6 +828,54 @@ static inline void render_affine_background(
   // Horizontal mosaic effect.
   const u32 mosh = (mosaic ? (read_ioreg(REG_MOSAIC)) & 0xF : 0) + 1;
 
+  if (!rotate && !mosaic && dx == 256) {
+    // A 1:1 walk reads one map entry per tile row. Keep clipping in
+    // pixel coordinates, including the partial tiles at either edge.
+    const u32 mask = width_height - 1;
+    u32 py = (u32)(source_y >> 8);
+    s32 px = source_x >> 8;
+    u32 run = cnt;
+    if (wrap) {
+      px = (u32)px & mask;
+      py &= mask;
+    } else if (py >= width_height || px >= (s32)width_height) {
+      run = 0;
+    } else {
+      if (px < 0) {
+        u32 skip = MIN(run, (u32)-px);
+        if (isbase)
+          for (u32 i = 0; i < skip; i++)
+            render_bdrop_pixel_8bpp<dtype, rdtype>(dst_ptr + i, bg_comb, pal[0]);
+        dst_ptr += skip;
+        cnt -= skip;
+        run -= skip;
+        px = 0;
+      }
+      run = MIN(run, width_height - (u32)px);
+    }
+
+    if (run) {
+      const u8 *map_row = map_base + ((py >> 3) << (map_size + 4));
+      const u8 *tile_row = tile_base + (py & 7) * 8;
+      cnt -= run;
+      do {
+        u32 in_tile = (u32)px & 7;
+        u32 pixels = MIN(run, 8 - in_tile);
+        const u8 *src = tile_row + map_row[(u32)px >> 3] * tile_size_8bpp + in_tile;
+        for (u32 i = 0; i < pixels; i++)
+          rend_pix_8bpp<dtype, rdtype, isbase>(dst_ptr++, src[i], bg_comb, px_comb, pal);
+        px += pixels;
+        if (wrap)
+          px &= mask;
+        run -= pixels;
+      } while (run);
+    }
+    if (isbase)
+      while (cnt--)
+        render_bdrop_pixel_8bpp<dtype, rdtype>(dst_ptr++, bg_comb, pal[0]);
+    return;
+  }
+
   if (wrap) {
 #if defined(GPSP_AFFINE_PIE)
     // Vector code computes the addresses; the reads stay scalar.
@@ -2352,19 +2400,17 @@ static const bitmap_layer_render_struct idx32_bmrend[3][2] =
   bitmap_layer_render_functions(INDXCOLOR, u32, 5, u16, 160, 128)
 };
 
-// Mode 4 BG2 without scaling, rotation or mosaic, drawn over the backdrop
-// in one pass. Index 0 shows the backdrop, which is BG palette entry 0, so
-// every pixel is a palette lookup. BG2 must be the bottom layer.
-static void render_mode4_blit_backdrop(u32 start, u32 end, u16 *scanline)
+// Untransformed bottom BG2 replaces the backdrop in one pass. In mode 4,
+// index zero gives the same color as the backdrop.
+template<unsigned mode, unsigned width, unsigned height>
+static void render_bitmap_blit_backdrop(u32 start, u32 end, u16 *scanline)
 {
-  const u16 bgcol = palette_ram_converted[0];
   s32 source_x = affine_reference_x[0] + start * 256;
   u32 pixel_y = (u32)(affine_reference_y[0] >> 8);
-  u16 *dst_ptr = scanline + start;
   u32 count = end - start;
   u32 skip = 0, pixcnt = 0;
 
-  if (pixel_y < 160)
+  if (pixel_y < height)
   {
     if (source_x < 0)
     {
@@ -2372,40 +2418,70 @@ static void render_mode4_blit_backdrop(u32 start, u32 end, u16 *scanline)
       source_x = 0;
     }
     u32 pixel_x = (u32)(source_x >> 8);
-    if (pixel_x < 240)
-      pixcnt = MIN(count - skip, 240 - pixel_x);
-    for (u32 i = 0; i < skip; i++)
-      *dst_ptr++ = bgcol;
+    if (pixel_x < width)
+      pixcnt = MIN(count - skip, width - pixel_x);
   }
+  if (skip)
+    fill_line_background<FULLCOLOR>(start, start + skip, scanline);
   if (pixcnt)
   {
-    bool second_frame = (read_ioreg(REG_DISPCNT) & 0x10) != 0;
-    const u8 *src_ptr = &vram[second_frame ? 0xA000 : 0x0000] +
-        (u32)(source_x >> 8) + pixel_y * 240;
+    bool second_frame = mode != 3 && (read_ioreg(REG_DISPCNT) & 0x10);
+    const u8 *src_ptr = &vram[second_frame ? 0xA000 : 0x0000];
+    u32 offset = (u32)(source_x >> 8) + pixel_y * width;
+    u16 *dst_ptr = scanline + start + skip;
     u32 i = 0;
-    // Aligned runs read four indices and write two pixel pairs. memcpy
-    // keeps the accesses well typed; the alignment hints make them lw/sw.
-    if (!(((uintptr_t)src_ptr | (uintptr_t)dst_ptr) & 3))
+    if (mode != 4)
     {
-      const u8 *src4 = (const u8 *)__builtin_assume_aligned(src_ptr, 4);
-      u16 *dst4 = (u16 *)__builtin_assume_aligned(dst_ptr, 4);
-      for (; i + 4 <= pixcnt; i += 4)
+      const u16 *src16 = (const u16 *)src_ptr + offset;
+#ifndef MSB_FIRST
+      if (!(((uintptr_t)src16 | (uintptr_t)dst_ptr) & 3))
       {
-        u32 idx, pair[2];
-        memcpy(&idx, src4 + i, sizeof(idx));
-        pair[0] = palette_ram_converted[idx & 0xff] |
-            ((u32)palette_ram_converted[(idx >> 8) & 0xff] << 16);
-        pair[1] = palette_ram_converted[(idx >> 16) & 0xff] |
-            ((u32)palette_ram_converted[idx >> 24] << 16);
-        memcpy(dst4 + i, pair, sizeof(pair));
+        const u16 *src4 = (const u16 *)__builtin_assume_aligned(src16, 4);
+        u16 *dst4 = (u16 *)__builtin_assume_aligned(dst_ptr, 4);
+        for (; i + 2 <= pixcnt; i += 2)
+        {
+          u32 color;
+          memcpy(&color, src4 + i, sizeof(color));
+#ifdef USE_XBGR1555_FORMAT
+          color &= 0x7fff7fff;
+#else
+          color = ((color & 0x001f001f) << 11) | ((color & 0x03e003e0) << 1) |
+              ((color >> 10) & 0x001f001f);
+#endif
+          memcpy(dst4 + i, &color, sizeof(color));
+        }
       }
+#endif
+      for (; i < pixcnt; i++)
+        dst_ptr[i] = convert_palette(eswap16(src16[i]));
     }
-    for (; i < pixcnt; i++)
-      dst_ptr[i] = palette_ram_converted[src_ptr[i]];
-    dst_ptr += pixcnt;
+    else
+    {
+      src_ptr += offset;
+#ifndef MSB_FIRST
+      // Aligned runs read four indices and write two RGB565 pairs.
+      if (!(((uintptr_t)src_ptr | (uintptr_t)dst_ptr) & 3))
+      {
+        const u8 *src4 = (const u8 *)__builtin_assume_aligned(src_ptr, 4);
+        u16 *dst4 = (u16 *)__builtin_assume_aligned(dst_ptr, 4);
+        for (; i + 4 <= pixcnt; i += 4)
+        {
+          u32 idx, pair[2];
+          memcpy(&idx, src4 + i, sizeof(idx));
+          pair[0] = palette_ram_converted[idx & 0xff] |
+              ((u32)palette_ram_converted[(idx >> 8) & 0xff] << 16);
+          pair[1] = palette_ram_converted[(idx >> 16) & 0xff] |
+              ((u32)palette_ram_converted[idx >> 24] << 16);
+          memcpy(dst4 + i, pair, sizeof(pair));
+        }
+      }
+#endif
+      for (; i < pixcnt; i++)
+        dst_ptr[i] = palette_ram_converted[src_ptr[i]];
+    }
   }
-  for (u32 i = skip + pixcnt; i < count; i++)
-    *dst_ptr++ = bgcol;
+  if (skip + pixcnt < count)
+    fill_line_background<FULLCOLOR>(start + skip + pixcnt, end, scanline);
 }
 
 // Render the BG and OBJ in a bitmap scanline from start to end ONLY if
@@ -2441,14 +2517,19 @@ static void bitmap_render_layers(
   u32 first_layer = 0;
 
   // A bottom BG2 layer that covers the line replaces the backdrop fill.
-  if (bgmode == FULLCOLOR && modeidx == 1 && !mmode && layer_count &&
+  if (bgmode == FULLCOLOR && !mmode && layer_count &&
       !(layer_order[0] & 0x04) && (enable_flags & 0x04) &&
       !(s16)read_ioreg(REG_BG2PC) && (s16)read_ioreg(REG_BG2PA) == 256)
   {
 #if defined(GPSP_BENCHMARK) && defined(GPSP_BENCHMARK_VIDEO_DETAIL)
     uint32_t detail_start = gpsp_benchmark_video_detail_now();
 #endif
-    render_mode4_blit_backdrop(start, end, (u16 *)scanline);
+    if (modeidx == 0)
+      render_bitmap_blit_backdrop<3, 240, 160>(start, end, (u16 *)scanline);
+    else if (modeidx == 1)
+      render_bitmap_blit_backdrop<4, 240, 160>(start, end, (u16 *)scanline);
+    else
+      render_bitmap_blit_backdrop<5, 160, 128>(start, end, (u16 *)scanline);
 #if defined(GPSP_BENCHMARK) && defined(GPSP_BENCHMARK_VIDEO_DETAIL)
     gpsp_benchmark_video_detail_add(GPSP_BENCHMARK_VIDEO_BITMAP_BG,
       gpsp_benchmark_video_detail_now() - detail_start);

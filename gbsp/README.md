@@ -56,15 +56,18 @@ The source renderer uses -O3; the P4 PPA handles compatible filtered RGB565
 scaling, including the exact 240x160 to 480x320 GBA upscale. Unsupported geometry
 or nearest-neighbour filtering uses the software renderer.
 
-S3 uses software scaling. The Xtensa JIT allocates 128 KiB of PSRAM for code
-and 16 KiB of internal RAM for the block lookup table. It publishes code
+S3 uses software scaling. The Xtensa JIT allocates two 128 KiB PSRAM code banks
+and 16 KiB of internal RAM for the block lookup table. A full bank rotates out
+while translations in the other bank can continue to run. It publishes code
 through the ESP32-S3 instruction-bus alias of the PSRAM allocation. GBA
 disables the board's usual PSRAM XiP option for the firmware to retain headroom
 for ROM caching and save states.
 The S3 JIT translates frequently visited cartridge arithmetic, shifts,
-direct branches and same-page ROM literal loads. BIOS and RAM code, general
-memory accesses and other guest instructions use the interpreter. If the code
-cache cannot be allocated or published, gpSP continues in the interpreter. Configure
+direct branches, same-page ROM literal loads and aligned Work RAM loads at
+the end of a block. Unaligned accesses and accesses outside Work RAM return
+to the interpreter at the load instruction. BIOS and RAM code also run in the
+interpreter. If the code cache cannot be allocated or published, gpSP continues
+in the interpreter. Configure
 `-DRG_GBA_XTENSA_JIT=OFF` for an interpreter-only S3 build or an A/B benchmark.
 
 On S3, hot timer, IRQ, audio and scanline entry points run from IRAM, and the
@@ -78,6 +81,42 @@ boundary. These optimizations follow the findings in the
 The [Xtensa differential tests](components/gpsp/core/tests/xtensa-jit) compare
 emitted blocks against the interpreter on ESP32-S3. Build the test app with
 `idf.py -C gbsp/components/gpsp/core/tests/xtensa-jit -DIDF_TARGET=esp32s3 build`.
+
+The synthetic Thumb loop in that suite reads Work RAM and checks the final
+registers and guest cycle remainder. Compared with `8b527d45`, ESP32-S3 QEMU
+with instruction counting reported 28,020 → 22,547 CPU ticks for the
+interpreter and 17,524 → 15,539 for the JIT. The QEMU images used quad PSRAM
+and bypassed PLL calibration and cache synchronization. These figures measure
+the synthetic CPU workload. Physical gameplay and LCD timings require the
+target board.
+
+### ESP32-S3 frame rate
+
+The GBA runs a frame every 280,896 guest CPU cycles, about 59.73 Hz. At 240 MHz
+the ESP32-S3 has roughly 4.02 million CPU cycles in that time. Measure emulator
+ticks, rendered frames and LCD updates separately. Auto frame skip starts
+with every frame rendered and can recover to that setting after a slow scene.
+The LCD worker borrows one of gpSP's two framebuffers while the core renders
+into the other. [GBA display timing](https://gbadev.net/tonc/video.html)
+
+On the 40 MHz ILI9341 target, native 240×160 RGB565 takes at least 15.36 ms
+to send if the whole image changes. A 320×213 fit-mode image takes at least
+27.26 ms, about 37 complete updates per second, before driver overhead.
+Scaling Off gives the panel the best chance of keeping up with the GBA.
+The other panel targets have their own SPI clocks and transfer formats.
+[Espressif SPI transfer timing](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-reference/peripherals/spi_master.html#transfer-speed-considerations)
+
+| Hot path | What can still use the frame budget |
+| --- | --- |
+| ARM/Thumb execution | Memory-heavy code and BIOS or Work RAM execution use the interpreter more often. Indexed dispatch and deferred CPSR writes reduce that cost. |
+| Cartridge paging | Games that exceed the ROM cache can stall on 32 KiB SD reads. A raw cartridge removes ZIP extraction from startup. |
+| Video composition | Tile and packed bitmap paths reduce repeated reads. Rotated backgrounds, mosaic, stacked blending, windows and sprite-heavy scenes still use the general renderers. |
+| Timers and audio | Timer and scheduler state live in internal RAM. Direct Sound sample mixing and FIFO DMA still run at their guest timing, including during skipped frames. |
+| LCD | Scaling, frame conversion and SPI transfer run on the display worker. Slow transfers can reduce the number of presentations while emulation continues. |
+
+The interpreter's opcode tables stay in flash. Frequently accessed scheduler
+data uses internal RAM, and the large guest memories use PSRAM.
+[Espressif speed optimization](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/api-guides/performance/speed.html)
 
 Use raw `.gba` files on S3; ZIP extraction requires the whole uncompressed ROM
 to fit in available RAM. L/R need a USB controller or additional configured GPIO

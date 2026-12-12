@@ -96,3 +96,8 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -Wno-error
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++11>
     $<$<COMPILE_LANGUAGE:ASM>:-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/core>)
 set_source_files_properties("core/video.cc" PROPERTIES COMPILE_OPTIONS "-O3")
+if(IDF_TARGET STREQUAL "esp32s3")
+    # The interpreter runs with the flash cache enabled. Its dense ARM and
+    # Thumb opcode switches benefit from indexed dispatch.
+    set_source_files_properties("core/cpu.cc" PROPERTIES COMPILE_OPTIONS "-fjump-tables")
+endif()

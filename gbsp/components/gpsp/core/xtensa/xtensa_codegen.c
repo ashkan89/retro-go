@@ -538,6 +538,100 @@ static bool emit_literal_load(struct emitter *e, const uint8_t *page,
   return true;
 }
 
+/* End the block with an aligned, side-effect-free load. Work RAM mirrors
+ * are handled here. Other addresses resume in the interpreter with the
+ * preceding instructions already committed. */
+static unsigned emit_ram_load(struct emitter *e, uint32_t op, bool thumb)
+{
+  unsigned base, dest, width;
+  int offset;
+  bool register_offset = false;
+  if (thumb && (op & 0xf800) == 0x9800) /* LDR Rd, [SP, #imm] */
+  {
+    base = REG_SP;
+    dest = (op >> 8) & 7;
+    width = 4;
+    offset = (op & 255) * 4;
+  }
+  else if (thumb && ((op & 0xe800) == 0x6800 || (op & 0xf800) == 0x8800))
+  {
+    base = (op >> 3) & 7;
+    dest = op & 7;
+    width = (op & 0x8000) ? 2 : (op & 0x1000) ? 1 : 4;
+    offset = ((op >> 6) & 31) * width;
+  }
+  else if (thumb && ((op & 0xfa00) == 0x5800 || (op & 0xfe00) == 0x5a00))
+  {
+    base = (op >> 3) & 7;
+    dest = op & 7;
+    width = (op & 0x0400) ? 1 : (op & 0x0200) ? 2 : 4;
+    offset = (op >> 6) & 7;
+    register_offset = true;
+  }
+  else if (!thumb && ((op & 0xff300000) == 0xe5100000 ||
+                      (op & 0xff7000f0) == 0xe15000b0))
+  {
+    base = (op >> 16) & 15;
+    dest = (op >> 12) & 15;
+    if (base == REG_PC || dest == REG_PC)
+      return 0;
+    width = (op & 0x04000000) ? ((op & 0x00400000) ? 1 : 4) : 2;
+    offset = width == 2 ? ((op >> 4) & 0xf0) | (op & 15) : op & 0xfff;
+    if (!(op & 0x00800000))
+      offset = -offset;
+  }
+  else
+    return 0;
+
+  load_reg(e, LEFT, base);
+  if (register_offset)
+  {
+    load_reg(e, RIGHT, offset);
+    alu(e, ADD, LEFT, LEFT, RIGHT);
+  }
+  else if (offset >= -128 && offset <= 127)
+  {
+    if (offset)
+      addi(e, LEFT, LEFT, offset);
+  }
+  else
+  {
+    constant(e, RIGHT, offset);
+    alu(e, ADD, LEFT, LEFT, RIGHT);
+  }
+
+  movi(e, TAKEN, 0);
+  uint8_t *unaligned = NULL;
+  if (width > 1)
+  {
+    extui(e, TEMP, LEFT, 0, width == 4 ? 2 : 1);
+    unaligned = forward(e, 0x056 | (TEMP << 8)); /* BNEZ */
+  }
+  extui(e, RESULT, LEFT, 24, 8);
+  addi(e, TEMP, RESULT, -3);
+  uint8_t *iwram_path = forward(e, 0x016 | (TEMP << 8)); /* BEQZ */
+  addi(e, TEMP, RESULT, -2);
+  uint8_t *outside_ram = forward(e, 0x056 | (TEMP << 8));
+  constant(e, RIGHT, (uintptr_t)ewram);
+  shift_left(e, LEFT, LEFT, 14);
+  shift_right(e, LEFT, LEFT, 14, false);
+  uint8_t *load = forward(e, 0x016 | (TAKEN << 8));
+  patch_branch(e, iwram_path, true);
+  constant(e, RIGHT, (uintptr_t)(iwram + 0x8000));
+  extui(e, LEFT, LEFT, 0, 15);
+  patch_branch(e, load, true);
+  alu(e, ADD, LEFT, LEFT, RIGHT);
+  /* L8UI, L16UI and L32I with a zero displacement. */
+  emit24(e, (width == 1 ? 0x000002 : width == 2 ? 0x001002 : 0x002002) |
+      (LEFT << 8) | (RIGHT << 4));
+  store_reg(e, RIGHT, dest);
+  mov(e, TAKEN, RESULT);
+  patch_branch(e, outside_ram, true);
+  if (unaligned)
+    patch_branch(e, unaligned, true);
+  return width;
+}
+
 struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
     const uint8_t *page, uint32_t pc, bool thumb, unsigned limit, uint32_t rom_size)
 {
@@ -555,7 +649,6 @@ struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
   e.next += LOOP_SETUP_SIZE + 2 * CACHED_REGS;
   emit24(&e, 0x002002 | (REG_CPSR << 16) | (STATE << 8) | (PSR << 4));
   uint8_t *loop = e.next;
-  movi(&e, TAKEN, 0);
   /* Each instruction template fits in 128 bytes including its condition,
    * constant and flags sequences. Reserve space for the final ABI epilogue. */
   while (block.count < limit &&
@@ -567,6 +660,7 @@ struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
     if (target && (target >> 24) == (pc >> 24))
     {
       bool wide;
+      movi(&e, TAKEN, 0);
       uint8_t *skip = cond < 14 ? skip_condition(&e, cond, &wide) : NULL;
       if (!thumb && (opcode & (1u << 24)))
       {
@@ -583,13 +677,24 @@ struct gpsp_xtensa_translation gpsp_xtensa_compile(uint8_t *output,
     }
     bool literal = emit_literal_load(&e, page, opcode, pc, thumb, rom_size);
     if (!literal && !(thumb ? emit_thumb(&e, opcode, pc) : emit_arm(&e, opcode, pc)))
+    {
+      if (block.count)
+        block.ram_load_width = emit_ram_load(&e, opcode, thumb);
+      if (block.ram_load_width)
+      {
+        block.count++;
+        block.last_literal = false;
+      }
       break;
+    }
     block.literal_loads += literal;
     block.last_literal = literal;
     block.count++;
     pc += width;
     source += width;
   }
+  if (!block.target && !block.ram_load_width)
+    movi(&e, TAKEN, 0);
   bool self_loop = block.target && block.target == start_pc;
   if (self_loop)
   {

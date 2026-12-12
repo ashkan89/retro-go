@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <assert.h>
+#include "esp_cpu.h"
 #include "cpu.cc"
 #include "xtensa/xtensa_jit.h"
 
@@ -28,10 +29,24 @@ u32 update_gba(int cycles)
 u32 read_memory8(u32) { abort(); }
 u32 read_memory16(u32) { abort(); }
 u16 read_memory16_signed(u32) { abort(); }
-u32 read_memory32(u32) { abort(); }
+u32 read_memory32(u32 address)
+{
+  // Used by the unaligned word read in the RAM guard test.
+  assert((address >> 24) == 3);
+  u32 word = readaddress32(iwram + 0x8000, address & 0x7ffc);
+  unsigned shift = (address & 3) * 8;
+  return (word >> shift) | (word << ((32 - shift) & 31));
+}
 cpu_alert_type write_memory8(u32, u8) { abort(); }
 cpu_alert_type write_memory16(u32, u16) { abort(); }
 cpu_alert_type write_memory32(u32, u32) { abort(); }
+}
+
+static bool run_block(bool thumb, s32 *cycles)
+{
+  u32 psr = reg[REG_CPSR];
+  return gpsp_xtensa_run(page, thumb, cycles, psr >> 31, (psr >> 30) & 1,
+      (psr >> 29) & 1, (psr >> 28) & 1);
 }
 
 static void reset_cache()
@@ -79,21 +94,21 @@ static void compare(u32 first, u32 second, bool thumb, u32 flags,
 
   memcpy(reg, input, sizeof(input));
   s32 cycles = 100;
-  assert(!gpsp_xtensa_run(page, thumb, &cycles));
+  assert(!run_block(thumb, &cycles));
   if (preflight)
   {
     s32 short_budget = first_cost;
-    assert(!gpsp_xtensa_run(page, thumb, &short_budget));
+    assert(!run_block(thumb, &short_budget));
     assert(short_budget == first_cost);
     idle_loop_target_pc = pc + width;
-    assert(!gpsp_xtensa_run(page, thumb, &cycles));
+    assert(!run_block(thumb, &cycles));
     idle_loop_target_pc = UINT32_MAX;
     cheat_master_hook = pc + width;
-    assert(!gpsp_xtensa_run(page, thumb, &cycles));
+    assert(!run_block(thumb, &cycles));
     cheat_master_hook = UINT32_MAX;
     assert(memcmp(reg, input, sizeof(input)) == 0);
   }
-  assert(gpsp_xtensa_run(page, thumb, &cycles));
+  assert(run_block(thumb, &cycles));
   if (cycles != expected_cycles || memcmp(reg, expected, sizeof(expected)))
   {
     fprintf(stderr, "%s %08x/%08x, NZCV=%x, r0=%08x, r1=%08x\n",
@@ -153,8 +168,8 @@ static void compare_loop(bool thumb)
   s32 first_two = 2 * ws_cyc_seq[8][!thumb];
   reg[REG_PC] = pc;
   s32 warm = first_two;
-  assert(!gpsp_xtensa_run(page, thumb, &warm));
-  assert(!gpsp_xtensa_run(page, thumb, &warm)); // Compile at the budget boundary.
+  assert(!run_block(thumb, &warm));
+  assert(!run_block(thumb, &warm)); // Compile at the budget boundary.
   for (unsigned idle = 0; idle < 2; ++idle)
   {
     idle_loop_target_pc = idle ? pc : UINT32_MAX;
@@ -179,12 +194,149 @@ static void compare_loop(bool thumb)
 
         memcpy(reg, input, sizeof(input));
         s32 cycles = budget;
-        assert(gpsp_xtensa_run(page, thumb, &cycles));
+        assert(run_block(thumb, &cycles));
         assert(cycles == expected_cycles);
         assert(!memcmp(expected, reg, sizeof(expected)));
       }
   }
   idle_loop_target_pc = UINT32_MAX;
+}
+
+static void compare_ram_loads()
+{
+  reset_cache();
+  ws_cyc_nseq[2][0] = 3;
+  ws_cyc_nseq[2][1] = 6;
+  ws_cyc_nseq[3][0] = ws_cyc_nseq[3][1] = 1;
+  memory_map_read[0x02000000 >> 15] = ewram;
+  memory_map_read[0x03000000 >> 15] = iwram + 0x8000;
+  memory_map_read[0x03008000 >> 15] = iwram + 0x8000;
+  memory_map_read[0x03ff8000 >> 15] = iwram + 0x8000;
+  address32(ewram, 4) = 0x12345678;
+  address32(iwram + 0x8000, 4) = 0x89abcdef;
+  address32(iwram + 0x8000, 0x7f04) = 0x76543210;
+  compare(0x230f, 0x6842, true, 3, 0x02000000, 0); // MOVS; LDR r2, [r0, #4]
+  compare(0x230f, 0x7942, true, 3, 0x03008000, 0); // LDRB immediate
+  compare(0x230f, 0x8882, true, 3, 0x03ff8000, 0); // LDRH immediate
+  compare(0x230f, 0x5842, true, 3, 0x03008000, 4); // LDR register offset
+  compare(0x230f, 0x5a42, true, 3, 0x03008000, 4); // LDRH register offset
+  compare(0x230f, 0x5c42, true, 3, 0x03008000, 4); // LDRB register offset
+  compare(0x230f, 0x9a01, true, 3, 0, 0); // LDR r2, [SP, #4]
+  compare(0xe3a0300f, 0xe5102004, false, 3, 0x03008008, 0); // LDR negative offset
+  compare(0xe3a0300f, 0xe5d02005, false, 3, 0x02000000, 0); // LDRB
+  compare(0xe3a0300f, 0xe1d020b4, false, 3, 0x03008000, 0); // LDRH
+
+  const u32 pc = rom_base + slot;
+  address16(page, slot) = 0x230f;
+  address16(page, slot + 2) = 0x6842;
+  address16(page, slot + 4) = 0x4700;
+  // Both an unaligned RAM word and an I/O address must exit at the load.
+  const u32 guarded_bases[] = {0x03008001u, 0x04000000u};
+  for (u32 base : guarded_bases)
+  {
+    u32 input[REG_MAX] = {};
+    input[0] = base;
+    input[2] = 0xdeadbeef;
+    input[REG_PC] = pc;
+    input[REG_CPSR] = 0xf000003f;
+    input[CPU_MODE] = MODE_SYSTEM;
+    memcpy(reg, input, sizeof(input));
+    if (base == 0x03008001)
+    {
+      s32 warm = 100;
+      assert(!run_block(true, &warm));
+    }
+    s32 cycles = 100;
+    assert(run_block(true, &cycles));
+    assert(reg[REG_PC] == pc + 2 && reg[2] == input[2] && reg[3] == 15);
+    assert(reg[REG_CPSR] == 0x3000003f);
+    assert(cycles == 100 - ws_cyc_seq[8][0]);
+    if (base == 0x03008001)
+    {
+      execute_arm_internal<true>(cycles, false);
+      assert(reg[2] == 0xef89abcd);
+    }
+  }
+}
+
+static void test_code_bank_reuse()
+{
+  reset_cache();
+  // Issue enough flag-writing native code to overwrite the first bank,
+  // then revisit every PC with an independent expected result.
+  const unsigned block_bytes = 16 * sizeof(u32);
+  for (u32 offset = 0x100; offset + block_bytes <= sizeof(page); offset += block_bytes)
+    for (unsigned i = 0; i < 16; ++i)
+      address32(page, offset + i * 4) = 0xe2900001; // ADDS r0, r0, #1
+  for (unsigned pass = 0; pass < 2; ++pass)
+    for (u32 offset = 0x100; offset + block_bytes <= sizeof(page); offset += block_bytes)
+    {
+      reg[0] = offset;
+      reg[REG_PC] = rom_base + offset;
+      reg[REG_CPSR] = 0x1f;
+      s32 cycles = 100;
+      if (!run_block(false, &cycles))
+        assert(run_block(false, &cycles));
+      assert(reg[0] == offset + 16 && reg[REG_PC] == rom_base + offset + block_bytes);
+      assert(cycles == 100 - 16 * ws_cyc_seq[8][1]);
+      assert(reg[REG_CPSR] == 0x1f);
+    }
+}
+
+static void benchmark_dispatch()
+{
+  static const u16 program[] = {
+    0x2203, // MOVS r2, #3
+    0x3301, // ADDS r3, #1
+    0x4053, // EORS r3, r2
+    0x3401, // ADDS r4, #1
+    0x686a, // LDR r2, [r5, #4]
+    0x18b6, // ADDS r6, r6, r2
+    0x3801, // SUBS r0, #1
+    0xd1f7, // BNE to MOVS
+    0xe7fe, // B .
+  };
+  ws_cyc_nseq[3][1] = 1;
+  address32(iwram + 0x8000, 4) = 17;
+  memory_map_read[0x03008000 >> 15] = iwram + 0x8000;
+  memcpy(page + 0x100, program, sizeof(program));
+  dispatch_test = true;
+  u32 input[REG_MAX] = {};
+  input[0] = 254;
+  input[5] = 0x03008000;
+  input[REG_PC] = rom_base + 0x100;
+  input[REG_CPSR] = 0x3f;
+  input[CPU_MODE] = MODE_SYSTEM;
+  u32 expected[REG_ARCH_COUNT];
+  s32 expected_remainder = 0;
+  for (unsigned jit = 0; jit < 2; ++jit)
+  {
+    if (jit)
+      reset_cache();
+    else
+      gpsp_xtensa_deinit();
+    u32 best = UINT32_MAX;
+    for (unsigned trial = 0; trial < 10; ++trial)
+    {
+      memcpy(reg, input, sizeof(input));
+      u32 start = esp_cpu_get_cycle_count();
+      execute_arm(2200);
+      u32 elapsed = esp_cpu_get_cycle_count() - start;
+      if (trial >= 2)
+        best = MIN(best, elapsed);
+      if (!jit && trial == 0)
+      {
+        memcpy(expected, reg, sizeof(expected));
+        expected_remainder = frame_remainder;
+      }
+      assert(!memcmp(expected, reg, sizeof(expected)));
+      assert(frame_remainder == expected_remainder);
+    }
+    printf("Thumb RAM loop %s: %lu CPU ticks, r6=%lu, remainder=%ld\n",
+        jit ? "JIT" : "interpreter", (unsigned long)best,
+        (unsigned long)reg[6], (long)frame_remainder);
+  }
+  dispatch_test = false;
 }
 
 extern "C" void app_main()
@@ -228,7 +380,10 @@ extern "C" void app_main()
   }
   compare_loop(false);
   compare_loop(true);
+  compare_ram_loads();
   compare_dispatch();
+  test_code_bank_reuse();
+  benchmark_dispatch();
   gpsp_xtensa_deinit();
   assert(!gpsp_xtensa_cache);
   puts("gpSP Xtensa JIT differential tests passed");

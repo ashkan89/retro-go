@@ -15,8 +15,9 @@ struct gpsp_xtensa_block
   gpsp_xtensa_native run;
   u8 count;
   u8 literal_loads;
-  bool last_literal;
-  bool pending;
+  u8 ram_load_width : 3;
+  u8 last_literal : 1;
+  u8 pending : 1;
 };
 
 extern struct gpsp_xtensa_block *gpsp_xtensa_cache;
@@ -40,9 +41,10 @@ static inline bool gpsp_xtensa_candidate(u32 opcode, bool thumb)
   return (opcode & 0x0c000000) == 0 || (opcode & 0xff7f0000) == 0xe51f0000;
 }
 
-/* Called from the interpreter after its fetch page and CPSR have been
- * synchronized. All entries stay private to the emulation task. */
-static inline bool gpsp_xtensa_run(const u8 *page, bool thumb, s32 *cycles)
+/* The interpreter supplies live NZCV. Pack it into CPSR only when a block
+ * can run. All entries stay private to the emulation task. */
+static inline bool gpsp_xtensa_run(const u8 *page, bool thumb, s32 *cycles,
+    u32 n_flag, u32 z_flag, u32 c_flag, u32 v_flag)
 {
   u32 pc = reg[REG_PC];
   unsigned region = pc >> 24;
@@ -78,7 +80,26 @@ static inline bool gpsp_xtensa_run(const u8 *page, bool thumb, s32 *cycles)
   {
     iterations += (unsigned)(*cycles - before_last - 1) / (total + branch_wait);
   }
+  reg[REG_CPSR] = (n_flag << 31) | (z_flag << 30) | (c_flag << 29) |
+      (v_flag << 28) | (reg[REG_CPSR] & 0xff);
   unsigned result = block->run(reg, iterations);
+  if (block->ram_load_width)
+  {
+    /* The last instruction can overrun the budget. A failed RAM guard
+     * leaves its destination untouched and resumes at the load opcode. */
+    if (result)
+      total += ws_cyc_nseq[result][block->ram_load_width == 4];
+    else
+    {
+      total -= wait;
+      span -= width;
+    }
+    *cycles -= total;
+    reg[REG_PC] = pc + span;
+    if (reg[REG_PC] == idle_loop_target_pc && *cycles > 0)
+      *cycles = 0;
+    return true;
+  }
   bool taken = result & 1;
   unsigned executed = iterations - (result >> 1);
   u32 next_pc = taken ? block->target : pc + span;

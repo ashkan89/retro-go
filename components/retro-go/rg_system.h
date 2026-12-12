@@ -190,6 +190,7 @@ typedef struct
     int tickRate;
     int frameTime;
     int frameskip;
+    int frameskipAutoMinimum;
     bool frameskipManual;
     // Auto presentation follows display availability for cores whose PPU still
     // runs on skipped frames. Manual frameskip remains available.

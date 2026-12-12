@@ -23,12 +23,12 @@
 #include "gpsp_benchmark_timing.h"
 #endif
 
-timer_type timer[4];
+GPSP_HOT_DATA timer_type timer[4];
 
 u32 frame_counter = 0;
-u32 cpu_ticks = 0;
-u32 execute_cycles = 0;
-s32 video_count = 0;
+GPSP_HOT_DATA u32 cpu_ticks = 0;
+GPSP_HOT_DATA u32 execute_cycles = 0;
+GPSP_HOT_DATA s32 video_count = 0;
 
 /* Each line takes 1232 cycles. The HBlank flag, HBlank DMA and line render
  * start after 1006 (GBATEK). The HBlank IRQ reaches the CPU 3 cycles later;
@@ -41,9 +41,9 @@ s32 video_count = 0;
 
 /* Set at HBlank start when the HBlank IRQ is enabled; the IRQ is raised at
  * HBLANK_IRQ_CYCLES. Enabling it later in HBlank does not raise it. */
-static u32 hblank_irq_pending = 0;
+GPSP_HOT_DATA static u32 hblank_irq_pending = 0;
 /* DMA and IRQ entry cycles not yet charged to a CPU budget. */
-static u32 cpu_stall_cycles = 0;
+GPSP_HOT_DATA static u32 cpu_stall_cycles = 0;
 #if defined(GPSP_RV32_JIT)
 /* Scheduler state survives code cache invalidation. */
 u32 gpsp_rv32_frame_cycle_debt = 0;

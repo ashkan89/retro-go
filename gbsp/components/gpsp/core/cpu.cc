@@ -626,6 +626,7 @@ static const u8 gba_header_logo[156] = {
     cycles_remaining -= take_irq_entry_cycles();                              \
     if(cycles_remaining <= 0)                                                 \
       goto alert;                                                             \
+    collapse_flags();                                                         \
     goto arm_loop;                                                            \
   }                                                                           \
 
@@ -863,46 +864,33 @@ const u32 spsr_masks[4] = { 0x00000000, 0x000000EF, 0xF0000000, 0xF00000EF };
 #define aligned_address_mask16 0xF0000001
 #define aligned_address_mask32 0xF0000003
 
-#define fast_read_memory(size, type, addr, dest, readfn)                      \
-{                                                                             \
-  u8 *map;                                                                    \
-  u32 _address = addr;                                                        \
-  bool _io_handler = ((_address >> 24) == 0x04) &&                            \
-                     io_read_requires_handler(_address);                       \
-                                                                              \
-  if(_address < 0x10000000)                                                   \
-  {                                                                           \
-    /* Account for cycles and other stats */                                  \
-    u8 region = _address >> 24;                                               \
-    cycles_remaining -= ws_cyc_nseq[region][(size - 8) / 16];                 \
-    STATS_MEMORY_ACCESS(read, type, region);                                  \
-  }                                                                           \
-                                                                              \
-  if (                                                                        \
-     (((_address >> 24) == 0) && (reg[REG_PC] >= 0x4000)) ||  /* BIOS read */ \
-     (_address & aligned_address_mask##size) ||      /* Unaligned access */   \
-     _io_handler ||                                  /* Special I/O read */   \
-     !(map = memory_map_read[_address >> 15])        /* Unmapped memory */    \
-  )                                                                           \
-  {                                                                           \
-    if (_io_handler)                                                          \
-    {                                                                         \
-      /* The interpreter has already advanced PC for this instruction.        \
-       * read_open* expects the current instruction PC, like dynarec stubs. */ \
-      u32 _saved_pc = reg[REG_PC];                                            \
-      reg[REG_PC] -= (reg[REG_CPSR] & 0x20) ? 2 : 4;                         \
-      dest = (type)(readfn)(_address);                                        \
-      reg[REG_PC] = _saved_pc;                                                \
-    }                                                                         \
-    else                                                                      \
-      dest = (type)(readfn)(_address);                                        \
-  }                                                                           \
-  else                                                                        \
-  {                                                                           \
-    /* Aligned and mapped read */                                             \
-    dest = (type)readaddress##size(map, (_address & 0x7FFF));                 \
-  }                                                                           \
-}                                                                             \
+#define fast_read_memory(size, type, addr, dest, readfn)                     \
+{                                                                            \
+  u32 _address = addr;                                                       \
+  u32 region = _address >> 24;                                               \
+  bool _io_handler = region == 0x04 && io_read_requires_handler(_address);   \
+  u8 *map = NULL;                                                            \
+  if (region < 16)                                                           \
+  {                                                                          \
+    cycles_remaining -= ws_cyc_nseq[region][(size - 8) / 16];                \
+    STATS_MEMORY_ACCESS(read, type, region);                                 \
+    if (!(_address & aligned_address_mask##size) && !_io_handler &&          \
+        (region != 0 || reg[REG_PC] < 0x4000))                               \
+      map = memory_map_read[_address >> 15];                                 \
+  }                                                                          \
+  if (map)                                                                   \
+    dest = (type)readaddress##size(map, _address & 0x7fff);                  \
+  else if (_io_handler)                                                      \
+  {                                                                          \
+    /* Open-bus I/O reads use the current instruction PC. */                 \
+    u32 _saved_pc = reg[REG_PC];                                             \
+    reg[REG_PC] -= (reg[REG_CPSR] & 0x20) ? 2 : 4;                           \
+    dest = (type)(readfn)(_address);                                         \
+    reg[REG_PC] = _saved_pc;                                                 \
+  }                                                                          \
+  else                                                                       \
+    dest = (type)(readfn)(_address);                                         \
+}
 
 #define fast_write_memory(size, type, address, value)                         \
 {                                                                             \
@@ -920,7 +908,7 @@ const u32 spsr_masks[4] = { 0x00000000, 0x000000EF, 0xF0000000, 0xF00000EF };
 #define load_aligned32(address, dest)                                         \
 {                                                                             \
   u32 _address = address;                                                     \
-  u8 *map = memory_map_read[_address >> 15];                                  \
+  u8 *map = _address < 0x10000000 ? memory_map_read[_address >> 15] : NULL;                                  \
   bool _io_handler = ((_address >> 24) == 0x04) &&                            \
                      io_read_requires_handler(_address);                       \
   if(_address < 0x10000000)                                                   \
@@ -1527,8 +1515,12 @@ GPSP_HOT_DATA u16 palette_ram_converted[512];
 #if defined(PALETTE_EXPANDED)
 u32 palette_ram_expanded[512];
 #endif
+alignas(4)
+#if defined(GPSP_XTENSA_JIT) && defined(EXT_RAM_BSS_ATTR)
+EXT_RAM_BSS_ATTR
+#endif
 u8 ewram[1024 * 256 * 2];
-u8 iwram[1024 * 32 * 2];
+alignas(4) u8 iwram[1024 * 32 * 2];
 u8 vram[1024 * 96];
 GPSP_HOT_DATA u16 io_registers[512];
 #endif
@@ -1686,17 +1678,28 @@ static u32 execute_arm_internal(u32 cycles, bool vram_only, u64 *steps = NULL)
     {
 arm_loop:
 
+#ifdef TRACE_INSTRUCTIONS
        collapse_flags();
-       if (single_instruction && instruction_started)
+#endif
+       /* Keep NZCV in locals until code outside the interpreter needs CPSR. */
+       if ((single_instruction && instruction_started) ||
+           (stop_at_jit && rv32_jit_fetch_pc(reg[REG_PC])))
+       {
+          collapse_flags();
           return (u32)cycles_remaining;
-       if (stop_at_jit && rv32_jit_fetch_pc(reg[REG_PC]))
-          return (u32)cycles_remaining;
+       }
        if (vram_only && (reg[REG_PC] >> 24) != 0x06)
+       {
+          collapse_flags();
           return cycles_remaining > 0 ? (u32)cycles_remaining : update_gba(cycles_remaining);
+       }
 
        /* Process cheats if we are about to execute the cheat hook */
        if (reg[REG_PC] == cheat_master_hook)
+       {
+          collapse_flags();
           process_cheats();
+       }
 
        /* Execute ARM instruction */
        if (stop_at_jit)
@@ -1714,7 +1717,8 @@ arm_loop:
 #ifdef GPSP_XTENSA_DISPATCH
        if (!single_instruction && !stop_at_jit && !vram_only &&
            gpsp_xtensa_candidate(opcode, false) &&
-           gpsp_xtensa_run(pc_address_block, false, &cycles_remaining))
+           gpsp_xtensa_run(pc_address_block, false, &cycles_remaining,
+               n_flag, z_flag, c_flag, v_flag))
        {
           extract_flags();
           continue;
@@ -2243,6 +2247,7 @@ arm_loop:
              else
              {
                 /* MRS rd, cpsr */
+                collapse_flags();
                 arm_psr(reg, read, reg[REG_CPSR]);
              }
              break;
@@ -3290,17 +3295,27 @@ skip_instruction:
     {
 thumb_loop:
 
+#ifdef TRACE_INSTRUCTIONS
        collapse_flags();
-       if (single_instruction && instruction_started)
+#endif
+       if ((single_instruction && instruction_started) ||
+           (stop_at_jit && rv32_jit_fetch_pc(reg[REG_PC])))
+       {
+          collapse_flags();
           return (u32)cycles_remaining;
-       if (stop_at_jit && rv32_jit_fetch_pc(reg[REG_PC]))
-          return (u32)cycles_remaining;
+       }
        if (vram_only && (reg[REG_PC] >> 24) != 0x06)
+       {
+          collapse_flags();
           return cycles_remaining > 0 ? (u32)cycles_remaining : update_gba(cycles_remaining);
+       }
 
        /* Process cheats if we are about to execute the cheat hook */
        if (reg[REG_PC] == cheat_master_hook)
+       {
+          collapse_flags();
           process_cheats();
+       }
 
        /* Execute THUMB instruction */
 
@@ -3319,7 +3334,8 @@ thumb_loop:
 #ifdef GPSP_XTENSA_DISPATCH
        if (!single_instruction && !stop_at_jit && !vram_only &&
            gpsp_xtensa_candidate(opcode, true) &&
-           gpsp_xtensa_run(pc_address_block, true, &cycles_remaining))
+           gpsp_xtensa_run(pc_address_block, true, &cycles_remaining,
+               n_flag, z_flag, c_flag, v_flag))
        {
           extract_flags();
           continue;

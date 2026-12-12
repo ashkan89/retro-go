@@ -103,7 +103,8 @@ static unsigned test_blit(void)
   return cases;
 }
 
-static unsigned test_mode4_backdrop(void)
+template<unsigned mode, unsigned width, unsigned height>
+static unsigned test_bitmap_backdrop()
 {
   unsigned cases = 0;
   for (unsigned page = 0; page < 2; page++)
@@ -115,24 +116,28 @@ static unsigned test_mode4_backdrop(void)
     alignas(8) std::array<u16, 248> actual, expected;
     actual.fill(0xa5a5);
     expected = actual;
-    write_ioreg(REG_DISPCNT, 4 | (page ? 0x10 : 0));
+    write_ioreg(REG_DISPCNT, mode | (page ? 0x10 : 0));
     affine_reference_x[0] = rx;
     affine_reference_y[0] = ry;
     for (unsigned x = segment[0]; x < segment[1]; x++)
     {
       int64_t sx = int64_t(rx) + int64_t(x) * 256;
       u16 color = palette_ram_converted[0];
-      if (sx >= 0 && sx < 240 * 256 && ry >= 0 && ry < 160 * 256)
+      if (sx >= 0 && sx < width * 256 && ry >= 0 && ry < s32(height * 256))
       {
-        unsigned offset = (page ? 0xa000 : 0) +
-            unsigned(ry / 256) * 240 + unsigned(sx / 256);
-        color = palette_ram_converted[vram[offset]];
+        unsigned base = mode != 3 && page ? 0xa000 : 0;
+        unsigned pixel = unsigned(ry / 256) * width + unsigned(sx / 256);
+        if (mode == 4)
+          color = palette_ram_converted[vram[base + pixel]];
+        else
+          color = convert_palette(readaddress16(vram, base + pixel * 2));
       }
       expected[alignment + x] = color;
     }
-    render_mode4_blit_backdrop(segment[0], segment[1], actual.data() + alignment);
+    render_bitmap_blit_backdrop<mode, width, height>(
+        segment[0], segment[1], actual.data() + alignment);
     if (actual != expected)
-      fail(4, false, page, rx, ry, segment[0], segment[1], alignment);
+      fail(mode, false, page, rx, ry, segment[0], segment[1], alignment);
     cases++;
   }
   return cases;
@@ -170,6 +175,35 @@ static void test_backdrop_fill()
   puts("PASS: aligned and misaligned backdrop spans");
 }
 
+template<typename dtype, rendtype rdtype, bool isbase, bool wrap>
+static unsigned test_affine_tiles()
+{
+  unsigned cases = 0;
+  for (u32 size = 0; size < 4; ++size)
+  for (s32 x : x_refs)
+  for (s32 y : y_refs)
+  for (const auto &segment : segments)
+  {
+    std::array<dtype, 240> actual, expected;
+    actual.fill(0x5555);
+    expected = actual;
+    affine_reference_x[0] = x;
+    affine_reference_y[0] = y;
+    const u32 start = segment[0];
+    const u32 pixels = segment[1] - start;
+    render_affine_background<dtype, rdtype, isbase, wrap, true, false>(
+        2, start, pixels, vram + 0x10000, size, vram, expected.data() + start,
+        palette_ram_converted);
+    render_affine_background<dtype, rdtype, isbase, wrap, false, false>(
+        2, start, pixels, vram + 0x10000, size, vram, actual.data() + start,
+        palette_ram_converted);
+    if (actual != expected)
+      fail(2, false, wrap, x, y, start, start + pixels, size);
+    ++cases;
+  }
+  return cases;
+}
+
 int main(void)
 {
   for (unsigned i = 0; i < sizeof(vram); i++)
@@ -188,7 +222,16 @@ int main(void)
   cases += test_blit<STCKCOLOR, u32, 4, u8, 240, 160, false>();
   cases += test_blit<STCKCOLOR, u32, 4, u8, 240, 160, true>();
   printf("PASS: %u bitmap BLIT clipping cases\n", cases);
-  printf("PASS: %u mode 4 backdrop cases\n", test_mode4_backdrop());
+  cases = test_bitmap_backdrop<3, 240, 160>() + test_bitmap_backdrop<4, 240, 160>() +
+      test_bitmap_backdrop<5, 160, 128>();
+  printf("PASS: %u bitmap backdrop cases\n", cases);
   test_backdrop_fill();
+  write_ioreg(REG_BG2PA, 256);
+  write_ioreg(REG_BG2PC, 0);
+  cases = test_affine_tiles<u16, FULLCOLOR, true, false>() +
+      test_affine_tiles<u16, FULLCOLOR, false, true>() +
+      test_affine_tiles<u32, STCKCOLOR, true, true>() +
+      test_affine_tiles<u32, STCKCOLOR, false, false>();
+  printf("PASS: %u affine tile clipping, wrapping and blending cases\n", cases);
   return 0;
 }
