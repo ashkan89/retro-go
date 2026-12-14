@@ -6,7 +6,7 @@
 #define RG_ENABLE_USB_MSC          1
 
 // Wireless-Tag WT9932P4-TINY with an external ILI9488: see docs/README.md.
-// Wi-Fi uses an ESP32-WROOM-32D ESP-Hosted SDIO companion; see ../esp32-p4-n16r32-st7796/docs/WIFI.md.
+// Wi-Fi uses an ESP32-C6 SuperMini over ESP-Hosted SDIO. See docs/WIFI.md.
 
 // Keep emulator/game logic on core 0 and IO/audio helper tasks on core 1.
 #define RG_TASK_AFFINITY_MAIN      0
@@ -53,8 +53,9 @@
 // Optional external accessories carried over from the S3 build.
 #define RG_GPIO_LED                 GPIO_NUM_51
 #define RG_GPIO_LED_WS2812          1
-// The onboard WS2812 uses GRB byte order, as in Wireless-Tag's BSP.
+// Active-high input to the external vibration motor driver.
 #define RG_GPIO_VIBRATOR            GPIO_NUM_18
+#define RG_HAPTIC_INPUT_FEEDBACK_MS  50
 
 // Same 100k/100k 1S battery divider; P4 ADC1 channel 0 is GPIO16.
 #define RG_BATTERY_DRIVER          1

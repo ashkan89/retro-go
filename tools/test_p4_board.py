@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ['esp32-p4-n16r32-st7796', 'esp32-p4-n16r32-ili9341',
            'esp32-p4-n16r32-st7789', 'esp32-p4-n16r32-st7789v2',
-           'esp32-p4-n16r32-ili9488']
+           'esp32-p4-n16r32-ili9488', 'esp32-p4-n16r32-st7796s']
 
 
 def function(source, start):
@@ -158,7 +158,7 @@ def check_target(target):
     assert '#define RG_STORAGE_SDSPI_HOST' not in config
     assert '#define RG_GPIO_SDSPI_' not in config
     assert '#define RG_GPIO_LED_WS2812_RGB' not in config
-    parallel = target.endswith('-ili9488')
+    parallel = target.endswith(('-ili9488', '-st7796s'))
     settings = set(sdk.splitlines())
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y' in settings, target
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400' in settings, target
@@ -173,6 +173,9 @@ def check_target(target):
     for button, pin in re.findall(r'\{(RG_KEY_\w+),\s+\.num = GPIO_NUM_(\d+)', config):
         pins[button] = int(pin)
     if parallel:
+        assert 'CONFIG_SLAVE_IDF_TARGET_ESP32C6=y' in settings
+        assert 'CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y' in settings
+        assert pins['RG_GPIO_VIBRATOR'] == 18 and pins['RG_GPIO_LCD_TE'] == 48
         data = re.search(r'#define RG_GPIO_LCD_DATA\s*\{([^}]+)\}', config)[1]
         data_pins = [int(pin) for pin in re.findall(r'GPIO_NUM_(\d+)', data)]
         assert data_pins == [2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 23, 26, 27, 29]

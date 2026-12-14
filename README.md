@@ -96,8 +96,10 @@ targets and share the existing [P4 GPIO assignments](components/retro-go/targets
 | `esp32-p4-n16r32-st7789` | ST7789 | 320×240 |
 | `esp32-p4-n16r32-st7789v2` | ST7789V2 (1.69") | 280×240 |
 
-The [`esp32-p4-n16r32-ili9488` target](components/retro-go/targets/esp32-p4-n16r32-ili9488/docs/README.md)
-drives a 3.5-inch 480×320 ILI9488 over a 16-bit 8080 bus and uses USB HID/XInput for controls.
+The [ILI9488](components/retro-go/targets/esp32-p4-n16r32-ili9488/docs/README.md)
+and [ST7796S](components/retro-go/targets/esp32-p4-n16r32-st7796s/docs/README.md)
+parallel targets drive 480×320 panels over 16-bit 8080 and use USB HID/XInput
+for controls. Both support an ESP32-C6 SuperMini Wi-Fi companion and a vibration motor driver.
 
 # ESP32-S3 N16R8 / N8R2 (DIY builds)
 

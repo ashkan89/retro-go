@@ -12,6 +12,9 @@ root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/rg_display.c').read_text()
 start = source.index('IRAM_ATTR static inline bool write_update(')
 end = source.index('static void update_viewport_scaling(', start)
+i80_source = (root / 'components/retro-go/drivers/display/lcd_i80.h').read_text()
+pack_start = i80_source.index('static void lcd_pack_scan_order(')
+present_end = i80_source.index('static void lcd_init(', pack_start)
 code = r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -78,13 +81,13 @@ static struct {
     struct { struct { int left, top; } margins; } screen;
 } display;
 static struct { int fullFrames, partFrames; long busyTime; } counters;
-static struct { uint32_t ppaTimeUs; } transfer_stats;
+static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
 static int map_viewport_to_source_x[481], map_viewport_to_source_y[321];
 static uint32_t screen_line_checksum[321];
 static uint16_t horizontal_blend_columns[480];
 static int horizontal_blend_count;
 static bool partial_updates;
-static uint16_t dma_buffer[LCD_BUFFER_LENGTH], result[480*320];
+static uint16_t result[480*320];
 static int out_pos, send_count, pixels_sent, window_count;
 static long rg_system_timer(void) { return 0; }
 static uint32_t rg_hash(const void *data, int size) {
@@ -93,23 +96,61 @@ static uint32_t rg_hash(const void *data, int size) {
     return h;
 }
 static unsigned blend_pixels(unsigned a, unsigned b) { assert(false); return 0; }
+#if RG_SCREEN_DRIVER != 2
+static uint16_t dma_buffer[LCD_BUFFER_LENGTH];
 static uint16_t *lcd_get_buffer(int size) { return dma_buffer; }
 static void lcd_set_window(int l, int t, int w, int h) { out_pos = t*w+l; ++window_count; }
 static void lcd_send_buffer(uint16_t *data, size_t count) {
     if (count) { memcpy(result+out_pos, data, count*2); out_pos += count; ++send_count; pixels_sent += count; }
 }
-#if RG_SCREEN_DRIVER == 2
-static int ppa_attempts, ppa_sends;
-static bool lcd_send_ppa_rows(const uint16_t *rows, size_t count) {
-    if (++ppa_attempts & 1) return false;
-    ++ppa_sends;
-    memcpy(result + out_pos, rows, count * 2);
-    out_pos += count; ++send_count; pixels_sent += count;
-    return true;
-}
 #endif
 static int draw_on_screen_display(int end, bool *wrote_to_panel) { return 0; }
 '''
+code += r'''
+#if RG_SCREEN_DRIVER == 2
+#define RG_SCREEN_WIDTH 480
+#define RG_SCREEN_HEIGHT 320
+#define I80_BUFFER_COUNT 2
+#define I80_DMA_ALIGN 64
+#define ESP_CACHE_MSYNC_FLAG_DIR_C2M 0
+#define ESP_ERROR_CHECK(expr) assert((expr) == 0)
+static uint16_t lcd_render_pixels[480*320];
+static uint16_t scan0[480*320], scan1[480*320], tail0[32], tail1[32];
+static uint16_t *lcd_scan_buffers[] = {scan0, scan1};
+static uint16_t *lcd_buffers[] = {tail0, tail1};
+static unsigned lcd_next_buffer, lcd_next_scan_buffer;
+static int panel_left, panel_top, panel_width, panel_height;
+static void lcd_sync(void) {}
+static void lcd_set_address_order(bool scan_order) { assert(scan_order); }
+static int esp_cache_msync(const void *address, size_t bytes, unsigned flags) {
+    assert(bytes > 0 && bytes % I80_DMA_ALIGN == 0);
+    return 0;
+}
+static void lcd_set_address_window(int left, int top, int width, int height) {
+    assert(left >= 0 && left + width <= RG_SCREEN_HEIGHT);
+    assert(top >= 0 && top + height <= RG_SCREEN_WIDTH);
+    panel_left = left; panel_top = top; panel_width = width; panel_height = height;
+    out_pos = 0;
+    ++window_count;
+}
+static void lcd_send_buffer(uint16_t *data, size_t count) {
+    if (!count) return;
+    if (data == scan0 || data == scan1)
+        assert(count * sizeof(*data) % I80_DMA_ALIGN == 0);
+    else
+        assert(data == lcd_buffers[lcd_next_buffer] && count * sizeof(*data) < I80_DMA_ALIGN);
+    for (size_t i = 0; i < count; ++i, ++out_pos) {
+        assert(out_pos < panel_width * panel_height);
+        int x = RG_SCREEN_WIDTH - 1 - (panel_top + out_pos / panel_width);
+        int y = RG_SCREEN_HEIGHT - 1 - (panel_left + out_pos % panel_width);
+        result[y * display.viewport.width + x] = data[i];
+    }
+    lcd_next_buffer = (lcd_next_buffer + 1) % I80_BUFFER_COUNT;
+    ++send_count;
+    pixels_sent += count;
+}
+'''
+code += i80_source[pack_start:present_end] + '#endif\n'
 code += source[start:end]
 code += r'''
 int main(void) {
@@ -180,10 +221,11 @@ int main(void) {
     for (int x = 0; x <= 320; ++x) map_viewport_to_source_x[x] = x/2;
     for (int y = 0; y <= 240; ++y) map_viewport_to_source_y[y] = y/2;
     assert(write_update(&surface, &released));
+#if RG_SCREEN_DRIVER == 2
+    assert(released && source_releases == 2 && !surface.data);
+#else
     assert(!released && source_releases == 1 && surface.data == data);
 #endif
-#if RG_SCREEN_DRIVER == 2
-    assert(ppa_sends > 0 && ppa_attempts > ppa_sends);
 #endif
 }
 '''
@@ -196,7 +238,7 @@ with tempfile.TemporaryDirectory() as tmp:
                         f'-DRG_SCREEN_DRIVER={driver}',
                         str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: SPI and i80 RGB565/palette rendering, PPA DMA and staging fallback, padded stride, and dirty rows')
+print('PASS: SPI and i80 RGB565/palette rendering, PPA and software paths, native scan order, padded stride, and dirty rows')
 
 # Run the production SPI ring and window serializer with a FIFO that leaves
 # descriptors and buffers in flight until a producer reclaims them.

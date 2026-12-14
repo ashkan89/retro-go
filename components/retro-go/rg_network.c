@@ -369,8 +369,8 @@ bool rg_network_init(void)
         goto fail;
     TRY(esp_hosted_init());
 #ifdef CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE
-    // Assist prototype wiring. External bus pull-ups are still required
-    // for reliable operation; the companion also pulls up its unused DAT3.
+    // Assist prototype wiring. Fit the companion's external CMD/DAT pull-ups
+    // for reliable operation, including unused data lines in 1-bit mode.
     TRY(gpio_pullup_en(CONFIG_ESP_HOSTED_SDIO_PIN_CMD));
     TRY(gpio_pullup_en(CONFIG_ESP_HOSTED_SDIO_PIN_D0));
     TRY(gpio_pullup_en(CONFIG_ESP_HOSTED_SDIO_PIN_D1));

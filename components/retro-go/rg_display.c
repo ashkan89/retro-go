@@ -61,7 +61,7 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length);
 #if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1 /* ILI9341/ST7789 */
 #include "drivers/display/ili9341.h"
 #elif RG_SCREEN_DRIVER == 2
-#include "drivers/display/ili9488_i80.h"
+#include "drivers/display/lcd_i80.h"
 #elif RG_SCREEN_DRIVER == 99
 #include "drivers/display/sdl2.h"
 #else
@@ -196,6 +196,8 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         draw_height += draw_top * 2;
         draw_top = 0;
     }
+    if (draw_width <= 0 || draw_height <= 0)
+        return false;
 
 #if CONFIG_IDF_TARGET_ESP32P4
     if (!crop_left && !crop_top && config.filter == RG_DISPLAY_FILTER_BOTH
@@ -238,10 +240,14 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
 
-    int lines_per_buffer = lcd_buffer_pixels / draw_width;
+#if RG_SCREEN_DRIVER == 2
+    const int lines_per_buffer = draw_height;
+#else
+    const int lines_per_buffer = lcd_buffer_pixels / draw_width;
+    int window_top = -1;
+#endif
     int lines_remaining = draw_height;
     int lines_updated = 0;
-    int window_top = -1;
     int osd_next_call = 20;
 
     for (int y = 0; y < draw_height;)
@@ -251,22 +257,25 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         if (lines_to_copy < 1)
             break;
 
-        // The vertical filter requires a block to start and end with unscaled lines
+#if RG_SCREEN_DRIVER != 2
+        // The vertical filter requires a stripe to start and end with unscaled lines.
         if (filter_y)
         {
             while (lines_to_copy > 1 && (LINE_IS_REPEATED(y + lines_to_copy - 1) ||
                                          LINE_IS_REPEATED(y + lines_to_copy)))
                 --lines_to_copy;
         }
+#endif
 
         const uint16_t *packed_rows = NULL;
 #if RG_SCREEN_DRIVER == 2
-        // The PPA surface is packed native RGB565. Its lifetime extends
-        // through lcd_sync() in the display task.
+        // A PPA output frame is already packed in native RGB565.
         if (hardware_scaled)
-            packed_rows = (const uint16_t *)data + y * draw_width;
+            packed_rows = data;
+        uint16_t *line_buffer = packed_rows ? NULL : lcd_render_pixels;
+#else
+        uint16_t *line_buffer = lcd_get_buffer(lcd_buffer_pixels);
 #endif
-        uint16_t *line_buffer = packed_rows ? NULL : lcd_get_buffer(lcd_buffer_pixels);
         uint16_t *line_buffer_ptr = line_buffer;
 
         uint32_t checksum = 0xFFFFFFFF;
@@ -379,49 +388,43 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             int left = display.screen.margins.left + draw_left;
             int top = display.screen.margins.top + draw_top + y - lines_to_copy + first_dirty;
             int send_lines = last_dirty - first_dirty + 1;
+#if RG_SCREEN_DRIVER == 2
+            if (source_released && !*source_released)
+            {
+                *source_released = true;
+                release_display_source();
+            }
+            const uint16_t *pixels = packed_rows ? packed_rows : line_buffer;
+            const uint32_t drain_us = lcd_present_frame(left, top, draw_width, send_lines, pixels + first_dirty * draw_width);
+            __atomic_fetch_add(&transfer_stats.drainTimeUs, drain_us, __ATOMIC_RELAXED);
+#else
             size_t send_pixels = draw_width * send_lines;
             // Reuse the aligned DMA address when skipping leading clean rows.
-            if (first_dirty && !packed_rows)
+            if (first_dirty)
                 memmove(line_buffer, line_buffer + first_dirty * draw_width, send_pixels * sizeof(*line_buffer));
             if (top != window_top)
                 lcd_set_window(left, top, draw_width, lines_remaining - first_dirty);
-#if RG_SCREEN_DRIVER == 2 && defined(RG_GPIO_LCD_TE)
-            if (!lines_updated)
-            {
-                lcd_sync();
-                lcd_wait_for_vblank();
-            }
-#endif
-#if RG_SCREEN_DRIVER == 2
-            if (packed_rows)
-            {
-                const uint16_t *rows = packed_rows + first_dirty * draw_width;
-                if (!lcd_send_ppa_rows(rows, send_pixels))
-                {
-                    line_buffer = lcd_get_buffer(lcd_buffer_pixels);
-                    memcpy(line_buffer, rows, send_pixels * sizeof(*rows));
-                    lcd_send_buffer(line_buffer, send_pixels);
-                }
-            }
-            else
-#endif
-                lcd_send_buffer(line_buffer, send_pixels);
+            lcd_send_buffer(line_buffer, send_pixels);
             window_top = top + send_lines;
+#endif
             lines_updated += send_lines;
         }
+#if RG_SCREEN_DRIVER != 2
         else
         {
             // Return unused buffer
             lcd_send_buffer(line_buffer, 0);
         }
+#endif
 
-        // Drawing the OSD as we progress reduces flicker compared to doing it once at the end
         if (osd_next_call && draw_top + y >= osd_next_call)
         {
             bool wrote_to_panel = false;
             osd_next_call = draw_on_screen_display(draw_top + y, &wrote_to_panel);
+#if RG_SCREEN_DRIVER != 2
             if (wrote_to_panel)
                 window_top = -1;
+#endif
         }
 
         lines_remaining -= lines_to_copy;
@@ -612,9 +615,11 @@ static void display_task(void *arg)
         if (!source_released)
             release_display_source();
 
+#if RG_SCREEN_DRIVER != 2
         const int64_t drain_start = rg_system_timer();
         lcd_sync();
         __atomic_fetch_add(&transfer_stats.drainTimeUs, rg_system_timer() - drain_start, __ATOMIC_RELAXED);
+#endif
         __atomic_fetch_add(changed ? &transfer_stats.changedFrames : &transfer_stats.unchangedUpdates,
                            1, __ATOMIC_RELAXED);
     }
