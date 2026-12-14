@@ -20,4 +20,6 @@ entries:
     globals:IPPU (snes9x_hot_bss)
     globals:GFX (snes9x_hot_bss)
     globals:BG (snes9x_hot_bss)
+    memmap:_ZN7CMemory3MapE (snes9x_hot_bss)
+    memmap:_ZN7CMemory8WriteMapE (snes9x_hot_bss)
     smp:_ZN4SNES3smpE (snes9x_hot_bss)

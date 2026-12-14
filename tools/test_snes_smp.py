@@ -1,4 +1,4 @@
-"""Compare the pinned SPC700 interpreter and the P4 clock batching port."""
+"""Compare the upstream SPC700 interpreter and the P4 clock batching port."""
 
 import argparse
 from pathlib import Path
@@ -64,6 +64,12 @@ static void timer_state(const Timer &timer)
 
 int main()
 {
+#ifdef RV32_BENCH
+    static uint8 ram[64 * 1024];
+    smp.apuram = ram;
+    unsigned before;
+    asm volatile("csrr %0, minstret" : "=r"(before) :: "memory");
+#endif
     uint32_t random = 0x92c2cb17;
     const auto next = [&]() {
         random ^= random << 13;
@@ -125,7 +131,23 @@ int main()
         for (unsigned i = 0; i < 65536; ++i)
             mix(smp.apuram[i]);
     }
+#ifdef RV32_BENCH
+    unsigned after;
+    asm volatile("csrr %0, minstret" : "=r"(after) :: "memory");
+    const auto output = [](uint32_t value) {
+        auto uart = reinterpret_cast<volatile uint8_t *>(0x10000000);
+        for (int shift = 28; shift >= 0; shift -= 4)
+            *uart = "0123456789abcdef"[(value >> shift) & 15];
+        *uart = '\n';
+    };
+    output(hash >> 32);
+    output(hash);
+    output(elapsed);
+    output(after - before);
+    *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;
+#else
     std::printf("%016llx after %u input clocks\n", (unsigned long long)hash, elapsed);
+#endif
 }
 """
 
@@ -134,6 +156,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--cmake", default="cmake")
+    parser.add_argument("--qemu", help="Run the comparison on a bare-metal RV32 virt machine")
     args = parser.parse_args()
     port = Path(__file__).resolve().parents[1] / "retro-core/components/snes9x-full"
     upstream = port / "upstream/apu/bapu/smp"
@@ -154,15 +177,58 @@ file(WRITE "{(temp / 'rg_smp_core.inc').as_posix()}" "${{smp_core}}")
 """)
         subprocess.run([args.cmake, "-P", str(cmake)], check=True)
 
+        flags = []
+        if args.qemu:
+            startup = temp / "start.S"
+            startup.write_text('''
+.section .text.start,"ax"
+.global _start
+_start:
+    la sp, stack_top
+    call main
+1:  j 1b
+''')
+            linker = temp / "test.ld"
+            linker.write_text('''
+ENTRY(_start)
+SECTIONS {
+    . = 0x80000000;
+    .text : { *(.text.start) *(.text*) }
+    .rodata : { *(.rodata*) *(.srodata*) }
+    .data : { *(.data*) *(.sdata*) }
+    .bss : { *(.bss*) *(.sbss*) *(COMMON) }
+    . = ALIGN(16);
+    . += 65536;
+    stack_top = .;
+}
+''')
+            flags = ["-DRV32_BENCH", "-nostartfiles", "-ffunction-sections", "-fdata-sections",
+                     "-msmall-data-limit=0", "-Wl,--gc-sections", "-T", str(linker), str(startup)]
+            # Avoid the C runtime heap in the freestanding comparison.
+            for source in ("smp.cpp", "batched.cpp"):
+                path = temp / source
+                path.write_text(path.read_text().replace("apuram = new uint8[64 * 1024];",
+                    "").replace("delete[] apuram;", ""))
+
         results = []
+        counts = []
         for source in ("smp.cpp", "batched.cpp"):
             (temp / "test_smp.cpp").write_bytes((temp / source).read_bytes())
             exe = temp / (Path(source).stem + ".exe")
             command = [args.cxx] + (["c++"] if Path(args.cxx).stem == "zig" else [])
             subprocess.run(command + ["-std=c++17", "-O2", "-I", str(upstream), "-I", str(port),
-                                      str(temp / "fixture.cpp"), "-o", str(exe)], check=True)
-            results.append(subprocess.check_output([str(exe)], text=True).strip())
-        assert results[0] == results[1], results
+                                      str(temp / "fixture.cpp"), *flags, "-o", str(exe)], check=True)
+            run = [args.qemu, "-machine", "virt", "-bios", "none", "-nographic", "-icount", "shift=0,sleep=off",
+                   "-kernel", str(exe)] if args.qemu else [str(exe)]
+            output = subprocess.check_output(run, text=True, timeout=120).strip()
+            if args.qemu:
+                high, low, elapsed, count = output.splitlines()
+                output = f"{high}{low} after {int(elapsed, 16)} input clocks"
+                counts.append(int(count, 16))
+            results.append(output)
+        assert len(set(results)) == 1, results
+        if counts:
+            print("RV32 instructions, upstream / batched: " + " / ".join(f"{n:,}" for n in counts))
         print(f"PASS SPC700 registers, RAM, timers, CPU ports and DSP access timing match upstream ({results[0]})")
 
 

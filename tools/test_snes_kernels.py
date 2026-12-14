@@ -116,13 +116,44 @@ static void test_resampler()
     }
 }
 
+static void test_tile_rows()
+{
+    uint16_t palette[256];
+    for (auto &color : palette)
+        color = random_word();
+    for (unsigned trial = 0; trial < 16384; ++trial)
+    {
+        alignas(4) uint8_t indices[8], depth[8], expected_depth[8];
+        alignas(4) uint16_t pixels[8], expected_pixels[8];
+        const uint8_t priority = (random_word() & 63) + 1;
+        const uint8_t written = (random_word() & 63) + 1;
+        for (unsigned x = 0; x < 8; ++x)
+        {
+            indices[x] = trial & 1 ? random_word() & 3 : (random_word() & 15) + 1;
+            expected_depth[x] = depth[x] = trial & 2 ? random_word() & 127 : 0;
+            expected_pixels[x] = pixels[x] = random_word();
+            if (indices[x] && priority > depth[x])
+            {
+                expected_pixels[x] = palette[indices[x]];
+                expected_depth[x] = written;
+            }
+        }
+        RetroGoSnes::draw_tile_row(pixels, depth, indices, palette,
+                                   0x80808080U | (priority - 1) * 0x01010101U,
+                                   written * 0x01010101U);
+        assert(std::memcmp(depth, expected_depth, sizeof(depth)) == 0);
+        assert(std::memcmp(pixels, expected_pixels, sizeof(pixels)) == 0);
+    }
+}
+
 int main()
 {
     test_tiles<2>();
     test_tiles<4>();
+    test_tile_rows();
     test_backdrop();
     test_resampler();
-    std::puts("PASS 32768 planar tiles, 16384 backdrop spans, and exact PCM at six rates with ring wrap");
+    std::puts("PASS 32768 planar tiles, 16384 priority rows, 16384 backdrop spans and exact PCM at six rates");
 }
 """
 
@@ -138,11 +169,18 @@ def main():
         script = temp / "prepare.cmake"
         script.write_text(f"""
 include("{(port / 'resampler_fast.cmake').as_posix()}")
+include("{(port / 'ppu_fast.cmake').as_posix()}")
 file(READ "{(port / 'upstream/apu/resampler.h').as_posix()}" source)
 rg_snes_prepare_resampler(source)
 file(WRITE "{(temp / 'resampler_fast.h').as_posix()}" "${{source}}")
+file(READ "{(port / 'upstream/tileimpl.h').as_posix()}" tiles)
+rg_snes_prepare_tile_impl(tiles)
+file(WRITE "{(temp / 'tileimpl.h').as_posix()}" "${{tiles}}")
 """)
         subprocess.run([args.cmake, "-P", str(script)], check=True)
+        tiles = (temp / "tileimpl.h").read_text()
+        assert tiles.count("RetroGoSnes::draw_tile_row(") == 1
+        assert tiles.index("struct DrawTile16") < tiles.index("RetroGoSnes::draw_tile_row(") < tiles.index("struct DrawClippedTile16")
         source = temp / "kernels.cpp"
         source.write_text(HARNESS)
         exe = temp / "kernels.exe"

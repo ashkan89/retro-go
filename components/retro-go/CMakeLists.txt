@@ -80,7 +80,7 @@ if(RG_ENABLE_PROFILING)
     component_compile_options(-DRG_ENABLE_PROFILING)
 endif()
 
-if(RG_NESTOPIA_PROFILE)
+if(RG_NESTOPIA_PROFILE OR RG_SNES_PROFILE)
     # Correlate slow emulation with audio delivery gaps in diagnostic builds.
     set_property(SOURCE drivers/audio/i2s.c APPEND PROPERTY COMPILE_DEFINITIONS RG_AUDIO_TIMING_PROFILE=1)
 endif()

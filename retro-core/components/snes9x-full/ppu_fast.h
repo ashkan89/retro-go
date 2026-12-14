@@ -21,6 +21,53 @@ struct PlanePairs
 
 inline constexpr PlanePairs plane_pairs;
 
+// Compare four palette indices and priorities at once on aligned normal-width
+// spans. The SNES renderer's priorities fit in seven bits.
+inline void draw_tile_row(uint16_t *pixels, uint8_t *depth, const uint8_t *indices,
+                          const uint16_t *palette, uint32_t priority, uint32_t written_depth)
+{
+    constexpr uint32_t lane_high = 0x80808080;
+    for (unsigned x = 0; x < 8; x += 4)
+    {
+        uint32_t packed;
+        __builtin_memcpy(&packed, __builtin_assume_aligned(indices + x, 4), sizeof(packed));
+        if (!packed)
+            continue;
+
+        auto *depths = __builtin_assume_aligned(depth + x, 4);
+        uint32_t previous;
+        __builtin_memcpy(&previous, depths, sizeof(previous));
+        const uint32_t visible = (priority - previous) & lane_high;
+        if (!visible)
+            continue;
+        // Adding 127 to each lane's low seven bits raises bit seven for
+        // nonzero lanes without carrying into a neighboring byte.
+        const uint32_t opaque = ((packed & ~lane_high) + ~lane_high) | packed;
+        const uint32_t active = visible & opaque;
+        if (active == lane_high)
+        {
+            uint32_t left = palette[packed & 255] | (uint32_t(palette[(packed >> 8) & 255]) << 16);
+            uint32_t right = palette[(packed >> 16) & 255] | (uint32_t(palette[packed >> 24]) << 16);
+            __builtin_memcpy(__builtin_assume_aligned(pixels + x, 4), &left, sizeof(left));
+            __builtin_memcpy(__builtin_assume_aligned(pixels + x + 2, 4), &right, sizeof(right));
+            __builtin_memcpy(depths, &written_depth, sizeof(written_depth));
+        }
+        else
+        {
+#pragma GCC unroll 4
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                if (active & (0x80U << (i * 8)))
+                {
+                    const unsigned index = uint8_t(packed >> (i * 8));
+                    pixels[x + i] = palette[index];
+                    depth[x + i] = uint8_t(written_depth);
+                }
+            }
+        }
+    }
+}
+
 template<unsigned Planes>
 inline bool convert_tile(const uint8_t *source, uint32_t *pixels)
 {

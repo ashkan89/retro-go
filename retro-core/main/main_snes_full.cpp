@@ -1,21 +1,22 @@
 #include "shared.h"
 
 #include "rg_snes9x_port.h"
-#include "snes9x.h"
+#include "rg_snes_memmap.h"
 #include "apu/apu.h"
 #include "controls.h"
 #include "display.h"
 #include "gfx.h"
-#include "memmap.h"
 #include "movie.h"
 #include "snapshot.h"
 #include <algorithm>
 
 #ifdef RG_SNES_PROFILE
 #include "snes_profile.h"
+#include <cinttypes>
 unsigned snes_profile_ppu;
 unsigned snes_profile_apu;
 unsigned snes_profile_dsp;
+unsigned snes_profile_spc;
 static unsigned audio_submit_cycles;
 static unsigned frame_cycles;
 static unsigned present_cycles;
@@ -25,6 +26,8 @@ static int profile_presents;
 static int profile_budget_skips;
 static int profile_lcd_skips;
 static int64_t profile_start;
+static rg_display_transfer_stats_t profile_display;
+static rg_audio_queue_stats_t profile_audio;
 #endif
 
 static rg_surface_t *picture;
@@ -232,6 +235,8 @@ void snes_main()
     int unpresented = 0;
 #ifdef RG_SNES_PROFILE
     profile_start = rg_system_timer();
+    profile_display = rg_display_get_transfer_stats();
+    profile_audio = rg_audio_get_queue_stats();
 #endif
     bool menu_pressed = false;
     bool menu_chord = false;
@@ -284,17 +289,32 @@ void snes_main()
 #endif
         int elapsed = rg_system_timer() - start;
 #ifdef RG_SNES_PROFILE
-        if (start - profile_start >= 3000000)
+        const int64_t now = start + elapsed;
+        if (now - profile_start >= 3000000)
         {
-            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u dsp=%u audio_submit=%u present_cycles=%u budget_skips=%d lcd_skips=%d render_debt=%d\n",
-                   profile_frames, profile_draws, profile_presents, (long long)(start - profile_start),
+            const auto display = rg_display_get_transfer_stats();
+            const auto audio = rg_audio_get_queue_stats();
+            printf("SNES profile: frames=%d render=%d present=%d wall_us=%lld cycles/frame=%u ppu=%u apu=%u spc=%u dsp=%u audio_submit=%u present_cycles=%u budget_skips=%d lcd_skips=%d render_debt=%d\n",
+                   profile_frames, profile_draws, profile_presents, (long long)(now - profile_start),
                    frame_cycles / profile_frames, snes_profile_ppu / profile_frames,
-                   snes_profile_apu / profile_frames, snes_profile_dsp / profile_frames, audio_submit_cycles / profile_frames,
+                   snes_profile_apu / profile_frames, snes_profile_spc / profile_frames,
+                   snes_profile_dsp / profile_frames, audio_submit_cycles / profile_frames,
                    present_cycles / profile_frames, profile_budget_skips, profile_lcd_skips, render_debt);
+            printf("SNES output: lcd_changed=%" PRIu32 " lcd_unchanged=%" PRIu32 " ppa_us=%" PRIu32
+                   " lcd_drain_us=%" PRIu32 " audio_queued=%" PRIu32 "/%" PRIu32 " audio_waits=%" PRIu32
+                   " audio_gaps=%" PRIu32 " audio_errors=%" PRIu32 "\n",
+                   display.changedFrames - profile_display.changedFrames,
+                   display.unchangedUpdates - profile_display.unchangedUpdates,
+                   display.ppaTimeUs - profile_display.ppaTimeUs, display.drainTimeUs - profile_display.drainTimeUs,
+                   audio.queuedFrames, audio.capacityFrames, audio.producerWaits - profile_audio.producerWaits,
+                   audio.dmaGapEvents - profile_audio.dmaGapEvents, audio.writeErrors - profile_audio.writeErrors);
+            profile_display = display;
+            profile_audio = audio;
             profile_frames = profile_draws = profile_presents = 0;
-            snes_profile_ppu = snes_profile_apu = snes_profile_dsp = audio_submit_cycles = frame_cycles = present_cycles = 0;
+            snes_profile_ppu = snes_profile_apu = snes_profile_spc = snes_profile_dsp = 0;
+            audio_submit_cycles = frame_cycles = present_cycles = 0;
             profile_budget_skips = profile_lcd_skips = 0;
-            profile_start = start;
+            profile_start = now;
         }
 #endif
         rg_system_tick(elapsed);

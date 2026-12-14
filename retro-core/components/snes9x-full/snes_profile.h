@@ -5,6 +5,7 @@
 extern unsigned snes_profile_ppu;
 extern unsigned snes_profile_apu;
 extern unsigned snes_profile_dsp;
+extern unsigned snes_profile_spc;
 
 struct SnesProfileScope
 {

@@ -1,5 +1,66 @@
 # Retro-Go performance audit
 
+## ESP32-P4 full Snes9x frame budget
+
+An NTSC SNES frame takes about 16.64 ms, or 6.66 million P4 cycles at 400 MHz
+and 5.99 million at 360 MHz. PAL games run at about 50 Hz. Faster emulation
+provides headroom to draw every native frame and absorb load spikes. The
+historical Hagane capture in this audit took about 8.1 million cycles per
+emulated frame while drawing roughly one frame in six. The APU alone took
+about 3.3 million cycles. Those captures predate the latest SPC700, DSP, PPU
+and display changes. [SNES timing](https://snes.nesdev.org/wiki/Timing).
+
+| Source path | Cost and current change |
+| --- | --- |
+| `cpuexec.cpp`, `getset.h`, `cpuops.cpp` | The main loop checks interrupt and horizontal events around every opcode. P4 skips repeated empty iterations during `WAI` and arrives on the same 65C816 cycle at the next event. SA-1 keeps its per-iteration schedule. The read and write maps occupy 32 KiB of internal SRAM, so mapped accesses avoid a PSRAM lookup before reading or writing the actual data. The existing RV32 translator handles short, immutable ROM sequences. |
+| `dma.cpp`, `sa1cpu.cpp`, `fxinst.cpp` | DMA and HDMA can consume both CPU time and memory bandwidth. Their byte timing, register effects, and interruption rules constrain bulk transfers. SA-1 and Super FX add separate instruction streams and need separate benchmarks from ordinary LoROM and HiROM games. |
+| `gfx.cpp`, `tileimpl.h`, `tileimpl-n1x1.cpp` | Sprites, layer clipping, tile conversion, Mode 7, depth and color math are emulated before the LCD sees an RGB565 frame. Normal-width frames with color math disabled skip clearing the subscreen depth buffer, about 120 KiB per progressive frame. Aligned, unclipped and unflipped tiles without color math compare four depths at a time. |
+| `apu.cpp`, `smp/core.cpp`, `SPC_DSP.cpp`, `resampler.h` | The SPC700 interpreter, BRR decode, Gaussian interpolation, envelopes and echo run in software. The APU clock converter now derives the remainder from its quotient with one division. The existing batched SPC700 clock path used 235.1 million RV32 instructions in the test, compared with 266.5 million for a register-local alternative. The port keeps batching. |
+| `main_snes_full.cpp`, `rg_display.c`, `p4_ppa.h`, the P4 panel drivers | The emulator packs the finished SNES raster once. The display task reuses the PPA and DMA paths where supported. The CPU fallback still handles unsupported scale geometry and filters. `RG_SNES_PROFILE` reports SPC work, DSP work, LCD updates and drain time, and audio queue pressure alongside emulation and render counts. |
+
+### What the P4 hardware can accelerate
+
+| Feature | Application to Retro-Go |
+| --- | --- |
+| Dual RV32 HP cores, hardware multiply/divide, single-precision FPU and PIE | Emulation runs on core 0. Display and I2S already run concurrently on core 1. The emulator's SPC700, DSP, CPU ports, and PPU registers have cycle-level dependencies. Parallelizing them would require a timestamped synchronization design and differential timing tests. PIE's 128-bit integer lanes are better suited to independent pixel conversion, planar expansion or specific audio kernels. Existing PIE code already handles pixel conversion. Profile each new kernel against the scalar path. [P4 datasheet](https://documentation.espressif.com/esp32-p4_datasheet_en.pdf), [Espressif PIE guide](https://developer.espressif.com/blog/2024/12/pie-introduction/). |
+| SRAM, L2, PSRAM XiP, and the 8 KiB scratchpad | Current P4 targets use 200 MHz PSRAM, XiP, and 128 KiB L2 with 64-byte lines. Use SRAM for hot CPU data and DMA bookkeeping. A 256 KiB cache build is worth comparing against the default because the larger cache consumes SRAM and can reduce space for audio RAM and DMA. The small on-chip scratchpad is a candidate for a measured kernel. Compare 360 and 400 MHz only on the appropriate silicon revision and keep the board's current clocks during software A/B runs. Espressif specifies 360 MHz for v1.x and 400 MHz for v3.x. [Revision guide](https://documentation.espressif.com/esp32-p4-chip-revision-v3.x_user_guide_en.pdf), [external RAM](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-guides/external-ram.html), [speed guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-guides/performance/speed.html). |
+| PPA, GDMA, LCD and PARLIO | PPA scales, rotates and blends completed RGB frames. Its fractional scaling steps and shared PSRAM bandwidth matter. The parallel boards already send RGB565 by DMA. A MIPI DSI or RGB panel is a separate hardware path for sustained scanout. Its refresh still depends on the panel timings and DMA bandwidth, which must be checked with the emulator running. [PPA](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/ppa.html), [PARLIO](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32p4/api-reference/peripherals/parlio/index.html), [MIPI DSI](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32p4/api-reference/peripherals/lcd/dsi_lcd.html). |
+| I2S DMA | I2S shifts PCM independently of the emulator. Queue depth, producer waits, and DMA gaps distinguish audio pacing from CPU cost. Tuning DMA buffer lengths requires testing real I2S clocks and underruns after the emulator has sufficient headroom. A direct callback design would also change buffer ownership and interrupt work. [I2S transport](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32p4/api-reference/peripherals/i2s.html#data-transport). |
+| SDMMC, USB, Ethernet and the Wi-Fi companion | Four-bit SDMMC helps loading ROMs, save states and streamed data such as MSU-1. The frame loop normally reads loaded cartridge data from PSRAM. USB HID and companion networking add interrupt and task load during play. Hardware JPEG can accelerate compressed assets. Camera, H.264, cryptographic engines and the LP core address separate workloads. [SDMMC](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/storage/sdmmc.html), [P4 peripherals](https://documentation.espressif.com/esp32-p4_datasheet_en.pdf). |
+
+For a 480×320 RGB565 update, 16-bit parallel ST7796S at 13.33 MHz has an
+11.52 ms payload floor. ILI9488 at 20 MHz has a 7.68 ms floor. Both leave wire
+time for 60 uploads per second. ST7796 over single-lane 80 MHz SPI needs
+30.72 ms. ILI9341 over 40 MHz SPI also needs 30.72 ms at 320×240. Smaller or
+partially dirty viewports can go faster. These calculations exclude command
+gaps, rendering, panel scanout, and time waiting for a tearing-effect pulse.
+
+In four isolated RV32 QEMU runs of 4,096 aligned rows each, packed tile
+drawing retired 22% fewer instructions for opaque pixels, 3% fewer with
+mixed transparency and priority, 40% fewer for covered pixels, and 78%
+fewer for transparent pixels. Pixel and depth hashes matched the scalar
+renderer. The host test covers 16,384 additional palette and priority cases.
+The WAI differential test matches 192 traces of interrupt and horizontal
+event ordering, including SA-1 scheduling. Across those traces, main-loop
+iterations fell from 3,604 to 2,540. Physical PSRAM contention and game FPS
+require a board run.
+
+ESP-IDF 5.5.5 built the ST7796S release app and the ILI9488 profiling app.
+Both fit the generated 3 MiB app partition. Their linker maps put both
+16 KiB CPU address maps in internal SRAM. Host checks also passed for PPA
+viewport geometry and I2S DMA queue order and wraparound.
+
+For on-board A/B, build `retro-core` with `-DRG_SNES_PROFILE=ON`. Run the same
+save state and input sequence with the same panel, scaler, audio route and
+frameskip. Compare native emulation speed, PPU draws, changed LCD uploads,
+audio gaps and per-stage time. Include an ordinary NTSC title, Hagane, a
+Mode 7 scene, a hi-res or interlaced scene, and one SA-1 and one Super FX game.
+Check PAL separately. Use the NTSC frame budget above for the core and verify
+presentation independently on the panel. The first profile line reports
+cycles per emulated frame. APU, SPC, DSP and audio submission scopes can
+overlap. The second line reports three-second display and audio counter
+increments, with software audio queue occupancy shown in stereo PCM frames.
+
 ## Legacy Snes9x and SMS Plus
 
 On ESP32-S3, the legacy Snes9x renderer uses separate decoded tile ranges for

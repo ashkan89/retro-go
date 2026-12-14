@@ -101,6 +101,26 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/memm
 file(READ "${upstream}/memmap.cpp" memmap_source)
 string(REPLACE "XPSdecode (const uint8 *data, unsigned &addr" "XPSdecode (const uint8 *data, uint32 &addr"
     memmap_source "${memmap_source}")
+if(CONFIG_IDF_TARGET_ESP32P4)
+    # CMemory is a singleton. Separate its hot maps from the large PSRAM object
+    # while preserving their array types and the upstream mapping code.
+    set(memory_header_path "${upstream}/memmap.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${memory_header_path}")
+    file(READ "${memory_header_path}" memory_header)
+    foreach(map IN ITEMS Map WriteMap)
+        set(declaration "\tuint8\t*${map}[MEMMAP_NUM_BLOCKS];")
+        string(FIND "${memory_header}" "${declaration}" declaration_at)
+        if(declaration_at EQUAL -1)
+            message(FATAL_ERROR "The Snes9x ${map} declaration no longer matches upstream")
+        endif()
+        string(REPLACE "${declaration}" "\tstatic uint8 *${map}[MEMMAP_NUM_BLOCKS];"
+            memory_header "${memory_header}")
+        string(APPEND memmap_source "\nuint8 *CMemory::${map}[MEMMAP_NUM_BLOCKS];\n")
+    endforeach()
+    set(memory_header_path "${CMAKE_CURRENT_BINARY_DIR}/rg_snes_memmap.h")
+    string(PREPEND memory_header "#include \"snes9x.h\"\n#include \"65c816.h\"\n")
+    file(CONFIGURE OUTPUT "${memory_header_path}" CONTENT "${memory_header}" @ONLY)
+endif()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp" CONTENT "${memmap_source}" @ONLY)
 list(REMOVE_ITEM core_sources "${upstream}/memmap.cpp")
 list(APPEND core_sources "${CMAKE_CURRENT_BINARY_DIR}/memmap.cpp")
@@ -136,15 +156,59 @@ string(REPLACE "memset(GFX.ZBuffer, 0, GFX.ScreenSize);\n\t\tmemset(GFX.SubZBuff
 string(REPLACE "IPPU.DoubleHeightPixels = TRUE;\n\t\t\tIPPU.RenderedScreenHeight"
     "if (GFX.PPL == GFX.RealPPL)\n\t\t\t{\n\t\t\t\tconst size_t half = GFX.ScreenSize / 2;\n\t\t\t\tmemset(GFX.ZBuffer + half, 0, half);\n\t\t\t\tmemset(GFX.SubZBuffer + half, 0, half);\n\t\t\t}\n\t\t\tIPPU.DoubleHeightPixels = TRUE;\n\t\t\tIPPU.RenderedScreenHeight"
     gfx_source "${gfx_source}")
+if(CONFIG_IDF_TARGET_ESP32P4)
+    # The subscreen's depth is unused until a span renders it or reads it for
+    # color math. Avoid a frame-sized PSRAM clear on ordinary opaque frames.
+    set(sub_start "\t\tmemset(GFX.SubZBuffer, 0, depth_bytes);")
+    set(sub_extra "\t\t\t\tmemset(GFX.SubZBuffer + half, 0, half);")
+    set(sub_render "\t\tif (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.PseudoHires ||")
+    foreach(anchor IN ITEMS sub_start sub_extra sub_render)
+        string(FIND "${gfx_source}" "${${anchor}}" found)
+        if(found EQUAL -1)
+            message(FATAL_ERROR "The Snes9x subscreen depth hook no longer matches upstream")
+        endif()
+    endforeach()
+    string(REPLACE "void S9xStartScreenRefresh (void)" "static bool sub_depth_cleared;\n\nvoid S9xStartScreenRefresh (void)"
+        gfx_source "${gfx_source}")
+    string(REPLACE "${sub_start}" "\t\tsub_depth_cleared = false;" gfx_source "${gfx_source}")
+    string(REPLACE "${sub_extra}" "\t\t\t\tif (sub_depth_cleared)\n\t\t\t\t\tmemset(GFX.SubZBuffer + half, 0, half);"
+        gfx_source "${gfx_source}")
+    set(sub_clear [=[
+		if (!sub_depth_cleared && (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.PseudoHires ||
+		                           (Memory.FillRAM[0x2131] & 0x3f)))
+		{
+			memset(GFX.SubZBuffer, 0, GFX.PPL * SNES_HEIGHT_EXTENDED);
+			sub_depth_cleared = true;
+		}
+
+]=])
+    string(REPLACE "${sub_render}" "${sub_clear}${sub_render}" gfx_source "${gfx_source}")
+endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${upstream}/apu/apu.cpp" "${upstream}/apu/bapu/smp/smp.cpp")
 file(READ "${upstream}/apu/apu.cpp" apu_source)
 # Deliver audio in 4 ms batches at 32 kHz. Keep scanline DSP timing unchanged.
 string(REPLACE "APU_SAMPLE_BLOCK       = 48;" "APU_SAMPLE_BLOCK       = 256;" apu_source "${apu_source}")
+if(CONFIG_IDF_TARGET_ESP32P4)
+    set(apu_clock "    int cycles = S9xAPUGetClock(CPU.Cycles);\n    spc::remainder = S9xAPUGetClockRemainder(CPU.Cycles);")
+    string(FIND "${apu_source}" "${apu_clock}" apu_at)
+    if(apu_at EQUAL -1)
+        message(FATAL_ERROR "The Snes9x APU clock calculation no longer matches upstream")
+    endif()
+    string(REPLACE "${apu_clock}" [=[
+    const uint32 clocks = spc::ratio_numerator * (CPU.Cycles - spc::reference_time) + spc::remainder;
+    int32 cycles;
+    // Keep GCC from emitting a second divider instruction for the remainder.
+    asm("divu %0, %1, %2" : "=r" (cycles) : "r" (clocks), "r" (spc::ratio_denominator));
+    spc::remainder = clocks - cycles * spc::ratio_denominator;]=]
+        apu_source "${apu_source}")
+endif()
 if(RG_SNES_PROFILE)
     string(REPLACE "void S9xUpdateScreen (void)\n{" "void S9xUpdateScreen (void)\n{\n\tSnesProfileScope profile(snes_profile_ppu);" gfx_source "${gfx_source}")
     string(PREPEND gfx_source "#include \"snes_profile.h\"\n")
     string(REPLACE "void S9xAPUEndScanline(void)\n{" "void S9xAPUEndScanline(void)\n{\n    SnesProfileScope profile(snes_profile_apu);" apu_source "${apu_source}")
+    string(REPLACE "    SNES::smp.enter();"
+        "    {\n        SnesProfileScope profile(snes_profile_spc);\n        SNES::smp.enter();\n    }" apu_source "${apu_source}")
     string(PREPEND apu_source "#include \"snes_profile.h\"\n")
 endif()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apu.cpp" CONTENT "${apu_source}" @ONLY)
@@ -191,6 +255,8 @@ if(CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_RG_SNES_RV32_JIT)
         string(REPLACE "#include \"movie.h\"" "#include \"movie.h\"\n#include \"rv32_jit.inc\"" cpu_source "${cpu_source}")
     endif()
     if(CONFIG_IDF_TARGET_ESP32P4)
+        include(cpu_fast.cmake)
+        rg_snes_prepare_cpu(cpu_source)
         # 65C816 instructions are at most four bytes. Avoid loading the
         # opcode-length table until a fetch is close to a mapping boundary.
         set(boundary "if ((Registers.PCw & MEMMAP_MASK) + ICPU.S9xOpLengths[Op] >= MEMMAP_BLOCK_SIZE)")
@@ -213,6 +279,9 @@ idf_component_register(SRCS ${core_sources} INCLUDE_DIRS upstream "." PRIV_INCLU
 rg_setup_compile_options(-O2 -Wno-error=format -DRIGHTSHIFT_IS_SAR)
 target_include_directories(${COMPONENT_LIB} PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(${COMPONENT_LIB} PRIVATE -include "${port_header_path}")
+if(CONFIG_IDF_TARGET_ESP32P4)
+    target_compile_options(${COMPONENT_LIB} PRIVATE "SHELL:-include \"${memory_header_path}\"")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PUBLIC HAVE_STDINT_H)
 if(RG_SNES_PROFILE)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC RG_SNES_PROFILE=1)
