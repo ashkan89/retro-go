@@ -26,6 +26,8 @@ code = r'''
 #define MALLOC_CAP_8BIT 2
 #define PPA_OPERATION_SRM 1
 #define PPA_SRM_COLOR_MODE_RGB565 1
+#define PPA_SRM_ROTATION_ANGLE_0 0
+#define PPA_SRM_ROTATION_ANGLE_90 1
 #define PPA_TRANS_MODE_BLOCKING 1
 #define RG_LOGI(...) ((void)0)
 #define RG_PIXEL_565_BE 1
@@ -35,9 +37,10 @@ code = r'''
 typedef void *ppa_client_handle_t;
 typedef struct { int oper_type, max_pending_trans_num; } ppa_client_config_t;
 typedef struct { const void *buffer; size_t buffer_size; int pic_w,pic_h,block_w,block_h,srm_cm; } picture_t;
-typedef struct { picture_t in,out; float scale_x,scale_y; bool byte_swap; int mode; } ppa_srm_oper_config_t;
+typedef struct { picture_t in,out; float scale_x,scale_y; bool byte_swap,mirror_x; int mode,rotation_angle; } ppa_srm_oper_config_t;
 typedef struct { int width,height,stride,offset,format; void *data; uint16_t *palette; } rg_surface_t;
 static bool fail_register,fail_alloc,fail_operation;
+static const uint16_t *expected_scan_buffer;
 static int live_clients,calls,vector_calls;
 static uint16_t expected[256];
 static int ppa_register_client(const ppa_client_config_t *c,ppa_client_handle_t *h) {
@@ -51,8 +54,12 @@ static void *heap_caps_aligned_alloc(size_t a,size_t n,int caps) {
 }
 static int ppa_do_scale_rotate_mirror(ppa_client_handle_t h,const ppa_srm_oper_config_t *o) {
     assert(h && o->mode==1 && o->in.srm_cm==1 && o->out.srm_cm==1);
-    assert((int)(o->in.block_w*o->scale_x)==o->out.pic_w);
-    assert((int)(o->in.block_h*o->scale_y)==o->out.pic_h);
+    const bool scan = expected_scan_buffer != NULL;
+    assert(o->rotation_angle == (scan ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_0));
+    assert(o->mirror_x == scan);
+    assert((int)(o->in.block_w*o->scale_x)==(scan ? o->out.pic_h : o->out.pic_w));
+    assert((int)(o->in.block_h*o->scale_y)==(scan ? o->out.pic_w : o->out.pic_h));
+    if (scan) assert(o->out.buffer == expected_scan_buffer);
     assert(o->out.buffer_size%64==0 && o->out.buffer_size>=(size_t)o->out.pic_w*o->out.pic_h*2);
     for(int y=0;y<o->in.block_h;++y) for(int x=0;x<o->in.block_w;++x) {
         uint16_t p;
@@ -81,6 +88,7 @@ int main(void) {
     assert(w==480 && h==315);
     assert(!p4_scale_factor(256,341) && !p4_scale_factor(0,320) && !p4_scale_factor(256,4096));
     uint8_t data[4*520+4]; uint16_t palette[256];
+    _Alignas(64) uint16_t scan[1696];
     for(int i=0;i<256;++i) expected[i]=(i*239)^0xace1;
     const int formats[]={1,2,129,130};
     for(int f=0;f<4;++f) {
@@ -95,6 +103,10 @@ int main(void) {
         }
         const rg_surface_t *out=p4_scale_frame(&source,336,5);
         assert(out && out->width==336 && out->height==5 && out->stride==672 && out->format==2);
+        expected_scan_buffer = scan;
+        assert(p4_scale_into(&source,336,5,true,scan,sizeof(scan)));
+        assert(p4_scale_into(&source,256,4,true,scan,sizeof(scan)));
+        expected_scan_buffer = NULL;
         assert(!p4_scale_frame(&source,341,5));
         fail_operation=true; assert(!p4_scale_frame(&source,336,5)); fail_operation=false;
         p4_scaler_deinit(); assert(!live_clients);
@@ -115,7 +127,7 @@ int main(void) {
         for(int i=0;i<n;++i) assert(dst[b+i]==(uint16_t)((src[a+i]<<8)|(src[a+i]>>8)));
         assert(dst[b+n]==0xa5a5); if(b) assert(dst[b-1]==0xa5a5);
     }
-    assert(vector_calls && calls); puts("PASS: PPA viewports, RGB/palette endian and stride, DMA bounds, failures, SIMD dispatch/tails");
+    assert(vector_calls && calls); puts("PASS: PPA viewports, native scan rotation, RGB/palette endian and stride, DMA bounds, failures, SIMD dispatch/tails");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

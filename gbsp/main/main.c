@@ -23,7 +23,7 @@ static rg_surface_t core_screen = {
     .width = 240, .height = 160, .stride = 240 * sizeof(uint16_t),
     .format = RG_PIXEL_565_LE,
 };
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || RG_SCREEN_DRIVER == 2
 static rg_surface_t second_screen;
 static rg_surface_t *draw_screen;
 #endif
@@ -104,7 +104,7 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
 #endif
     size_t row_bytes = width * sizeof(uint16_t);
     rg_surface_t *target = screen;
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || RG_SCREEN_DRIVER == 2
     if (draw_screen)
         target = draw_screen;
 #endif
@@ -118,7 +118,7 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
                        (const uint8_t *)data + y * pitch, row_bytes);
     }
     screen = target;
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || RG_SCREEN_DRIVER == 2
     if (draw_screen)
     {
         // The other buffer becomes writable only when the display has
@@ -304,10 +304,9 @@ void app_main(void)
         screen->data = gpsp_screen_set_buffer(NULL);
         RG_ASSERT(screen->data, "gpSP framebuffer is unavailable");
         memset(screen->data, 0, screen->stride * screen->height);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || RG_SCREEN_DRIVER == 2
         second_screen = core_screen;
-        second_screen.data = rg_alloc((size_t)screen->stride * screen->height,
-                                      MEM_SLOW | MEM_NOPANIC);
+        second_screen.data = rg_alloc(GPSP_SCREEN_BUFFER_BYTES, MEM_SLOW | MEM_NOPANIC);
         if (second_screen.data)
             draw_screen = &core_screen;
 #endif

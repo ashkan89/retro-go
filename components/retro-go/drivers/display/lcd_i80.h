@@ -28,6 +28,7 @@ static bool lcd_scan_order;
 static SemaphoreHandle_t lcd_vblank;
 static bool lcd_te_timed_out;
 static volatile uint32_t lcd_te_edge_us;
+static uint32_t lcd_te_used_us;
 
 static void IRAM_ATTR lcd_te_edge(void *arg)
 {
@@ -38,21 +39,30 @@ static void IRAM_ATTR lcd_te_edge(void *arg)
         portYIELD_FROM_ISR();
 }
 
-static bool lcd_te_ready(void)
+static bool lcd_take_te_edge(uint32_t deadline_us, int first_row)
 {
-    // Keep most of the shortest specified blanking pulse for DMA startup.
     const uint32_t edge_us = lcd_te_edge_us;
-    return gpio_get_level(RG_GPIO_LCD_TE) && (uint32_t)esp_timer_get_time() - edge_us <= 250;
+    if (edge_us == lcd_te_used_us || (uint32_t)esp_timer_get_time() - edge_us > deadline_us ||
+        (first_row == 0 && !gpio_get_level(RG_GPIO_LCD_TE)))
+        return false;
+    lcd_te_used_us = edge_us;
+    return true;
 }
 
-static void lcd_wait_for_vblank(void)
+static void lcd_wait_for_vblank(int first_row)
 {
-    // Consume each pulse at most once. Allow a frame staged during blanking
-    // to use that pulse while it is still high.
+    // Preserve 250 us of the specified blanking pulse for DMA startup. An
+    // inset window can also use part of the active scan before its first row.
+    // Both controllers specify at least 13 ms for the 480-line active interval.
+#ifdef RG_LCD_I80_ST7796S
+    const uint32_t deadline_us = 750 + first_row * 20;
+#else
+    const uint32_t deadline_us = 250 + first_row * 20;
+#endif
     if (xSemaphoreTake(lcd_vblank, 0) == pdTRUE)
     {
         lcd_te_timed_out = false;
-        if (lcd_te_ready())
+        if (lcd_take_te_edge(deadline_us, first_row))
             return;
     }
     if (lcd_te_timed_out)
@@ -63,7 +73,7 @@ static void lcd_wait_for_vblank(void)
     vTaskSetTimeOutState(&timeout);
     while (xSemaphoreTake(lcd_vblank, ticks) == pdTRUE)
     {
-        if (lcd_te_ready())
+        if (lcd_take_te_edge(deadline_us, first_row))
             return;
         if (xTaskCheckForTimeOut(&timeout, &ticks) == pdTRUE)
             break;
@@ -182,30 +192,49 @@ static void lcd_pack_scan_order(uint16_t *dest, const uint16_t *source, int widt
     const int tile = 16;
     for (int row = 0; row < width; row += tile)
     {
+        const int row_end = RG_MIN(width, row + tile);
         for (int col = 0; col < height; col += tile)
         {
-            for (int y = row; y < RG_MIN(width, row + tile); ++y)
+            const int col_end = RG_MIN(height, col + tile);
+            int y = row;
+            for (; y + 3 < row_end; y += 4)
             {
-                for (int x = col; x < RG_MIN(height, col + tile); ++x)
+                uint16_t *out0 = dest + y * height;
+                uint16_t *out1 = out0 + height;
+                uint16_t *out2 = out1 + height;
+                uint16_t *out3 = out2 + height;
+                int input = (height - 1 - col) * width + width - 1 - y;
+                for (int x = col; x < col_end; ++x, input -= width)
+                {
+                    out0[x] = source[input];
+                    out1[x] = source[input - 1];
+                    out2[x] = source[input - 2];
+                    out3[x] = source[input - 3];
+                }
+            }
+            for (; y < row_end; ++y)
+            {
+                for (int x = col; x < col_end; ++x)
                     dest[y * height + x] = source[(height - 1 - x) * width + width - 1 - y];
             }
         }
     }
 }
 
-static uint32_t lcd_present_frame(int left, int top, int width, int height, const uint16_t *pixels)
+static uint32_t lcd_present_scan(int left, int top, int width, int height, bool cpu_written)
 {
     uint16_t *scan_pixels = lcd_scan_buffers[lcd_next_scan_buffer];
     lcd_next_scan_buffer ^= 1;
-    lcd_pack_scan_order(scan_pixels, pixels, width, height);
 
     // Prepare the entire transfer before TE so rendering, cache writeback and
     // window commands cannot stall the write after the panel starts scanning.
     const size_t count = (size_t)width * height;
-    const size_t dma_pixels = count & ~(I80_DMA_ALIGN / sizeof(*pixels) - 1);
+    const size_t dma_pixels = count & ~(I80_DMA_ALIGN / sizeof(*scan_pixels) - 1);
     const size_t tail_pixels = count - dma_pixels;
-    if (dma_pixels)
-        ESP_ERROR_CHECK(esp_cache_msync(scan_pixels, dma_pixels * sizeof(*pixels), ESP_CACHE_MSYNC_FLAG_DIR_C2M));
+    // SRM wrote straight to memory. Only the CPU fallback needs a writeback
+    // before TE. The i80 driver also checks the cache when queuing the DMA.
+    if (cpu_written && dma_pixels)
+        ESP_ERROR_CHECK(esp_cache_msync(scan_pixels, dma_pixels * sizeof(*scan_pixels), ESP_CACHE_MSYNC_FLAG_DIR_C2M));
 
     const int64_t drain_start = rg_system_timer();
     lcd_sync();
@@ -217,10 +246,11 @@ static uint32_t lcd_present_frame(int left, int top, int width, int height, cons
         memcpy(tail, scan_pixels + dma_pixels, tail_pixels * sizeof(*tail));
     }
 
+    const int first_row = RG_SCREEN_WIDTH - left - width;
     lcd_set_address_order(true);
-    lcd_set_address_window(RG_SCREEN_HEIGHT - top - height, RG_SCREEN_WIDTH - left - width, height, width);
+    lcd_set_address_window(RG_SCREEN_HEIGHT - top - height, first_row, height, width);
 #ifdef RG_GPIO_LCD_TE
-    lcd_wait_for_vblank();
+    lcd_wait_for_vblank(first_row);
 #endif
     lcd_send_buffer(scan_pixels, dma_pixels);
     lcd_send_buffer(tail, tail_pixels);
@@ -314,6 +344,7 @@ static void lcd_init(void)
 #ifdef RG_GPIO_LCD_TE
     lcd_vblank = xSemaphoreCreateBinary();
     lcd_te_timed_out = false;
+    lcd_te_used_us = lcd_te_edge_us = 0;
     RG_ASSERT(lcd_vblank, "Unable to allocate LCD TE semaphore");
     const gpio_config_t te_config = {
         .pin_bit_mask = 1ULL << RG_GPIO_LCD_TE,

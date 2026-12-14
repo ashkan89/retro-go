@@ -10,7 +10,7 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/rg_display.c').read_text()
-start = source.index('IRAM_ATTR static inline bool write_update(')
+start = source.index('#if RG_SCREEN_DRIVER == 2\nstatic bool scan_source_matches(')
 end = source.index('static void update_viewport_scaling(', start)
 i80_source = (root / 'components/retro-go/drivers/display/lcd_i80.h').read_text()
 pack_start = i80_source.index('static void lcd_pack_scan_order(')
@@ -19,6 +19,7 @@ code = r'''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #define IRAM_ATTR
@@ -84,6 +85,16 @@ static struct { int fullFrames, partFrames; long busyTime; } counters;
 static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
 static int map_viewport_to_source_x[481], map_viewport_to_source_y[321];
 static uint32_t screen_line_checksum[321];
+#if RG_SCREEN_DRIVER == 2
+static int scan_source_format;
+static bool scan_source_valid;
+#endif
+static void invalidate_display_rows(int top, int count) {
+    memset(screen_line_checksum + top, 0, count * sizeof(*screen_line_checksum));
+#if RG_SCREEN_DRIVER == 2
+    scan_source_valid = false;
+#endif
+}
 static uint16_t horizontal_blend_columns[480];
 static int horizontal_blend_count;
 static bool partial_updates;
@@ -110,6 +121,7 @@ code += r'''
 #if RG_SCREEN_DRIVER == 2
 #define RG_SCREEN_WIDTH 480
 #define RG_SCREEN_HEIGHT 320
+#define I80_FRAME_PIXELS (RG_SCREEN_WIDTH * RG_SCREEN_HEIGHT)
 #define I80_BUFFER_COUNT 2
 #define I80_DMA_ALIGN 64
 #define ESP_CACHE_MSYNC_FLAG_DIR_C2M 0
@@ -120,10 +132,27 @@ static uint16_t *lcd_scan_buffers[] = {scan0, scan1};
 static uint16_t *lcd_buffers[] = {tail0, tail1};
 static unsigned lcd_next_buffer, lcd_next_scan_buffer;
 static int panel_left, panel_top, panel_width, panel_height;
+static int ppa_scans, writebacks;
+static bool ppa_unavailable;
+static int p4_scale_factor(int in, int out) { return in && out; }
+static bool p4_scale_into(const rg_surface_t *source, int width, int height, bool scan_order,
+                          void *output, size_t capacity) {
+    assert(scan_order && capacity >= width * height * 2);
+    const rg_surface_t *scaled = p4_scale_frame(source, width, height);
+    if (!scaled) return false;
+    uint16_t *out = output;
+    const uint16_t *in = scaled->data;
+    for (int x = width - 1; x >= 0; --x)
+        for (int y = height - 1; y >= 0; --y)
+            *out++ = in[y * width + x];
+    ++ppa_scans;
+    return true;
+}
 static void lcd_sync(void) {}
 static void lcd_set_address_order(bool scan_order) { assert(scan_order); }
 static int esp_cache_msync(const void *address, size_t bytes, unsigned flags) {
     assert(bytes > 0 && bytes % I80_DMA_ALIGN == 0);
+    ++writebacks;
     return 0;
 }
 static void lcd_set_address_window(int left, int top, int width, int height) {
@@ -157,9 +186,9 @@ int main(void) {
     static uint8_t data[480*324*2];
     uint16_t palette[256];
     for (int i = 0; i < 256; ++i) palette[i] = i * 211;
-    int widths[] = {160, 256, 300, 320, 480};
+    int widths[] = {160, 162, 256, 300, 320, 480};
     for (int accelerated = 0; accelerated <= CONFIG_IDF_TARGET_ESP32P4; ++accelerated)
-    for (int wi = 0; wi < 5; ++wi)
+    for (int wi = 0; wi < sizeof(widths) / sizeof(widths[0]); ++wi)
     for (int format = 1; format <= 4; ++format)
     for (int scale = 1; scale <= 2; ++scale)
     for (int partial = 0; partial <= 1; ++partial) {
@@ -175,7 +204,7 @@ int main(void) {
         for (int x = 0; x <= w; ++x) map_viewport_to_source_x[x] = x/scale;
         for (int y = 0; y <= h; ++y) map_viewport_to_source_y[y] = y/2;
         partial_updates = partial;
-        memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
+        invalidate_display_rows(0, 320);
         memset(result, 0, sizeof(result)); send_count = window_count = 0;
         assert(write_update(&surface, NULL));
         assert(window_count == 1);
@@ -199,7 +228,7 @@ int main(void) {
             pixels_sent = 0;
             memset(data + surface.offset + 7 * surface.stride, 0, src_w * pixel_size);
             assert(write_update(&surface, NULL));
-            assert(pixels_sent == 2 * w);
+            assert(pixels_sent == (RG_SCREEN_DRIVER == 2 && accelerated ? h : 2) * w);
             for (int y = 14; y < 16; ++y)
                 for (int x = 0; x < w; ++x)
                     assert(result[y * w + x] == 0);
@@ -226,6 +255,24 @@ int main(void) {
 #else
     assert(!released && source_releases == 1 && surface.data == data);
 #endif
+#endif
+#if RG_SCREEN_DRIVER == 2
+    // Nearest-neighbour resizing still accelerates the 1:1 transpose of its
+    // software-rendered result. An accelerated transform skips CPU writeback.
+    hardware_enabled = true;
+    config.filter = 0;
+    rg_surface_t nearest = {.width=160,.height=120,.format=RG_PIXEL_565_LE,.stride=320,.data=data};
+    int scans_before = ppa_scans, writebacks_before = writebacks;
+    assert(write_update(&nearest, NULL));
+    assert(ppa_scans == scans_before + 1 && writebacks == writebacks_before);
+
+    // Invalidate a directly painted row and replay otherwise identical source.
+    config.filter = RG_DISPLAY_FILTER_BOTH;
+    partial_updates = true;
+    assert(write_update(&nearest, NULL));
+    assert(!write_update(&nearest, NULL));
+    invalidate_display_rows(2, 1);
+    assert(write_update(&nearest, NULL));
 #endif
 }
 '''

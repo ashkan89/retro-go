@@ -21,9 +21,10 @@ would give 16 MHz and a 62.5 ns cycle. A 480×320 transfer takes approximately
 11.52 ms on the wire. [Sitronix timing table](https://files.waveshare.com/wiki/common/ST7796S_Datasheet.pdf#page=51)
 
 The driver prepares changed frames in native scan order before the vertical
-blank pulse. This lets a contiguous DMA transfer follow the controller's gate
-scan direction in landscape. A second PSRAM buffer lets rendering overlap the
-current transfer. The firmware continues updating if the TE wire is absent.
+blank pulse. With **Smooth** filtering, the P4 pixel accelerator scales and
+rotates the game image directly into the DMA buffer. A second PSRAM buffer
+lets rendering overlap the current transfer. The firmware continues updating
+if the TE wire is absent.
 Check TE and WRX on the actual panel to confirm refresh and tear performance.
 [Sitronix tearing-effect guidance, §10.8](https://files.waveshare.com/wiki/common/ST7796S_Datasheet.pdf#page=251)
 

@@ -65,9 +65,10 @@ The firmware uses a 20 MHz WR clock. One 480×320 RGB565 image takes 7.68 ms
 on the wire, plus address-window, rendering and DMA overhead. ILITEK specifies
 a 40 ns minimum for the DBI Type B write cycle. The 80 MHz LCD peripheral clock
 divided by four gives a 50 ns period. The next faster integer division gives
-37.5 ns. The firmware packs changed game pixels into the panel's native scan
-order in PSRAM. DMA sends a full frame as one transaction while the display
-task can prepare the next frame in a second buffer. [ILI9488
+37.5 ns. With **Smooth** filtering, the P4 pixel accelerator scales and writes
+the game image directly in the panel's native scan order. The renderer compares
+source pixels to skip repeated frames. DMA sends a full screen in one transfer
+while the display task can prepare the next frame in a second buffer. [ILI9488
 datasheet, §17.4.1](https://device.report/m/d9d7ecd61ed69c845bc34c4a8c4acb2bd75b099fb0ff49efdecfa827b4e33469#page=329)
 · [ESP-IDF i80 driver](https://github.com/espressif/esp-idf/blob/v5.5.5/components/esp_lcd/i80/esp_lcd_panel_io_i80.c)
 

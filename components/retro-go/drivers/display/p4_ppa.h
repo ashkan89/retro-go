@@ -26,7 +26,8 @@ static bool p4_scaler_buffer(void **buffer, size_t *capacity, size_t size)
     return *buffer != NULL;
 }
 
-static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width, int height)
+static bool p4_scale_into(const rg_surface_t *source, int width, int height, bool scan_order,
+                          void *output, size_t capacity)
 {
     int scale_x = p4_scale_factor(source->width, width);
     int scale_y = p4_scale_factor(source->height, height);
@@ -35,20 +36,25 @@ static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width,
         (!indexed && source->format != RG_PIXEL_565_LE && source->format != RG_PIXEL_565_BE) ||
         source->stride < source->width * (indexed ? 1 : 2) ||
         (!indexed && (source->stride % 2 || source->offset % 2)) ||
-        (indexed && !source->palette) || (width == source->width && height == source->height))
-        return NULL;
+        (indexed && !source->palette) || (!scan_order && width == source->width && height == source->height))
+        return false;
+    if (!output)
+    {
+        if (!p4_scaler_buffer(&ppa_surface.data, &ppa_capacity, (size_t)width * height * 2))
+            return false;
+        output = ppa_surface.data;
+        capacity = ppa_capacity;
+    }
     if (!ppa_scaler)
     {
         const ppa_client_config_t config = {.oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1};
         if (ppa_register_client(&config, &ppa_scaler) != ESP_OK)
         {
             ppa_unavailable = true;
-            return NULL;
+            return false;
         }
         RG_LOGI("P4 PPA hardware scaler ready");
     }
-    if (!p4_scaler_buffer(&ppa_surface.data, &ppa_capacity, (size_t)width * height * 2))
-        return NULL;
     const void *input = (const uint8_t *)source->data + source->offset;
     int input_width = source->stride / 2;
     bool byte_swap = source->format == RG_PIXEL_565_BE;
@@ -56,7 +62,7 @@ static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width,
     {
         if (!p4_scaler_buffer(&ppa_input, &ppa_input_capacity,
                               (size_t)source->width * source->height * 2))
-            return NULL;
+            return false;
         // Expand at SOURCE resolution. SRM then performs interpolation and
         // scaling without the CPU palette lookup/filter work per output pixel.
         // Keep palette byte order and let PPA swap BE input in hardware.
@@ -76,13 +82,23 @@ static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width,
                .pic_w = input_width, .pic_h = source->height,
                .block_w = source->width, .block_h = source->height,
                .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-        .out = {.buffer = ppa_surface.data, .buffer_size = ppa_capacity,
-                .pic_w = width, .pic_h = height, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        .out = {.buffer = output, .buffer_size = capacity,
+                .pic_w = scan_order ? height : width, .pic_h = scan_order ? width : height,
+                .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        // CCW rotation followed by a horizontal mirror starts at the logical
+        // bottom-right pixel and advances up each column in GRAM scan order.
+        .rotation_angle = scan_order ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_0,
+        .mirror_x = scan_order,
         .scale_x = scale_x / 16.0f, .scale_y = scale_y / 16.0f,
         .byte_swap = byte_swap,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
-    if (ppa_do_scale_rotate_mirror(ppa_scaler, &operation) != ESP_OK)
+    return ppa_do_scale_rotate_mirror(ppa_scaler, &operation) == ESP_OK;
+}
+
+static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width, int height)
+{
+    if (!p4_scale_into(source, width, height, false, NULL, 0))
         return NULL;
     ppa_surface.width = width;
     ppa_surface.height = height;

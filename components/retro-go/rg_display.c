@@ -37,6 +37,18 @@ static int16_t map_viewport_to_source_y[RG_SCREEN_HEIGHT + 1];
 static uint16_t horizontal_blend_columns[RG_SCREEN_WIDTH];
 static int horizontal_blend_count;
 static uint32_t screen_line_checksum[RG_SCREEN_HEIGHT + 1];
+#if RG_SCREEN_DRIVER == 2
+static int scan_source_format;
+static bool scan_source_valid;
+#endif
+
+static void invalidate_display_rows(int top, int count)
+{
+    memset(screen_line_checksum + top, 0, count * sizeof(*screen_line_checksum));
+#if RG_SCREEN_DRIVER == 2
+    scan_source_valid = false;
+#endif
+}
 
 #define LINE_IS_REPEATED(Y) (map_viewport_to_source_y[(Y)] == map_viewport_to_source_y[(Y) - 1])
 // This is to avoid flooring a number that is approximated to .9999999 and be explicit about it
@@ -127,7 +139,7 @@ static int draw_on_screen_display(int region_end, bool *wrote_to_panel)
             rg_display_clear_rect(left, top, width + border, height, C_BLACK);
             *wrote_to_panel = true;
         }
-        memset(&screen_line_checksum[top], 0, sizeof(uint32_t) * height);
+        invalidate_display_rows(top, height);
     }
     battery_visible = show_battery;
     return 0;
@@ -164,6 +176,90 @@ static void release_display_source(void)
 #endif
 }
 
+#if RG_SCREEN_DRIVER == 2
+static bool scan_source_matches(const rg_surface_t *source, size_t row_bytes, const uint8_t *snapshot)
+{
+    const uint8_t *data = (const uint8_t *)source->data + source->offset;
+    if (!scan_source_valid || scan_source_format != source->format)
+        return false;
+    if ((source->format & RG_PIXEL_PALETTE) && memcmp(snapshot + row_bytes * source->height, source->palette, 512))
+        return false;
+    if (row_bytes == source->stride)
+        return !memcmp(snapshot, data, row_bytes * source->height);
+    for (int y = 0; y < source->height; ++y)
+        if (memcmp(snapshot + y * row_bytes, data + y * source->stride, row_bytes))
+            return false;
+    return true;
+}
+
+static void save_scan_source(const rg_surface_t *source, size_t row_bytes, uint8_t *snapshot)
+{
+    const uint8_t *data = (const uint8_t *)source->data + source->offset;
+    if (row_bytes == source->stride)
+        memcpy(snapshot, data, row_bytes * source->height);
+    else
+        for (int y = 0; y < source->height; ++y)
+            memcpy(snapshot + y * row_bytes, data + y * source->stride, row_bytes);
+    if (source->format & RG_PIXEL_PALETTE)
+        memcpy(snapshot + row_bytes * source->height, source->palette, 512);
+    scan_source_format = source->format;
+    scan_source_valid = true;
+}
+
+static bool write_scan_frame(const rg_surface_t *source, int left, int top, int width, int height,
+                             bool *source_released, int64_t start, bool *changed)
+{
+    // Only inspect formats and geometry that the accelerator can consume.
+    const bool indexed = source->format == RG_PIXEL_PAL565_BE || source->format == RG_PIXEL_PAL565_LE;
+    if (ppa_unavailable ||
+        (indexed ? !source->palette : source->format != RG_PIXEL_565_BE && source->format != RG_PIXEL_565_LE) ||
+        source->offset < 0 || source->stride < source->width * (indexed ? 1 : 2) ||
+        (!indexed && (source->stride % 2 || source->offset % 2)) ||
+        !p4_scale_factor(source->width, width) || !p4_scale_factor(source->height, height))
+        return false;
+
+    const size_t row_bytes = source->width * (indexed ? 1 : 2);
+    // SRM writes to the DMA buffer. Reuse the idle software render buffer to
+    // compare the smaller source without allocating another PSRAM surface.
+    uint8_t *snapshot = (uint8_t *)lcd_render_pixels;
+    const size_t source_bytes = row_bytes * source->height + (indexed ? 512 : 0);
+    const bool track_changes = RG_SCREEN_PARTIAL_UPDATES && source_bytes <= I80_FRAME_PIXELS * sizeof(uint16_t);
+    *changed = !track_changes || !scan_source_matches(source, row_bytes, snapshot);
+    if (*changed)
+    {
+        const int64_t scale_start = rg_system_timer();
+        if (!p4_scale_into(source, width, height, true, lcd_scan_buffers[lcd_next_scan_buffer],
+                           I80_FRAME_PIXELS * sizeof(uint16_t)))
+            return false;
+        __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - scale_start, __ATOMIC_RELAXED);
+        if (!scan_source_valid)
+            invalidate_display_rows(top, height);
+        if (track_changes)
+            save_scan_source(source, row_bytes, snapshot);
+        else
+            scan_source_valid = false;
+    }
+    if (source_released)
+    {
+        *source_released = true;
+        release_display_source();
+    }
+    if (*changed)
+    {
+        const uint32_t drain_us = lcd_present_scan(left + display.screen.margins.left,
+                                                    top + display.screen.margins.top, width, height, false);
+        __atomic_fetch_add(&transfer_stats.drainTimeUs, drain_us, __ATOMIC_RELAXED);
+        counters.fullFrames++;
+    }
+    else
+        counters.partFrames++;
+    bool wrote_to_panel = false;
+    draw_on_screen_display(top + height, &wrote_to_panel);
+    counters.busyTime += rg_system_timer() - start;
+    return true;
+}
+#endif
+
 IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *source_released)
 {
 #if !CONFIG_IDF_TARGET_ESP32P4
@@ -199,7 +295,17 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     if (draw_width <= 0 || draw_height <= 0)
         return false;
 
-#if CONFIG_IDF_TARGET_ESP32P4
+#if RG_SCREEN_DRIVER == 2
+    bool changed;
+    if (!crop_left && !crop_top &&
+        (config.filter == RG_DISPLAY_FILTER_BOTH || (draw_width == update->width && draw_height == update->height))
+#ifdef RG_P4_SELFTEST
+        && !p4_force_software
+#endif
+        && write_scan_frame(update, draw_left, draw_top, draw_width, draw_height, source_released, time_start, &changed))
+        return changed;
+    scan_source_valid = false;
+#elif CONFIG_IDF_TARGET_ESP32P4
     if (!crop_left && !crop_top && config.filter == RG_DISPLAY_FILTER_BOTH
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
@@ -267,12 +373,8 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         }
 #endif
 
-        const uint16_t *packed_rows = NULL;
 #if RG_SCREEN_DRIVER == 2
-        // A PPA output frame is already packed in native RGB565.
-        if (hardware_scaled)
-            packed_rows = data;
-        uint16_t *line_buffer = packed_rows ? NULL : lcd_render_pixels;
+        uint16_t *line_buffer = lcd_render_pixels;
 #else
         uint16_t *line_buffer = lcd_get_buffer(lcd_buffer_pixels);
 #endif
@@ -284,12 +386,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
         for (int i = 0; i < lines_to_copy; ++i)
         {
-            if (packed_rows)
-            {
-                if (partial_update)
-                    checksum = rg_hash((const char *)(packed_rows + i * draw_width), draw_width * 2);
-            }
-            else if (!hardware_scaled && i > 0 && LINE_IS_REPEATED(y))
+            if (!hardware_scaled && i > 0 && LINE_IS_REPEATED(y))
             {
                 memcpy(line_buffer_ptr, line_buffer_ptr - draw_width, draw_width * 2);
                 line_buffer_ptr += draw_width;
@@ -394,8 +491,27 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 *source_released = true;
                 release_display_source();
             }
-            const uint16_t *pixels = packed_rows ? packed_rows : line_buffer;
-            const uint32_t drain_us = lcd_present_frame(left, top, draw_width, send_lines, pixels + first_dirty * draw_width);
+            uint16_t *scan_pixels = lcd_scan_buffers[lcd_next_scan_buffer];
+            uint16_t *pixels = line_buffer + first_dirty * draw_width;
+            bool cpu_written = true;
+            // Large software-rendered regions can still use SRM for a 1:1
+            // transpose. Small regions are cheaper to pack without an IRQ.
+            if (draw_width * send_lines >= lcd_buffer_pixels
+#ifdef RG_P4_SELFTEST
+                && !p4_force_software
+#endif
+               )
+            {
+                const rg_surface_t region = {.width = draw_width, .height = send_lines,
+                    .stride = draw_width * 2, .format = RG_PIXEL_565_LE, .data = pixels};
+                const int64_t pack_start = rg_system_timer();
+                cpu_written = !p4_scale_into(&region, draw_width, send_lines, true,
+                                              scan_pixels, I80_FRAME_PIXELS * sizeof(*scan_pixels));
+                __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - pack_start, __ATOMIC_RELAXED);
+            }
+            if (cpu_written)
+                lcd_pack_scan_order(scan_pixels, pixels, draw_width, send_lines);
+            const uint32_t drain_us = lcd_present_scan(left, top, draw_width, send_lines, cpu_written);
             __atomic_fetch_add(&transfer_stats.drainTimeUs, drain_us, __ATOMIC_RELAXED);
 #else
             size_t send_pixels = draw_width * send_lines;
@@ -494,7 +610,7 @@ static void update_viewport_scaling(void)
     display.viewport.filter_y = (config.filter == RG_DISPLAY_FILTER_VERT || config.filter == RG_DISPLAY_FILTER_BOTH) &&
                                 (config.scaling && (display.viewport.height % src_height) != 0);
 
-    memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
+    invalidate_display_rows(0, RG_SCREEN_HEIGHT);
 
     for (int x = 0; x < screen_width; ++x)
         map_viewport_to_source_x[x] = FLOAT_TO_INT(x * display.viewport.step_x);
@@ -536,7 +652,7 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
         for (int i = 0; i < 8; ++i)
         {
             // Force equal full-frame transfers, independent of fixture content.
-            memset(screen_line_checksum, 0, sizeof(screen_line_checksum));
+            invalidate_display_rows(0, RG_SCREEN_HEIGHT);
             write_update(source, NULL);
             lcd_sync();
         }
@@ -871,7 +987,7 @@ void rg_display_write_rect(int left, int top, int width, int height, int stride,
         rg_display_sync(true);
 
     lcd_lock();
-    memset(screen_line_checksum + top, 0, height * sizeof(*screen_line_checksum));
+    invalidate_display_rows(top, height);
 
     lcd_set_window(left + display.screen.margins.left, top + display.screen.margins.top, width, height);
 
@@ -932,7 +1048,7 @@ void rg_display_clear_rect(int left, int top, int width, int height, uint16_t co
     int visible_top = RG_MAX(0, top - display.screen.margins.top);
     int visible_bottom = RG_MIN(display.screen.height, bottom - display.screen.margins.top);
     if (visible_bottom > visible_top)
-        memset(screen_line_checksum + visible_top, 0, (visible_bottom - visible_top) * sizeof(*screen_line_checksum));
+        invalidate_display_rows(visible_top, visible_bottom - visible_top);
 
     lcd_set_window(left, top, width, height);
     for (int remaining = width * height; remaining > 0;)
@@ -984,6 +1100,9 @@ void rg_display_deinit(void)
     frame_copy_lock = NULL;
 #if CONFIG_IDF_TARGET_ESP32P4
     p4_scaler_deinit();
+#endif
+#if RG_SCREEN_DRIVER == 2
+    scan_source_valid = false;
 #endif
     // lcd_set_backlight(0);
     lcd_deinit();
