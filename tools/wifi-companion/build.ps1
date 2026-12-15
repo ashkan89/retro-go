@@ -2,11 +2,11 @@ param(
     [string]$Port = 'COM9',
     [int]$Baud = 115200,
     [switch]$Flash,
-    [ValidateSet('esp32', 'esp32c6')]
+    [ValidateSet('esp32', 'esp32c6', 'esp32c61')]
     [string]$Chip = 'esp32'
 )
 $ErrorActionPreference = 'Stop'
-if (-not $env:IDF_PATH) { throw 'Run from an ESP-IDF 5.5.5 PowerShell environment.' }
+if (-not $env:IDF_PATH) { throw 'Export ESP-IDF 6.0.2 for ESP32-C61 or ESP-IDF 5.5.5 for ESP32/ESP32-C6.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $sourceDir = Join-Path $repoRoot '.cache/esp-hosted-mcu'
 $commit = '0e8d0e3f0c2723deaf15441200cb4d8c53fea230'
@@ -32,9 +32,9 @@ if ($Chip -eq 'esp32') {
 $slaveDir = Join-Path $sourceDir 'slave'
 $profile = 'sdkconfig.retro-go'
 $buildDir = 'build'
-if ($Chip -eq 'esp32c6') {
-    $profile = 'sdkconfig.retro-go.esp32c6'
-    $buildDir = 'build-retro-go-esp32c6'
+if ($Chip -ne 'esp32') {
+    $profile = "sdkconfig.retro-go.$Chip"
+    $buildDir = "build-retro-go-$Chip"
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "sdkconfig.defaults.$Chip") -Destination (Join-Path $slaveDir $profile) -Force
 $idfArgs = @('-B', $buildDir, "-DIDF_TARGET=$Chip", "-DSDKCONFIG=$profile.generated",

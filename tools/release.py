@@ -73,7 +73,7 @@ def validate_image(path, version, target):
                 raise ValueError(f"{path}: {label} was built with a different version")
             apps.append(label)
     expected_apps = APPS + (("gbsp",) if target.startswith((
-        "esp32-p4-n16r32-", "esp32-s3-n16r8-")) else ())
+        "esp32-p4-n16r32-", "esp32-p4x-n16r32-", "esp32-s3-n16r8-")) else ())
     if tuple(apps) != expected_apps:
         raise ValueError(f"{path}: missing or unexpected applications: {apps}")
     return {"target": target, "filename": Path(path).name, "size": len(data),

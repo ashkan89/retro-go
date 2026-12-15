@@ -16,8 +16,11 @@ The `esp32-p4-n16r32-st7796` target uses ESP-IDF **5.5.5**, P4 **v1.x**,
 ESP32-WROOM-32D ESP-Hosted Wi-Fi companion over SDIO. See the
 [Wi-Fi wiring and flash-voltage guide](components/retro-go/targets/esp32-p4-n16r32-st7796/docs/WIFI.md).
 See its [wiring and revision guide](components/retro-go/targets/esp32-p4-n16r32-st7796/docs/README.md)
-before connecting the existing S3 peripherals. The N16R32X / P4 v3.2 module
-requires a separate target. ESP-IDF 6.x is not supported by this port's legacy drivers.
+before connecting the existing S3 peripherals.
+
+For the WT9932P4C61-TINY with P4 v3.x silicon and onboard C61 Wi-Fi, use the
+[`esp32-p4x-n16r32-*` targets](components/retro-go/targets/wt9932p4c61-tiny/README.md)
+with ESP-IDF 5.5.5.
 
 ### ESP-IDF Patches
 Patching esp-idf may be required for full functionality. Patches are located in `tools/patches` and can be applied to your global esp-idf installation, they will not break your other projects/devices.
@@ -122,8 +125,8 @@ git push origin v4.5
 ```
 
 Tags accept `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`, without leading zeroes or prerelease suffixes.
-The Release workflow removes the `v` for the build version, runs tests, and builds the eight
-ESP32-S3 configurations in `tools/release-targets.json` using ESP-IDF 5.5.5.
+The Release workflow removes the `v` for the build version, runs tests, and builds the
+configurations in `tools/release-targets.json` using ESP-IDF 5.5.5.
 All images contain the factory updater, launcher, and all emulator apps.
 The workflow checks targets, app versions, partition bounds, flash capacity, and image CRCs.
 Publication waits for every build to succeed. It creates a draft titled **Retro-Go v4.5**,

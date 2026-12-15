@@ -1,4 +1,4 @@
-"""Check WT9932P4-TINY pin ownership and production SDMMC/USB initialization."""
+"""Check the Wireless-Tag P4 target pin maps and SDMMC/USB initialization."""
 import argparse
 from pathlib import Path
 import re
@@ -203,11 +203,64 @@ def check_target(target):
     return folder
 
 
+def check_p4x_target(target, compiler):
+    sdk = (ROOT / 'components/retro-go/targets' / target / 'sdkconfig').read_text()
+    settings = dict(re.findall(r'^(CONFIG_\w+)=(.+)$', sdk, re.M))
+    for option in ('ESP32P4_REV_MIN_301', 'ESP_DEFAULT_CPU_FREQ_MHZ_400',
+                   'SLAVE_IDF_TARGET_ESP32C61', 'ESP_HOSTED_CP_TARGET_ESP32C61',
+                   'ESP_HOSTED_SDIO_SLOT_1', 'ESP_HOSTED_SDIO_4_BIT_BUS',
+                   'ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH'):
+        assert settings[f'CONFIG_{option}'] == 'y', (target, option)
+    assert 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3' not in settings
+    assert 'CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3' not in settings
+
+    component = ROOT / 'components/retro-go'
+    target_macro = 'RG_TARGET_' + target.upper().replace('-', '_')
+    config = subprocess.run(
+        compiler + ['-E', '-dM', '-x', 'c', '-I', str(component), f'-D{target_macro}=1', '-'],
+        input='#include "config.h"\n', text=True, capture_output=True, check=True,
+    ).stdout
+    macros = dict(re.findall(r'^#define (\w+) (.+)$', config, re.M))
+    assert macros['RG_TARGET_NAME'] == f'"{target.upper()}"'
+    assert macros['RG_STORAGE_SDSPI_HOST'] == 'SPI3_HOST'
+    assert 'RG_STORAGE_SDMMC_HOST' not in macros and 'RG_STORAGE_SD_IO_LDO_CHANNEL' not in macros
+    for signal, pin in {'CLK': 43, 'MOSI': 44, 'MISO': 39, 'CS': 42}.items():
+        assert macros[f'RG_GPIO_SDSPI_{signal}'] == f'GPIO_NUM_{pin}'
+
+    radio_signals = ('CLK_SLOT_1', 'CMD_SLOT_1', 'D0_SLOT_1', 'D1_4BIT_BUS_SLOT_1',
+                     'D2_4BIT_BUS_SLOT_1', 'D3_4BIT_BUS_SLOT_1')
+    radio = [int(settings[f'CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_{signal}']) for signal in radio_signals]
+    radio.append(int(settings['CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE']))
+    assert radio == [18, 19, 14, 15, 16, 17, 13]
+
+    gpio = {name: value for name, value in macros.items()
+            if name.startswith('RG_GPIO_') or name == 'RG_BATTERY_ADC_GPIO'}
+    pins = [int(pin) for value in gpio.values() for pin in re.findall(r'GPIO_NUM_(\d+)', value)]
+    if target.endswith(('-ili9488', '-st7796s')):
+        assert macros['RG_SCREEN_DRIVER'] == '2'
+        assert len(re.findall(r'GPIO_NUM_\d+', macros['RG_GPIO_LCD_DATA'])) == 16
+        assert 'RG_GAMEPAD_GPIO_MAP' not in macros
+    else:
+        assert macros['RG_SCREEN_HOST'] == 'SPI2_HOST'
+        buttons = [int(pin) for pin in re.findall(r'GPIO_NUM_(\d+)', macros['RG_GAMEPAD_GPIO_MAP'])]
+        assert len(buttons) == 10
+        pins.extend(buttons)
+    assert len(pins) == len(set(pins)) and set(pins).isdisjoint(radio), target
+    # J3/J4 plus the onboard RGB LED. GPIO40/41 are reserved by the SD socket.
+    usable = {3, 4, 5, 6, 9, 10, 11, 20, 21, 22, 23, 39, 42, 43, 44}
+    usable.update(range(26, 35))
+    usable.update(range(45, 52))
+    assert set(pins) <= usable, target
+    print(f'PASS: {target}: rev3.x profile, onboard SD and C61, {len(pins)} GPIO assignments')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default='cc')
     args = parser.parse_args()
     compiler = [args.cc] + (['cc'] if Path(args.cc).stem.lower() == 'zig' else [])
+    for target in TARGETS:
+        check_p4x_target(target.replace('esp32-p4-', 'esp32-p4x-', 1), compiler)
     usb = (ROOT / 'components/retro-go/rg_usb_msc.c').read_text()
     native_start = usb.index('#else\nstatic esp_err_t init_raw_sdcard')
     native = function(usb[native_start:], 'static esp_err_t init_raw_sdcard(')

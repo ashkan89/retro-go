@@ -31,8 +31,8 @@ class BuildWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(block, "Missing firmware build step")
         script = textwrap.dedent(block[1])
         targets = ROOT / "components/retro-go/targets"
-        for target in sorted(p.name for p in targets.iterdir()
-                             if p.name.startswith(("esp32-p4-", "esp32-s3-n8r2-", "esp32-s3-n16r8-"))):
+        prefixes = ("esp32-p4-", "esp32-p4x-", "esp32-s3-n8r2-", "esp32-s3-n16r8-")
+        for target in sorted(p.name for p in targets.iterdir() if p.name.startswith(prefixes)):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "tools").mkdir()

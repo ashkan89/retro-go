@@ -2,6 +2,7 @@
 - [Description](#description)
 - [Installation](#installation)
 - [ESP32-P4 N16R32 + ST7796 (DIY build)](#esp32-p4-n16r32--st7796-diy-build)
+- [Wireless-Tag WT9932P4C61-TINY](components/retro-go/targets/wt9932p4c61-tiny/README.md)
 - [ESP32-S3 N16R8 / N8R2 (DIY builds)](#esp32-s3-n16r8--n8r2-diy-builds)
 - [Usage](#usage)
 - [Media player](#media-player)
