@@ -111,13 +111,13 @@ int main(void) {
     assert(host.flags & SDMMC_HOST_FLAG_DEINIT_ARG);
     assert(host.flags & SDMMC_HOST_FLAG_1BIT);
     assert(!(host.flags & (SDMMC_HOST_FLAG_8BIT|SDMMC_HOST_FLAG_DDR)));
-    assert(host.deinit_p==sdmmc_host_deinit_slot && slot.cd==-1 && slot.wp==-1);
+    assert(host.deinit_p==sdmmc_host_deinit_slot && slot.cd==-1 && slot.wp==-1 && slot.flags==0);
 #if TEST_LEGACY
     assert(slot.width==1 && !(host.flags & SDMMC_HOST_FLAG_4BIT));
     assert(slot.clk==14 && slot.cmd==15 && slot.d0==2);
     assert(slot.d1==-1 && slot.d2==-1 && slot.d3==-1);
 #else
-    assert(host.slot==0 && slot.width==4 && host.max_freq_khz==40000);
+    assert(host.slot==0 && slot.width==4 && host.max_freq_khz==RG_STORAGE_SDMMC_SPEED);
     assert(host.flags & SDMMC_HOST_FLAG_4BIT);
     assert(slot.clk==43 && slot.cmd==44 && slot.d0==39);
     assert(slot.d1==40 && slot.d2==41 && slot.d3==42);
@@ -157,6 +157,7 @@ def check_target(target):
     sdk = (folder / 'sdkconfig').read_text()
     assert '#define RG_STORAGE_SDSPI_HOST' not in config
     assert '#define RG_GPIO_SDSPI_' not in config
+    assert re.search(r'^#define RG_STORAGE_SDMMC_SPEED\s+SDMMC_FREQ_HIGHSPEED\b', config, re.M)
     assert '#define RG_GPIO_LED_WS2812_RGB' not in config
     parallel = target.endswith(('-ili9488', '-st7796s'))
     settings = set(sdk.splitlines())
@@ -222,10 +223,12 @@ def check_p4x_target(target, compiler):
     ).stdout
     macros = dict(re.findall(r'^#define (\w+) (.+)$', config, re.M))
     assert macros['RG_TARGET_NAME'] == f'"{target.upper()}"'
-    assert macros['RG_STORAGE_SDSPI_HOST'] == 'SPI3_HOST'
-    assert 'RG_STORAGE_SDMMC_HOST' not in macros and 'RG_STORAGE_SD_IO_LDO_CHANNEL' not in macros
-    for signal, pin in {'CLK': 43, 'MOSI': 44, 'MISO': 39, 'CS': 42}.items():
-        assert macros[f'RG_GPIO_SDSPI_{signal}'] == f'GPIO_NUM_{pin}'
+    assert macros['RG_STORAGE_SDMMC_HOST'] == 'SDMMC_HOST_SLOT_0'
+    assert macros['RG_STORAGE_SDMMC_WIDTH'] == '4'
+    assert macros['RG_STORAGE_SDMMC_SPEED'] == 'SDMMC_FREQ_DEFAULT'
+    assert 'RG_STORAGE_SDSPI_HOST' not in macros and 'RG_STORAGE_SD_IO_LDO_CHANNEL' not in macros
+    for signal, pin in {'CLK': 43, 'CMD': 44, 'D0': 39, 'D1': 40, 'D2': 41, 'D3': 42}.items():
+        assert macros[f'RG_GPIO_SDMMC_{signal}'] == f'GPIO_NUM_{pin}'
 
     radio_signals = ('CLK_SLOT_1', 'CMD_SLOT_1', 'D0_SLOT_1', 'D1_4BIT_BUS_SLOT_1',
                      'D2_4BIT_BUS_SLOT_1', 'D3_4BIT_BUS_SLOT_1')
@@ -246,12 +249,13 @@ def check_p4x_target(target, compiler):
         assert len(buttons) == 10
         pins.extend(buttons)
     assert len(pins) == len(set(pins)) and set(pins).isdisjoint(radio), target
-    # J3/J4 plus the onboard RGB LED. GPIO40/41 are reserved by the SD socket.
-    usable = {3, 4, 5, 6, 9, 10, 11, 20, 21, 22, 23, 39, 42, 43, 44}
+    # J3/J4 plus the onboard RGB LED.
+    usable = {3, 4, 5, 6, 9, 10, 11, 20, 21, 22, 23}
     usable.update(range(26, 35))
-    usable.update(range(45, 52))
+    usable.update(range(39, 52))
     assert set(pins) <= usable, target
     print(f'PASS: {target}: rev3.x profile, onboard SD and C61, {len(pins)} GPIO assignments')
+    return component / 'targets' / target
 
 
 def main():
@@ -259,8 +263,8 @@ def main():
     parser.add_argument('--cc', default='cc')
     args = parser.parse_args()
     compiler = [args.cc] + (['cc'] if Path(args.cc).stem.lower() == 'zig' else [])
-    for target in TARGETS:
-        check_p4x_target(target.replace('esp32-p4-', 'esp32-p4x-', 1), compiler)
+    p4x_targets = [check_p4x_target(target.replace('esp32-p4-', 'esp32-p4x-', 1), compiler)
+                   for target in TARGETS]
     usb = (ROOT / 'components/retro-go/rg_usb_msc.c').read_text()
     native_start = usb.index('#else\nstatic esp_err_t init_raw_sdcard')
     native = function(usb[native_start:], 'static esp_err_t init_raw_sdcard(')
@@ -272,7 +276,9 @@ def main():
         (work / 'driver').mkdir()
         (work / 'driver/sdmmc_host.h').write_text(STUBS)
         gpio = '\n'.join(f'#define GPIO_NUM_{n} {n}' for n in range(55))
-        modes = [(check_target(target), False) for target in TARGETS] + [(None, True)]
+        modes = [(check_target(target), False) for target in TARGETS]
+        # All P4X panels use the same storage header.
+        modes += [(p4x_targets[0], False), (None, True)]
         for folder, legacy in modes:
             config = (f'#include "{(folder / "config.h").as_posix()}"\n' if folder else
                       '#define RG_STORAGE_SDMMC_HOST 1\n#define RG_STORAGE_SDMMC_SPEED 20000\n'

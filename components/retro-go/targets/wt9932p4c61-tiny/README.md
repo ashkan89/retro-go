@@ -23,7 +23,7 @@ so a separate firmware image is required for pre-v3 silicon.
 
 | Peripheral | Signals on the P4 |
 | --- | --- |
-| J11 microSD, SPI3 | CLK 43, MOSI/CMD 44, MISO/D0 39, CS/D3 42. The socket also wires D1/D2 to 40/41. |
+| J11 microSD, four-bit SDMMC slot 0 at 20 MHz | CLK 43, CMD 44, D0 39, D1 40, D2 41, D3 42 |
 | Onboard C61, four-bit SDIO slot 1 at 20 MHz | CLK 18, CMD 19, D0 14, D1 15, D2 16, D3 17, C61 EN/reset 13 |
 | WS2812 status LED | GPIO51 |
 | FUSB, J9 | USB Serial/JTAG for P4 flashing and logging, GPIO24/25 |
@@ -31,13 +31,14 @@ so a separate firmware image is required for pre-v3 silicon.
 | P4 BOOT and UART0 | BOOT 35, TX 37, RX 38 |
 | MIPI CSI/DSI | Dedicated lanes, I²C 7/8 and camera control 0/1 |
 
-The C61 uses the SDMMC controller. With Hosted SDIO enabled, Wireless-Tag's
-BSP uses SPI for J11. The schematic shows fixed 3.3 V on the socket's VDD and
-VO4 on the signal pull-ups. Retro-Go follows the BSP's power configuration
-and uses SPI3 for J11, leaving SPI2 available for the SPI LCDs.
+The card wiring matches the P4's native slot 0 pinout. Retro-Go uses the
+slot-scoped SDMMC driver in ESP-IDF 5.5.5 so the card and Hosted SDIO can share
+the controller. The card uses 3.3 V default-speed mode and follows the BSP's
+native SDMMC power configuration. The schematic shows fixed 3.3 V on the
+socket's VDD and VO4 on the signal pull-ups.
 [Wireless-Tag schematic](https://res.8ms.xyz/wiki_assets/WT9932P4C61-TINY/WT9932P4C61-TINY_SCH_V1.0.pdf) ·
 [Wireless-Tag BSP](https://github.com/Wireless-TAG-Maker/WT_BSP/blob/main/components/wt_bsp/boards/WT9932P4C61-TINY/board.c) ·
-[Espressif board documentation](https://docs.espressif.com/projects/arduino-esp32/en/latest/boards/wireless-tag-tiny.html)
+[Espressif dual-slot example](https://components.espressif.com/components/espressif/esp_hosted/versions/2.13.1/examples/host_sdcard_with_hosted)
 
 For USB controllers, the V1.0 schematic shows fixed sink resistors on J10's
 CC pins and VBUS wired as a power input. Host mode therefore requires a

@@ -10,14 +10,18 @@
 #define RG_TASK_AFFINITY_AUDIO      1
 #define RG_TASK_AFFINITY_SYSTEM     -1
 
-// J11 uses an external 3.3 V supply. Keep SDMMC for the onboard C61.
+// J11 uses the native slot 0 pins and a fixed 3.3 V card supply.
+// The onboard C61 uses SDIO on slot 1.
 #define RG_STORAGE_ROOT             "/sd"
-#define RG_STORAGE_SDSPI_HOST       SPI3_HOST
-#define RG_STORAGE_SDSPI_SPEED      SDMMC_FREQ_DEFAULT
-#define RG_GPIO_SDSPI_CLK           GPIO_NUM_43
-#define RG_GPIO_SDSPI_MOSI          GPIO_NUM_44
-#define RG_GPIO_SDSPI_MISO          GPIO_NUM_39
-#define RG_GPIO_SDSPI_CS            GPIO_NUM_42
+#define RG_STORAGE_SDMMC_HOST       SDMMC_HOST_SLOT_0
+#define RG_STORAGE_SDMMC_SPEED      SDMMC_FREQ_DEFAULT
+#define RG_STORAGE_SDMMC_WIDTH      4
+#define RG_GPIO_SDMMC_CLK           GPIO_NUM_43
+#define RG_GPIO_SDMMC_CMD           GPIO_NUM_44
+#define RG_GPIO_SDMMC_D0            GPIO_NUM_39
+#define RG_GPIO_SDMMC_D1            GPIO_NUM_40
+#define RG_GPIO_SDMMC_D2            GPIO_NUM_41
+#define RG_GPIO_SDMMC_D3            GPIO_NUM_42
 
 #define RG_GPIO_LED                 GPIO_NUM_51
 #define RG_GPIO_LED_WS2812          1
