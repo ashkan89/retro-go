@@ -1,5 +1,120 @@
 # Retro-Go performance audit
 
+## December 18, 2026 follow-up
+
+### What changed in this pass
+
+The starting point for these comparisons is `b35b4d52`. The test harnesses
+also compare against the upstream core. Those upstream comparisons include
+earlier Retro-Go optimizations. Compare the **optimized** output from each
+revision to isolate this pass. All counts below are retired RV32 instructions
+on QEMU's virt machine with Espressif GCC 14.2. They exclude the physical
+board's cache misses, PSRAM contention, DMA deadlines and scheduler.
+
+| Workload | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| SPC700, 6,279,897 input clocks | 235,081,337 | 221,194,041 | 5.9% |
+| DSP, Gaussian, silent | 68,159,899 | 66,550,575 | 2.4% |
+| DSP, Gaussian, three voices | 69,030,630 | 67,344,445 | 2.4% |
+| DSP, Gaussian, eight voices with shared echo | 74,358,566 | 72,672,381 | 2.3% |
+| DSP, Gaussian, eight voices with separate echo | 73,992,478 | 72,526,229 | 2.0% |
+
+For the DSP baseline use the new 30-case harness with the
+`rg_snes_prepare_dsp_header(header)` call omitted. Both runs retain the
+same mixer patches. The test hashes PCM, serialized state, shared RAM and
+the entire separate echo store. The older harness tested 25 cases.
+
+The RV32 tile benchmark compares 4,096 rows per scene against a scalar
+pixel loop in the same image. This is a comparison of kernels. It does
+not measure an entire frame or include the tile cache lookup.
+
+| Horizontally flipped rows | Scalar | Packed input | Reduction |
+| --- | ---: | ---: | ---: |
+| Opaque | 479,244 | 368,651 | 23.1% |
+| Mixed transparency and depth | 352,894 | 239,947 | 32.0% |
+| Fully covered | 217,100 | 155,659 | 28.3% |
+| Transparent | 380,940 | 24,587 | 93.5% |
+
+To reproduce, put the ESP RV32 compiler, QEMU and CMake on PATH and run
+the following commands from the repository root.
+
+```sh
+python tools/test_snes_rv32.py
+python tools/test_snes_smp.py --cxx riscv32-esp-elf-g++ --qemu qemu-system-riscv32
+python tools/test_snes_dsp_mix.py --cxx riscv32-esp-elf-g++ --qemu qemu-system-riscv32
+```
+
+### Implementation and verification
+
+* **SPC700.** The old dispatch loop re-entered the 256-way opcode switch
+  between bus accesses in 36 MOV instructions and one CMP. The P4 port now
+  continues inside the selected opcode while clocks remain. It still returns
+  on the same phase when the 65C816 needs control, including during a move.
+  Timer reads, port writes and DSP synchronization keep their timestamps.
+  The host test also checks 4,736 combinations of opcode, I/O address and
+  first deadline, including the state after resuming.
+* **S-DSP.** The port has one DSP. Splitting its optional 64 KiB echo array
+  from the register, voice and filter state shrinks the P4 DSP object from
+  67,284 to 1,748 bytes. This puts the hot object within reach of short
+  RISC-V load/store offsets and lets the linker place it in internal RAM.
+  The echo array stays in external RAM. The [upstream DSP phase schedule](https://github.com/snes9xgit/snes9x/blob/master/apu/bapu/dsp/SPC_DSP.cpp)
+  and sample arithmetic are unchanged.
+* **65C816 and PPU.** A cached interpreter-only block can return before
+  computing the next IRQ, NMI or scanline budget. Executable blocks still
+  check that deadline. The packed 1×1 tile path now handles X and Y flips
+  and both together. The 8,192 additional cases check subranges, row
+  pitch, transparent pixels, priority and untouched padding. Clipped,
+  unaligned, color-math and high-resolution paths retain their fallbacks.
+* **Software RGB565 scaling on both chips.** When widening uncropped rows,
+  the display task now hashes the source before horizontal expansion.
+  A 256-to-480 enlargement hashes 512 bytes instead of 960 per distinct
+  row within a stripe. Clean stripes avoid expansion entirely. A changed
+  vertically filtered stripe still renders its neighbors. Indexed surfaces
+  keep checking final colors to catch palette animation. PPA output and
+  changes of source byte order cannot reuse incompatible checksums.
+* **Auto frameskip.** Asynchronous frame-copy targets can now return to
+  zero skipped frames after temporary load, a switch back from Manual,
+  or a return to 1× speed. The original one-frame minimum could leave a
+  60 Hz emulator at 30 draws/s. The conservative initial setting remains
+  for apps that do not explicitly select zero. Manual cadence and the
+  independent full Snes9x render budget are unchanged.
+
+Targeted ESP-IDF 5.5.5 compiles and links used the P4 ST7796S and S3
+N8R2 ST7796 configurations with previously built libraries. The P4 link
+placed `SNES::dsp` at `0x4ff72024` and its external echo buffer at
+`0x483d2c34`. These checks did not produce a clean release build or
+measure physical frame rates. No board was connected.
+
+### Where to look next on the device
+
+Use the frame budget and profiling procedure below. Record emulated,
+drawn, submitted and changed frames separately. A static scene may have
+very few uploads even at full emulation speed. Test motion with sound
+enabled. For a 60 Hz target, record frames over 16.67 ms as well as the
+mean. A native PAL game should remain near 50 Hz.
+
+| Frontend or task | Distinguishing a CPU cost from an output limit |
+| --- | --- |
+| Full SNES on P4 | Start with the same Hagane state. Compare SPC and DSP scopes, PPU cycles per **draw**, and render debt. High LCD skips with low debt point to display occupancy. High debt with few draws calls for a CPU, DMA and cartridge-chip trace. |
+| Legacy SNES on S3 | Compare the existing scanline mixer, PPU and I2S timings. Check single-buffer and borrowed double-buffer operation separately on N8R2 and N16R8. |
+| Nestopia and Nofrendo | Separate mapper/PPU execution from frame availability. Only Nestopia's RGB output uses the new source checks. Nofrendo submits indexed pixels. |
+| GB/GBC, Game & Watch, Lynx, Atari 7800 and Spectrum | Compare the number of RGB rows changing in scrolling and static scenes. Include the cost of copying an owned frame before scaling. |
+| SMS, Game Gear, ColecoVision, PC Engine and Mega Drive | Profile palette expansion and scanline rendering. Keep the PC Engine PSG worker and Mega Drive YM2612/PSG checkpoints running while measuring missed audio deadlines. |
+| gpSP | Compare CPU translation misses and ROM paging separately from the 240×160 RGB presentation path. Keep executable cache maintenance in both architecture ports. |
+| fMSX and PrBoom | Measure MSX refresh periods and Doom display starts separately from emulated time or game tics. Check mixer starvation during SD reads. |
+| Launcher, media and factory | Profile list artwork decoding, SD reads, buffered codec output and audio low-water events separately. Factory boot and recovery have no sustained emulator frame loop. |
+
+Espressif's [P4](https://docs.espressif.com/projects/esp-idf/en/stable/esp32p4/api-guides/performance/speed.html)
+and [S3](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/performance/speed.html)
+optimization guides explain cache variability and SRAM placement. The
+[PIE instruction overview](https://developer.espressif.com/blog/2024/12/pie-introduction/)
+describes vector processing on both chips. Independent aligned pixel
+operations are candidates. The DSP's per-voice saturation, pitch feedback
+and interleaved register writes constrain batching. Keep the [P4 cache
+synchronization rules](https://docs.espressif.com/projects/esp-idf/en/latest/esp32p4/api-reference/system/mm_sync.html)
+for DMA and generated instructions. No clock, cache-size or audio-quality
+settings changed in this pass.
+
 ## ESP32-P4 full Snes9x frame budget
 
 An NTSC SNES frame takes about 16.64 ms, or 6.66 million P4 cycles at 400 MHz
@@ -14,7 +129,7 @@ and display changes. [SNES timing](https://snes.nesdev.org/wiki/Timing).
 | --- | --- |
 | `cpuexec.cpp`, `getset.h`, `cpuops.cpp` | The main loop checks interrupt and horizontal events around every opcode. P4 skips repeated empty iterations during `WAI` and arrives on the same 65C816 cycle at the next event. SA-1 keeps its per-iteration schedule. The read and write maps occupy 32 KiB of internal SRAM, so mapped accesses avoid a PSRAM lookup before reading or writing the actual data. The existing RV32 translator handles short, immutable ROM sequences. |
 | `dma.cpp`, `sa1cpu.cpp`, `fxinst.cpp` | DMA and HDMA can consume both CPU time and memory bandwidth. Their byte timing, register effects, and interruption rules constrain bulk transfers. SA-1 and Super FX add separate instruction streams and need separate benchmarks from ordinary LoROM and HiROM games. |
-| `gfx.cpp`, `tileimpl.h`, `tileimpl-n1x1.cpp` | Sprites, layer clipping, tile conversion, Mode 7, depth and color math are emulated before the LCD sees an RGB565 frame. Normal-width frames with color math disabled skip clearing the subscreen depth buffer, about 120 KiB per progressive frame. Aligned, unclipped and unflipped tiles without color math compare four depths at a time. |
+| `gfx.cpp`, `tileimpl.h`, `tileimpl-n1x1.cpp` | Sprites, layer clipping, tile conversion, Mode 7, depth and color math are emulated before the LCD sees an RGB565 frame. Normal-width frames with color math disabled skip clearing the subscreen depth buffer, about 120 KiB per progressive frame. Aligned, unclipped tiles without color math load four indices at a time. |
 | `apu.cpp`, `smp/core.cpp`, `SPC_DSP.cpp`, `resampler.h` | The SPC700 interpreter, BRR decode, Gaussian interpolation, envelopes and echo run in software. The APU clock converter now derives the remainder from its quotient with one division. The existing batched SPC700 clock path used 235.1 million RV32 instructions in the test, compared with 266.5 million for a register-local alternative. The port keeps batching. |
 | `main_snes_full.cpp`, `rg_display.c`, `p4_ppa.h`, the P4 panel drivers | The emulator packs the finished SNES raster once. The display task reuses the PPA and DMA paths where supported. The CPU fallback still handles unsupported scale geometry and filters. `RG_SNES_PROFILE` reports SPC work, DSP work, LCD updates and drain time, and audio queue pressure alongside emulation and render counts. |
 
@@ -230,9 +345,8 @@ changes and show why the LCD and emulation budgets need separate measurements.
 - **Snes9x APU.** The DSP checks the envelope and noise counters up to nine
   times per output sample. P4 uses a multiply and comparison to check the
   original divider's zero remainder. Counter phases and the Gaussian mixer
-  retain their upstream arithmetic. The DSP object includes a 64 KiB echo
-  buffer, so it lives in PSRAM and leaves internal SRAM available for the
-  active emulator and peripheral DMA buffers.
+  retain their upstream arithmetic. The original DSP object included a 64 KiB
+  echo buffer. The December follow-up separates this buffer from hot state.
 - **Snes9x presentation.** Following the reported FPS regression, Snes9x uses
   its original renderer buffer and render budget again. It copies completed
   pictures to a separate, tightly packed display buffer and keeps the display

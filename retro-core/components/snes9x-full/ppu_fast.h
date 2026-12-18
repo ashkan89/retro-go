@@ -23,16 +23,37 @@ inline constexpr PlanePairs plane_pairs;
 
 // Compare four palette indices and priorities at once on aligned normal-width
 // spans. The SNES renderer's priorities fit in seven bits.
+template<bool FlipX = false>
 inline void draw_tile_row(uint16_t *pixels, uint8_t *depth, const uint8_t *indices,
                           const uint16_t *palette, uint32_t priority, uint32_t written_depth)
 {
     constexpr uint32_t lane_high = 0x80808080;
+#pragma GCC unroll 2
     for (unsigned x = 0; x < 8; x += 4)
     {
         uint32_t packed;
-        __builtin_memcpy(&packed, __builtin_assume_aligned(indices + x, 4), sizeof(packed));
+        const unsigned source_x = FlipX ? 4 - x : x;
+        __builtin_memcpy(&packed, __builtin_assume_aligned(indices + source_x, 4), sizeof(packed));
         if (!packed)
             continue;
+
+        if constexpr (FlipX)
+        {
+            // Extract the four lanes in reverse order. A 32-bit byte swap
+            // can become a helper call on the P4's RV32 instruction set.
+            const unsigned max_depth = priority & 127;
+#pragma GCC unroll 4
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                const unsigned index = uint8_t(packed >> ((3 - i) * 8));
+                if (index && depth[x + i] <= max_depth)
+                {
+                    pixels[x + i] = palette[index];
+                    depth[x + i] = uint8_t(written_depth);
+                }
+            }
+            continue;
+        }
 
         auto *depths = __builtin_assume_aligned(depth + x, 4);
         uint32_t previous;
@@ -65,6 +86,21 @@ inline void draw_tile_row(uint16_t *pixels, uint8_t *depth, const uint8_t *indic
                 }
             }
         }
+    }
+}
+
+template<bool FlipX>
+inline void draw_tile_rows(uint16_t *pixels, uint8_t *depth, const uint8_t *tile,
+                           const uint16_t *palette, unsigned pitch, unsigned start,
+                           unsigned count, bool flip_y, uint32_t priority, uint32_t written_depth)
+{
+    // Start is an offset into the 64-byte decoded tile, in units of bytes.
+    // Reverse the row index without stepping a pointer before the tile.
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const unsigned row = start + i * 8;
+        draw_tile_row<FlipX>(pixels + i * pitch, depth + i * pitch,
+                             tile + (flip_y ? 56 - row : row), palette, priority, written_depth);
     }
 }
 

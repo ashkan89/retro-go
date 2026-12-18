@@ -23,3 +23,4 @@ entries:
     memmap:_ZN7CMemory3MapE (snes9x_hot_bss)
     memmap:_ZN7CMemory8WriteMapE (snes9x_hot_bss)
     smp:_ZN4SNES3smpE (snes9x_hot_bss)
+    sdsp:_ZN4SNES3dspE (snes9x_hot_bss)

@@ -1,3 +1,15 @@
+function(rg_snes_prepare_dsp_header input_var)
+    # One DSP per emulator. Keep the optional 64 KiB echo store in external
+    # BSS independently of the frequently accessed DSP registers and voices.
+    set(buffer "uint8_t separate_echo_buffer [0x10000];")
+    string(FIND "${${input_var}}" "${buffer}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "Snes9x DSP echo storage changed")
+    endif()
+    string(REPLACE "${buffer}" "inline static ${buffer}" header "${${input_var}}")
+    set(${input_var} "${header}" PARENT_SCOPE)
+endfunction()
+
 function(rg_snes_prepare_dsp input_var)
     set(source "${${input_var}}")
     set(old_output [=[

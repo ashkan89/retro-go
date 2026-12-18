@@ -345,6 +345,19 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     }
 
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
+    // For software RGB enlargement, hash the shorter source row before
+    // expanding it. Keep palette lookups and PPA output in the original
+    // checksum domain, as either can change with identical input bytes.
+    const bool check_source = partial_update && !hardware_scaled && !crop_left &&
+        (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT) &&
+        update->width < draw_width && !(((uintptr_t)data | stride) & 1);
+    static int checksum_format;
+    const int source_format = check_source ? format : 0;
+    if (checksum_format != source_format)
+    {
+        invalidate_display_rows(draw_top, draw_height);
+        checksum_format = source_format;
+    }
 
 #if RG_SCREEN_DRIVER == 2
     const int lines_per_buffer = draw_height;
@@ -384,17 +397,44 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         int first_dirty = partial_update ? lines_to_copy : 0;
         int last_dirty = partial_update ? -1 : lines_to_copy - 1;
 
-        for (int i = 0; i < lines_to_copy; ++i)
+        if (check_source)
         {
-            if (!hardware_scaled && i > 0 && LINE_IS_REPEATED(y))
+            for (int i = 0; i < lines_to_copy; ++i)
+            {
+                const int row = y + i;
+                if (!i || !LINE_IS_REPEATED(row))
+                    checksum = rg_hash(data + map_viewport_to_source_y[row] * stride, update->width * 2);
+                if (screen_line_checksum[draw_top + row] != checksum)
+                {
+                    screen_line_checksum[draw_top + row] = checksum;
+                    first_dirty = RG_MIN(first_dirty, i);
+                    last_dirty = i;
+                }
+            }
+            // Vertical interpolation reads both neighbors in this stripe.
+            if (filter_y && last_dirty >= first_dirty)
+            {
+                first_dirty = 0;
+                last_dirty = lines_to_copy - 1;
+            }
+        }
+
+        const int begin = check_source ? first_dirty : 0;
+        const int end = check_source ? last_dirty + 1 : lines_to_copy;
+        line_buffer_ptr += begin * draw_width;
+        for (int i = begin; i < end; ++i)
+        {
+            const int row = y + i;
+            if (!hardware_scaled && i > begin && LINE_IS_REPEATED(row))
             {
                 memcpy(line_buffer_ptr, line_buffer_ptr - draw_width, draw_width * 2);
                 line_buffer_ptr += draw_width;
             }
             else
             {
+                const void *source_row = data + (hardware_scaled ? row : map_viewport_to_source_y[row]) * stride;
                 #define RENDER_LINE(PTR_TYPE, PIXEL) { \
-                    PTR_TYPE *buffer = (PTR_TYPE *)(data + (hardware_scaled ? y : map_viewport_to_source_y[y]) * stride);\
+                    const PTR_TYPE *buffer = source_row; \
                     if (unscaled_x) { \
                         for (int x = 0; x < draw_width; ++x) \
                             *line_buffer_ptr++ = (PIXEL); \
@@ -407,14 +447,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 }
                 if (format == LCD_PIXEL_FORMAT && unscaled_x)
                 {
-                    memcpy(line_buffer_ptr, data + (hardware_scaled ? y : map_viewport_to_source_y[y]) * stride, draw_width * 2);
+                    memcpy(line_buffer_ptr, source_row, draw_width * 2);
                     line_buffer_ptr += draw_width;
                 }
 #if CONFIG_IDF_TARGET_ESP32P4
                 else if (format == LCD_SWAP_PIXEL_FORMAT && unscaled_x)
                 {
-                    p4_copy_rgb565_be(line_buffer_ptr,
-                        data + (hardware_scaled ? y : map_viewport_to_source_y[y]) * stride, draw_width);
+                    p4_copy_rgb565_be(line_buffer_ptr, source_row, draw_width);
                     line_buffer_ptr += draw_width;
                 }
 #endif
@@ -425,21 +464,20 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 else
                     RENDER_LINE(uint16_t, buffer[x])
 
-                if (partial_update)
+                if (partial_update && !check_source)
                 {
                     checksum = rg_hash((void*)(line_buffer_ptr - draw_width), draw_width * 2);
                 }
             }
 
-            if (partial_update && screen_line_checksum[draw_top + y] != checksum)
+            if (partial_update && !check_source && screen_line_checksum[draw_top + row] != checksum)
             {
-                screen_line_checksum[draw_top + y] = checksum;
+                screen_line_checksum[draw_top + row] = checksum;
                 first_dirty = RG_MIN(first_dirty, i);
                 last_dirty = i;
             }
-
-            ++y;
         }
+        y += lines_to_copy;
 
         const bool need_update = last_dirty >= first_dirty;
         if (filter_y && need_update)

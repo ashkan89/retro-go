@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -146,7 +147,35 @@ int main()
     output(after - before);
     *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;
 #else
-    std::printf("%016llx after %u input clocks\n", (unsigned long long)hash, elapsed);
+    // Stop every split instruction at each possible clock boundary, then
+    // resume. Include DSP, CPU-port and timer-counter accesses. Keep this
+    // exhaustive check outside the fixed-size RV32 benchmark.
+    static const uint8 opcodes[] = { SPLIT_OPCODES };
+    unsigned splits = 0;
+    for (uint8 opcode : opcodes)
+    for (unsigned addr = 0xf0; addr <= 0xff; ++addr)
+    for (unsigned first = 1; first <= 8; ++first)
+    {
+        smp.power();
+        smp.regs.pc = 0x200;
+        smp.apuram[0x200] = opcode;
+        smp.apuram[0x201] = addr;
+        smp.regs.ya = 0x5731;
+        smp.timer0.stage3_ticks = 13;
+        for (unsigned part = 0; part < 2; ++part)
+        {
+            smp.clock -= part ? 10 - first : first;
+            smp.enter();
+            mix(smp.clock); mix(smp.opcode_number); mix(smp.opcode_cycle);
+            mix(smp.regs.pc); mix(smp.regs.ya); mix(smp.regs.x); mix(unsigned(smp.regs.p));
+            mix(smp.dp); mix(smp.sp); mix(smp.rd); mix(smp.bit);
+            mix(dsp.clock); mix(dsp.timeline); mix(smp.apuram[addr]);
+            timer_state(smp.timer0); timer_state(smp.timer1); timer_state(smp.timer2);
+        }
+        ++splits;
+    }
+    std::printf("%016llx after %u input clocks and %u deadline cases\n",
+                (unsigned long long)hash, elapsed, splits);
 #endif
 }
 """
@@ -165,13 +194,18 @@ def main():
         temp = Path(directory)
         original = (upstream / "smp.cpp").read_text().replace('#include "../snes/snes.hpp"', '')
         (temp / "smp.cpp").write_text(original)
-        (temp / "fixture.cpp").write_text(HARNESS)
+        opcodes = []
+        for kind in ("mov", "read"):
+            code = (upstream / "core" / f"oppseudo_{kind}.cpp").read_text()
+            opcodes += re.findall(r"case (0x[\da-f]+): \{\s*switch\(\+\+opcode_cycle\)", code)
+        assert len(set(opcodes)) == len(opcodes) == 37
+        (temp / "fixture.cpp").write_text(HARNESS.replace("SPLIT_OPCODES", ", ".join(opcodes)))
         cmake = temp / "prepare.cmake"
         cmake.write_text(f"""
 include("{(port / 'smp_clock.cmake').as_posix()}")
 file(READ "{(temp / 'smp.cpp').as_posix()}" smp_source)
 file(READ "{(upstream / 'core.cpp').as_posix()}" smp_core)
-rg_snes_batch_smp(smp_source smp_core)
+rg_snes_batch_smp(smp_source smp_core "{upstream.as_posix()}")
 file(WRITE "{(temp / 'batched.cpp').as_posix()}" "${{smp_source}}")
 file(WRITE "{(temp / 'rg_smp_core.inc').as_posix()}" "${{smp_core}}")
 """)

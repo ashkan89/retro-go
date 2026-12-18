@@ -24,7 +24,7 @@ typedef _Bool bool;
 #define _(s) s
 #define RG_EVENT_SPEEDUP 0
 typedef struct {
-    int frameskip, frameskipValue, tickRate, frameTime;
+    int frameskip, frameskipValue, frameskipAutoMinimum, tickRate, frameTime;
     bool frameskipManual, frameskipDisplayOnly;
     float speed;
 } rg_app_t;
@@ -103,6 +103,16 @@ int check_frameskip(void) {
     if (rg_system_get_frameskip() != 0 || rg_system_get_next_frameskip(true) != 0) return 13;
     rg_system_set_frameskip(true, 2);
     if (rg_system_get_next_frameskip(false) != 2) return 14;
+    app.frameskipDisplayOnly = false;
+    for (int minimum = 0; minimum <= 1; ++minimum) {
+        app.frameskipAutoMinimum = minimum;
+        rg_system_set_frameskip(true, 3);
+        rg_system_set_frameskip(false, 3);
+        if (rg_system_get_frameskip() != minimum) return 15;
+        rg_system_set_app_speed(2.f);
+        rg_system_set_app_speed(1.f);
+        if (rg_system_get_frameskip() != minimum || rg_system_get_next_frameskip(true) != 1) return 16;
+    }
     return 0;
 }
 '''

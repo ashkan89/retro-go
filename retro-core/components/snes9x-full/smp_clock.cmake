@@ -1,4 +1,4 @@
-function(rg_snes_batch_smp smp_var core_var)
+function(rg_snes_batch_smp smp_var core_var smp_dir)
     set(core_anchor "#include \"core.cpp\"")
     set(loop_anchor "  while(clock < 0) op_step();")
     set(tick_end "void SMP::op_io()")
@@ -12,6 +12,33 @@ function(rg_snes_batch_smp smp_var core_var)
     endforeach()
     string(FIND "${${core_var}}" "${tick_end}" tick_end_offset)
     string(SUBSTRING "${${core_var}}" ${tick_end_offset} -1 core)
+    # MOV and CMP split bus accesses across successive calls to op_step.
+    # Continue in the same switch while the SPC still owes clocks. On a
+    # deadline, save exactly the phase the upstream interpreter would resume.
+    # MMIO still goes through op_read/op_write at the original clock.
+    foreach(kind IN ITEMS mov read)
+        set(path "${smp_dir}/core/oppseudo_${kind}.cpp")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+        file(READ "${path}" ops)
+        set(hook "#include \"core/oppseudo_${kind}.cpp\"")
+        string(FIND "${core}" "${hook}" found)
+        string(FIND "${ops}" "switch(++opcode_cycle)" dispatch)
+        if(found EQUAL -1 OR dispatch EQUAL -1)
+            message(FATAL_ERROR "Snes9x SPC700 ${kind} opcode layout changed")
+        endif()
+        string(REPLACE "switch(++opcode_cycle)" "switch(opcode_cycle + 1)" ops "${ops}")
+        foreach(phase RANGE 2 5)
+            math(EXPR completed "${phase} - 1")
+            string(REPLACE "    break;\n  case ${phase}:"
+                "    if (clock >= 0) { opcode_cycle = ${completed}; break; }\n    [[fallthrough]];\n  case ${phase}:"
+                ops "${ops}")
+        endforeach()
+        string(FIND "${ops}" "    break;\n  case " unhandled)
+        if(NOT unhandled EQUAL -1)
+            message(FATAL_ERROR "Unhandled Snes9x SPC700 ${kind} phase")
+        endif()
+        string(REPLACE "${hook}" "${ops}" core "${core}")
+    endforeach()
     string(REPLACE "${read_mmio}"
         "if((addr & 0xfff0) == 0x00f0) { sync_smp_clocks(*this); return mmio_read(addr); }" core "${core}")
     string(REPLACE "${write_mmio}"

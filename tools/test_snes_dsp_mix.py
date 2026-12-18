@@ -66,7 +66,7 @@ static unsigned hash_bytes(const uint8_t *data, size_t size)
 
 int main()
 {
-    for (unsigned scene = 0; scene < 5; ++scene)
+    for (unsigned scene = 0; scene < 6; ++scene)
     for (int interpolation = 0; interpolation <= 4; ++interpolation)
     {
         unsigned rng = 0x77294ab3;
@@ -141,13 +141,14 @@ int main()
         uint8_t state[SPC_DSP::state_size] = {};
         auto *end = state;
         dsp.copy_state(&end, save);
+        const unsigned echo_hash = hash_bytes(dsp.m.separate_echo_buffer, 65536);
 #ifdef __riscv
         hex(scene); hex(interpolation); hex(output.count); hex(output.hash);
         hex(hash_bytes(ram, sizeof(ram))); hex(hash_bytes(state, end - state));
-        hex(instructions); put('\n');
+        hex(echo_hash); hex(instructions); put('\n');
 #else
-        std::printf("%u %d %u %08x %08x %08x\n", scene, interpolation, output.count,
-                    output.hash, hash_bytes(ram, sizeof(ram)), hash_bytes(state, end - state));
+        std::printf("%u %d %u %08x %08x %08x %08x\n", scene, interpolation, output.count,
+                    output.hash, hash_bytes(ram, sizeof(ram)), hash_bytes(state, end - state), echo_hash);
 #endif
     }
 #ifdef __riscv
@@ -175,6 +176,9 @@ def main():
         script = path / "patch.cmake"
         script.write_text(f'''cmake_minimum_required(VERSION 3.18)
 include("{(component / "dsp_fast.cmake").as_posix()}")
+file(READ "{(upstream / "SPC_DSP.h").as_posix()}" header)
+rg_snes_prepare_dsp_header(header)
+file(CONFIGURE OUTPUT "{(path / "SPC_DSP.h").as_posix()}" CONTENT "@header@" @ONLY)
 file(READ "{dsp.as_posix()}" source)
 rg_snes_prepare_dsp(source)
 file(CONFIGURE OUTPUT "{dsp.as_posix()}" CONTENT "@source@" @ONLY)
@@ -212,25 +216,27 @@ SECTIONS {
             if optimized:
                 subprocess.run([args.cmake, "-P", str(script)], check=True)
             exe = path / "test.exe"
-            subprocess.run(command + ["-std=c++17", "-O3", "-DHAVE_STDINT_H",
+            # Inspect the private echo RAM in both builds, including bytes
+            # outside the range serialized by copy_state.
+            subprocess.run(command + ["-std=c++17", "-O3", "-DHAVE_STDINT_H", "-fno-access-control",
                                       "-I", str(path), "-I", str(upstream), str(path / "test.cpp"),
                                       *flags, "-o", str(exe)], check=True)
             run = [args.qemu, "-machine", "virt", "-bios", "none", "-nographic", "-icount", "shift=0,sleep=off",
                    "-kernel", str(exe)] if args.qemu else [str(exe)]
             outputs.append(subprocess.check_output(run, text=True, timeout=120).splitlines())
         if args.qemu:
-            cases = ["silent", "three voices", "eight voices", "mixed noise", "all noise"]
+            cases = ["silent", "three voices", "eight voices (separate echo)", "mixed noise", "all noise", "eight voices"]
             for old, new in zip(*outputs):
                 a, b = old.split(), new.split()
-                assert len(a) == len(b) == 7
+                assert len(a) == len(b) == 8
                 assert a[:-1] == b[:-1], f"DSP output differs: {old} versus {new}"
                 if int(a[1], 16) == 2:
                     before, after = int(a[-1], 16), int(b[-1], 16)
                     print(f"{cases[int(a[0], 16)]}: {before:,} -> {after:,} RV32 instructions")
-            assert len(outputs[0]) == len(outputs[1]) == 25
+            assert len(outputs[0]) == len(outputs[1]) == 30
             outputs = [[line.split()[:-1] for line in lines] for lines in outputs]
         assert outputs[0] == outputs[1], "DSP PCM, state, or echo RAM differs"
-        print("PASS: DSP PCM, state and echo RAM match across 25 voice, noise and interpolation cases")
+        print("PASS: DSP PCM, state and echo RAM match across 30 voice, noise and interpolation cases")
 
 
 if __name__ == "__main__":

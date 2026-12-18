@@ -327,16 +327,21 @@ static inline bool rg_snes_run_rv32_block(uint8 opcode)
     if (offset >= Memory.CalculatedSize)
         return false;
 
+    unsigned mode = CheckEmulation() ? MemoryFlag | IndexFlag : Registers.PL & (MemoryFlag | IndexFlag);
+    uintptr_t key = ((offset + 1) << 2) | (mode >> 4);
+    unsigned index = (key ^ (key >> 9) ^ (key >> 16)) & (slot_count - 1);
+    Block &block = blocks[index];
+    // Cached single instructions use the interpreter regardless of the
+    // next event. Avoid computing the translation budget on that path.
+    if (block.key == key && !block.bytes)
+        return false;
+
     int32 deadline = std::min(CPU.NextEvent, Timings.NextIRQTimer);
     if (CPU.NMIPending)
         deadline = std::min(deadline, Timings.NMITriggerPos);
     int budget = deadline - CPU.Cycles;
     if (budget <= CPU.MemSpeed * 2)
         return false;
-
-    unsigned mode = CheckEmulation() ? MemoryFlag | IndexFlag : Registers.PL & (MemoryFlag | IndexFlag);
-    uintptr_t key = ((offset + 1) << 2) | (mode >> 4);
-    unsigned index = (key ^ (key >> 9) ^ (key >> 16)) & (slot_count - 1);
     if (!arena)
     {
         arena = static_cast<uint32 *>(heap_caps_aligned_alloc(
@@ -347,7 +352,6 @@ static inline bool rg_snes_run_rv32_block(uint8 opcode)
             return false;
         }
     }
-    Block &block = blocks[index];
     uint32 *code = arena + index * (slot_bytes / sizeof(uint32));
     if (block.key != key)
         compile(block, code, key, rom, std::min(page_bytes, unsigned(Memory.CalculatedSize - offset)), mode);

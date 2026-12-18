@@ -116,6 +116,46 @@ static void test_resampler()
     }
 }
 
+template<bool flip_x>
+static void test_flipped_tiles()
+{
+    uint16_t palette[256];
+    for (auto &color : palette)
+        color = random_word();
+    for (unsigned trial = 0; trial < 4096; ++trial)
+    {
+        constexpr unsigned pitch = 12;
+        alignas(4) uint8_t tile[64], depth[8 * pitch], expected_depth[8 * pitch];
+        alignas(4) uint16_t pixels[8 * pitch], expected_pixels[8 * pitch];
+        for (auto &index : tile)
+            index = trial & 1 ? random_word() & 3 : random_word();
+        for (unsigned i = 0; i < 8 * pitch; ++i)
+        {
+            expected_depth[i] = depth[i] = random_word() & 127;
+            expected_pixels[i] = pixels[i] = random_word();
+        }
+        const unsigned start = random_word() & 7;
+        const unsigned count = 1 + random_word() % (8 - start);
+        const bool flip_y = trial & 2;
+        for (unsigned y = 0; y < count; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+            {
+                const unsigned row = flip_y ? 7 - start - y : start + y;
+                const unsigned index = tile[8 * row + (flip_x ? 7 - x : x)];
+                const unsigned pos = y * pitch + x;
+                if (index && depth[pos] < 64)
+                {
+                    expected_pixels[pos] = palette[index];
+                    expected_depth[pos] = 17;
+                }
+            }
+        RetroGoSnes::draw_tile_rows<flip_x>(pixels, depth, tile, palette, pitch,
+            start * 8, count, flip_y, 0xbfbfbfbfu, 0x11111111u);
+        assert(std::memcmp(depth, expected_depth, sizeof(depth)) == 0);
+        assert(std::memcmp(pixels, expected_pixels, sizeof(pixels)) == 0);
+    }
+}
+
 static void test_tile_rows()
 {
     uint16_t palette[256];
@@ -151,9 +191,11 @@ int main()
     test_tiles<2>();
     test_tiles<4>();
     test_tile_rows();
+    test_flipped_tiles<false>();
+    test_flipped_tiles<true>();
     test_backdrop();
     test_resampler();
-    std::puts("PASS 32768 planar tiles, 16384 priority rows, 16384 backdrop spans and exact PCM at six rates");
+    std::puts("PASS 32768 planar tiles, 16384 priority rows, 8192 tile orientations, 16384 backdrop spans and exact PCM at six rates");
 }
 """
 
@@ -179,8 +221,8 @@ file(WRITE "{(temp / 'tileimpl.h').as_posix()}" "${{tiles}}")
 """)
         subprocess.run([args.cmake, "-P", str(script)], check=True)
         tiles = (temp / "tileimpl.h").read_text()
-        assert tiles.count("RetroGoSnes::draw_tile_row(") == 1
-        assert tiles.index("struct DrawTile16") < tiles.index("RetroGoSnes::draw_tile_row(") < tiles.index("struct DrawClippedTile16")
+        assert tiles.count("RetroGoSnes::draw_tile_rows<") == 1
+        assert tiles.index("struct DrawTile16") < tiles.index("RetroGoSnes::draw_tile_rows<") < tiles.index("struct DrawClippedTile16")
         source = temp / "kernels.cpp"
         source.write_text(HARNESS)
         exe = temp / "kernels.exe"

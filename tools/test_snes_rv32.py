@@ -1,4 +1,4 @@
-"""Execute generated 65C816 translations on QEMU's bare-metal RV32 machine."""
+"""Check generated 65C816 translations and tile drawing on QEMU's RV32 machine."""
 
 import argparse
 from pathlib import Path
@@ -197,6 +197,16 @@ extern "C" void test_main()
                   (ICPU._Zero == 0) == (a == 0) && ICPU._Negative == (a >> (bits - 8)) && OpenBus == 0x81, 25);
         }
     }
+    // A single mode's 512-byte loop should stay resident on the next pass.
+    // Each pair ends at an unsupported opcode, so every entry is independent.
+    for (unsigned pc = 512; pc < 1024; pc += 4)
+    {
+        rom[pc] = rom[pc+1] = 0xea;
+        check(run(pc, 0) && Registers.PCw == pc + 2 && CPU.Cycles == 28, 26);
+    }
+    const int warm = cache_calls;
+    for (unsigned pc = 512; pc < 1024; pc += 4)
+        check(run(pc, 0) && cache_calls == warm, 27);
     cache_error = 1;
     check(!run(160, 0) && disabled && !run(0, 0), 19);
     *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;
@@ -214,3 +224,88 @@ subprocess.run([
 subprocess.run([args.qemu, "-machine", "virt", "-bios", "none", "-nographic", "-kernel", elf],
                timeout=15, check=True)
 print("Snes9x RV32 JIT passed native execution, register-width, status and timing tests")
+
+# Compile both renderers into one image so the data and compiler flags match.
+# Count only the draw loop. The host kernel test checks each output byte.
+(work / "rows.cpp").write_text(r"""
+#include "ppu_fast.h"
+struct alignas(4) Row { uint16_t color[8]; uint8_t depth[8], index[8]; };
+static Row rows[4096];
+static uint16_t palette[256];
+static unsigned counter()
+{
+    unsigned result;
+    asm volatile("csrr %0, minstret" : "=r"(result) :: "memory");
+    return result;
+}
+static void print_hex(unsigned value)
+{
+    auto uart = reinterpret_cast<volatile uint8_t *>(0x10000000);
+    for (int shift = 28; shift >= 0; shift -= 4)
+        *uart = "0123456789abcdef"[(value >> shift) & 15];
+    *uart = '\n';
+}
+template<bool packed>
+__attribute__((noinline)) static void render()
+{
+    for (auto &row : rows)
+    {
+        if constexpr (packed)
+            RetroGoSnes::draw_tile_row<FLIP>(row.color, row.depth, row.index, palette,
+                                             0x9f9f9f9fu, 0x20202020u);
+        else
+            for (unsigned x = 0; x < 8; ++x)
+            {
+                const unsigned index = row.index[FLIP ? 7 - x : x];
+                if (row.depth[x] < 32 && index)
+                {
+                    row.color[x] = palette[index];
+                    row.depth[x] = 32;
+                }
+            }
+    }
+}
+template<bool packed> static unsigned run(unsigned kind)
+{
+    for (unsigned i = 0; i < 4096; ++i)
+        for (unsigned x = 0; x < 8; ++x)
+        {
+            rows[i].color[x] = 0;
+            rows[i].depth[x] = kind == 1 ? (i + 13*x) % 56 : kind == 2 ? 36 : 0;
+            rows[i].index[x] = kind == 3 ? 0 : kind == 0 ? 1 + ((i+x) & 15) : (i+x) & 3;
+        }
+    unsigned start = counter();
+    render<packed>();
+    print_hex(counter() - start);
+    unsigned hash = 0;
+    for (auto &row : rows)
+        for (unsigned x = 0; x < 8; ++x)
+            hash = (hash + row.color[x] + row.depth[x]) * 16777619u;
+    return hash;
+}
+extern "C" void test_main()
+{
+    for (unsigned x = 0; x < 256; ++x)
+        palette[x] = x * 8191;
+    for (unsigned kind = 0; kind < 4; ++kind)
+    {
+        const unsigned reference = run<false>(kind);
+        if (run<true>(kind) != reference)
+            *reinterpret_cast<volatile unsigned *>(0x100000) = 0x13333;
+    }
+    *reinterpret_cast<volatile unsigned *>(0x100000) = 0x5555;
+}
+""")
+for flip in (0, 1):
+    elf = work / "rows.elf"
+    subprocess.run([args.cxx, "-std=c++17", "-O2", "-nostartfiles", "-msmall-data-limit=0",
+                    "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", f"-DFLIP={flip}",
+                    "-I", core, "-T", work / "test.ld", work / "start.S", work / "rows.cpp",
+                    "-o", elf], check=True)
+    output = subprocess.check_output([args.qemu, "-machine", "virt", "-bios", "none", "-nographic",
+                                      "-icount", "shift=0,sleep=off", "-kernel", elf], timeout=15)
+    counts = [int(n, 16) for n in output.split()]
+    assert len(counts) == 8
+    for i, scene in enumerate(("opaque", "mixed", "covered", "transparent")):
+        before, after = counts[2*i:2*i+2]
+        print(f"flip={flip} {scene}: {before:,} -> {after:,} RV32 instructions")

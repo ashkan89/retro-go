@@ -100,13 +100,15 @@ static int horizontal_blend_count;
 static bool partial_updates;
 static uint16_t result[480*320];
 static int out_pos, send_count, pixels_sent, window_count;
+static unsigned hashed_bytes;
 static long rg_system_timer(void) { return 0; }
 static uint32_t rg_hash(const void *data, int size) {
+    hashed_bytes += size;
     const uint8_t *p = data; uint32_t h = 2166136261u;
     while (size--) h = (h ^ *p++) * 16777619u;
     return h;
 }
-static unsigned blend_pixels(unsigned a, unsigned b) { assert(false); return 0; }
+static unsigned blend_pixels(unsigned a, unsigned b) { return (a + b) / 2; }
 #if RG_SCREEN_DRIVER != 2
 static uint16_t dma_buffer[LCD_BUFFER_LENGTH];
 static uint16_t *lcd_get_buffer(int size) { return dma_buffer; }
@@ -232,8 +234,46 @@ int main(void) {
             for (int y = 14; y < 16; ++y)
                 for (int x = 0; x < w; ++x)
                     assert(result[y * w + x] == 0);
+            if (format >= 3) {
+                palette[0] = 0x1234;
+                assert(write_update(&surface, NULL));
+                assert(result[14*w] == (surface.format == LCD_SWAP_PALETTE_FORMAT ? 0x3412 : 0x1234));
+                assert(!write_update(&surface, NULL));
+                palette[0] = 0;
+            }
         }
     }
+    // Same pixel bytes can have different wire colors. Exercise a partial
+    // redraw starting on a repeated row and the filter's clean neighbors.
+    hardware_enabled = false;
+    partial_updates = true;
+    display.viewport.width = 320; display.viewport.height = 6;
+    display.viewport.step_x = 0.5f; display.viewport.step_y = 0.5f;
+    for (int x = 0; x <= 320; ++x) map_viewport_to_source_x[x] = x/2;
+    for (int y = 0; y <= 6; ++y) map_viewport_to_source_y[y] = y/2;
+    uint16_t rows[3][160];
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 160; ++x) rows[y][x] = 100 + 20*y;
+    rg_surface_t small = {.width=160,.height=3,.format=LCD_PIXEL_FORMAT,.stride=320,.data=rows};
+    invalidate_display_rows(0, 6);
+    hashed_bytes = 0;
+    assert(write_update(&small, NULL) && hashed_bytes == sizeof(rows));
+    assert(!write_update(&small, NULL));
+    result[320] = 0;
+    invalidate_display_rows(1, 1);
+    pixels_sent = 0;
+    assert(write_update(&small, NULL) && result[320] == 100 && pixels_sent == 320);
+    small.format = LCD_SWAP_PIXEL_FORMAT;
+    assert(write_update(&small, NULL) && result[320] == __builtin_bswap16(100));
+    small.format = LCD_PIXEL_FORMAT;
+    display.viewport.height = 5;
+    map_viewport_to_source_y[5] = 3;
+    display.viewport.filter_y = true;
+    assert(write_update(&small, NULL) && result[320] == 110);
+    rows[1][0] = 200;
+    assert(write_update(&small, NULL) && result[320] == 150 && result[960] == 170);
+    assert(!write_update(&small, NULL));
+    display.viewport.filter_y = false;
 #if CONFIG_IDF_TARGET_ESP32P4
     rg_surface_t surface = {.width=160,.height=120,.format=RG_PIXEL_565_LE,.stride=320,.data=data};
     borrowed_source = &surface;

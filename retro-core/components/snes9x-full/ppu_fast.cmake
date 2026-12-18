@@ -36,25 +36,29 @@ function(rg_snes_prepare_tile_impl input_var)
         message(FATAL_ERROR "The Snes9x full-width tile renderer no longer matches upstream")
     endif()
     set(tile_row [=[
-				if constexpr (std::is_same<PIXEL, Normal1x1<Blend_None>>::value)
+			if constexpr (std::is_same<PIXEL, Normal1x1<Blend_None>>::value)
+			{
+				if (!((Offset | StartLine) & 3) && Z1)
 				{
-					if (!((Offset | StartLine) & 3) && Z1)
-					{
-						const uint32 priority = 0x80808080U | (Z1 - 1) * 0x01010101U;
-						const uint32 written_depth = Z2 * 0x01010101U;
-						for (l = LineCount; l > 0; --l, bp += 8, Offset += GFX.PPL)
-							RetroGoSnes::draw_tile_row(GFX.S + Offset, GFX.DB + Offset, bp,
-							                          GFX.ScreenColors, priority, written_depth);
-						return;
-					}
+					const uint32 priority = 0x80808080U | (Z1 - 1) * 0x01010101U;
+					const uint32 written_depth = Z2 * 0x01010101U;
+					auto draw = [&](auto flip_x) {
+						RetroGoSnes::draw_tile_rows<decltype(flip_x)::value>(
+							GFX.S + Offset, GFX.DB + Offset, cache.Ptr(), GFX.ScreenColors,
+							GFX.PPL, StartLine, LineCount, Tile & V_FLIP, priority, written_depth);
+					};
+					if (Tile & H_FLIP)
+						draw(std::true_type{});
+					else
+						draw(std::false_type{});
+					return;
 				}
+			}
 ]=])
     # DrawClippedTile16 starts with the same lines. Insert only in DrawTile16.
-    string(LENGTH "${draw_tile}" draw_tile_length)
-    math(EXPR insert_at "${found} + ${draw_tile_length}")
-    string(SUBSTRING "${source}" 0 ${insert_at} draw_prefix)
-    string(SUBSTRING "${source}" ${insert_at} -1 draw_suffix)
-    set(source "${draw_prefix}\n${tile_row}${draw_suffix}")
+    string(SUBSTRING "${source}" 0 ${found} draw_prefix)
+    string(SUBSTRING "${source}" ${found} -1 draw_suffix)
+    set(source "${draw_prefix}${tile_row}\n${draw_suffix}")
     set(backdrop "\t\t\t\tGFX.ScreenColors = &Settings.ForcedBackdrop;")
     string(FIND "${source}" "${backdrop}" found)
     if(found EQUAL -1)

@@ -912,6 +912,10 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     }
     load_haptic_settings();
     rg_display_init();
+    // Asynchronous displays can drop a busy presentation without blocking
+    // emulation. Let Auto recover to every frame after a temporary slowdown.
+    if (rg_display_uses_frame_copy())
+        app.frameskipAutoMinimum = 0;
     rg_gui_init();
 
     if (enterRecoveryMode)
@@ -1891,9 +1895,8 @@ void rg_system_set_app_speed(float speed)
     float newSpeed = RG_MIN(2.5f, RG_MAX(0.5f, speed));
     if (newSpeed == app.speed)
         return;
-    // FIXME: We need to store the actual default frameskip so we can return to it...
     if (!app.frameskipManual)
-        app.frameskip = (newSpeed - 0.5f) * 3;
+        app.frameskip = newSpeed == 1.f ? app.frameskipAutoMinimum : (int)((newSpeed - 0.5f) * 3);
     app.frameTime = 1000000.f / (app.tickRate * newSpeed);
     app.speed = newSpeed;
     update_audio_sample_rate();
