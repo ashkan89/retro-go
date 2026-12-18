@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <errno.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include "gui.h"
 #include "applications.h"
 #include "webui.h"
@@ -16,6 +17,7 @@
 
 #define ARCHIVE_PATH RG_STORAGE_ROOT "/.sdcard_structure.zip"
 #define INSTALL_TEMP_PATH RG_STORAGE_ROOT "/.sdcard_install.tmp"
+#define INSTALL_BACKUP_PATH RG_STORAGE_ROOT "/.sdcard_install.bak"
 #define ARCHIVE_LIMIT INT_MAX // HTTP byte counts are signed 32-bit; ZIP contents stream to SD.
 
 // All rendering stays on the UI task. Formatting runs on the I/O task so the
@@ -180,7 +182,9 @@ static bool archive_path(mz_zip_archive *zip, mz_uint index, char *path, size_t 
         part += n;
         if (*part) ++part;
     }
-    if ((size_t)snprintf(path, size, "%s/%s", RG_STORAGE_ROOT, name) >= size || !strcasecmp(path, ARCHIVE_PATH) || !strcasecmp(path, INSTALL_TEMP_PATH)) return false;
+    if ((size_t)snprintf(path, size, "%s/%s", RG_STORAGE_ROOT, name) >= size ||
+        !strcasecmp(path, ARCHIVE_PATH) || !strcasecmp(path, INSTALL_TEMP_PATH) ||
+        !strcasecmp(path, INSTALL_BACKUP_PATH)) return false;
     return true;
 }
 
@@ -214,6 +218,10 @@ static bool extract_entry(mz_zip_archive *zip, mz_uint index, FILE *fp)
 
 static bool install_archive(void)
 {
+    // A failed rollback may have left the only good copy here.
+    struct stat info;
+    if (stat(INSTALL_BACKUP_PATH, &info) == 0 || errno != ENOENT)
+        return false;
     mz_zip_archive zip = {0};
     if (!mz_zip_reader_init_file(&zip, ARCHIVE_PATH, 0)) return false;
     bool ok = false;
@@ -262,10 +270,18 @@ static bool install_archive(void)
             {
                 goto done;
             }
-            // FatFs rename cannot replace an existing file. Never recursively
-            // delete a destination: a conflicting directory must fail safely.
-            if (remove(path) != 0 && errno != ENOENT) goto done;
-            if (rename(INSTALL_TEMP_PATH, path) != 0) goto done;
+            // FatFs cannot rename over an existing file. Keep the original
+            // until publication succeeds, and never move a directory.
+            bool replace = stat(path, &info) == 0;
+            if (!replace && errno != ENOENT) goto done;
+            if (replace && (!S_ISREG(info.st_mode) || rename(path, INSTALL_BACKUP_PATH))) goto done;
+            if (rename(INSTALL_TEMP_PATH, path) != 0)
+            {
+                if (replace && rename(INSTALL_BACKUP_PATH, path) != 0)
+                    RG_LOGE("Restore failed for %s; original retained at %s", path, INSTALL_BACKUP_PATH);
+                goto done;
+            }
+            if (replace && remove(INSTALL_BACKUP_PATH)) goto done;
         }
         if (rg_system_timer() - last_draw > 200000)
             progress(stage, total_bytes ? (int)(installed_bytes * 100 / total_bytes) : (int)((i + 1) * 100 / count));

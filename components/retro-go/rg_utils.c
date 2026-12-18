@@ -150,17 +150,15 @@ size_t rg_utf8_strlen(const char *str)
 
 const char *rg_dirname(const char *path)
 {
-    static char buffer[100];
-    const char *basename = strrchr(path, '/');
-    ptrdiff_t length = basename - path;
-
-    if (!path || !basename)
+    static char buffer[RG_PATH_MAX + 1];
+    const char *basename = path ? strrchr(path, '/') : NULL;
+    if (!basename)
         return ".";
-
-    if (path[0] == '/' && path[1] == 0)
+    if (basename == path)
         return "/";
-
-    RG_ASSERT(length < 100, "to do: use heap");
+    size_t length = basename - path;
+    if (length > RG_PATH_MAX)
+        return ".";
 
     strncpy(buffer, path, length);
     buffer[length] = 0;

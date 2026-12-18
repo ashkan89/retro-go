@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the firmware's actual ZIP installer with host filesystem adapters."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -102,11 +103,23 @@ def main():
 #include <sys/stat.h>
 #include <errno.h>
 #include "miniz.h"
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#endif
 #define RG_PATH_MAX 255
 #define _(x) (x)
 static char *card_root, *archive_file;
-static char install_temp[RG_PATH_MAX];
+static char install_temp[RG_PATH_MAX], install_backup[RG_PATH_MAX];
 #define INSTALL_TEMP_PATH install_temp
+#define INSTALL_BACKUP_PATH install_backup
+#define RG_LOGE(...) ((void)0)
+static bool fail_publish;
+static int test_rename(const char *src, const char *dst) {
+    if (fail_publish && !strcmp(src, INSTALL_TEMP_PATH)) { errno = EIO; return -1; }
+    return rename(src, dst);
+}
+#define rename test_rename
 #define RG_STORAGE_ROOT card_root
 #define ARCHIVE_PATH archive_file
 static uint64_t total_bytes, installed_bytes;
@@ -127,19 +140,24 @@ static bool rg_storage_mkdir(const char *p) {
 }
 ''' + installer + r'''
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc < 3 || argc > 4) return 2;
+    fail_publish = argc == 4;
     archive_file = argv[1]; card_root = argv[2];
     snprintf(install_temp, sizeof(install_temp), "%s/.sdcard_install.tmp", card_root);
+    snprintf(install_backup, sizeof(install_backup), "%s/.sdcard_install.bak", card_root);
     return install_archive() ? 0 : 1;
 }
 ''')
         executable = folder / "installer"
         miniz = ROOT / "components/retro-go/libs/miniz"
+        # The read-only build leaves several static Win32 miniz helpers unused.
+        miniz_flags = ["-Wno-unused-function"] if os.name == "nt" else []
         subprocess.run([args.cc, "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        *miniz_flags,
                         "-Dtinfl_decompress=sdcard_tinfl_decompress", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS",
                         "-I", str(miniz), str(harness), str(miniz / "miniz.c"), "-o", str(executable)], check=True)
 
-        def run_case(name, entries, expected, corrupt=False, truncate=False, existing=None):
+        def run_case(name, entries, expected, corrupt=False, truncate=False, existing=None, fail_publish=False):
             card = folder / name
             card.mkdir()
             for filename, content in (existing or {}).items():
@@ -149,7 +167,11 @@ int main(int argc, char **argv) {
             archive = card / ".sdcard_structure.zip"
             with zipfile.ZipFile(archive, "w") as output:
                 for filename, content, method in entries:
-                    output.writestr(filename, content, compress_type=method)
+                    # ZipInfo normalizes backslashes and drive prefixes on Windows.
+                    # Preserve the actual entry being tested on every host.
+                    entry = zipfile.ZipInfo("entry")
+                    entry.filename = filename
+                    output.writestr(entry, content, compress_type=method)
             if corrupt:
                 data = bytearray(archive.read_bytes())
                 pos = data.index(b"CRC_TEST_PAYLOAD")
@@ -157,7 +179,9 @@ int main(int argc, char **argv) {
                 archive.write_bytes(data)
             if truncate:
                 archive.write_bytes(archive.read_bytes()[:-12])
-            result = subprocess.run([str(executable), str(archive), str(card)])
+            # Firmware constructs paths with a slash between root and name.
+            result = subprocess.run([str(executable), str(card) + "/" + archive.name, str(card)]
+                                    + (["fail"] if fail_publish else []))
             assert result.returncode == (0 if expected else 1), name
             return card
 
@@ -175,6 +199,10 @@ int main(int argc, char **argv) {
         assert (card / "new/nested/file.txt").read_bytes() == b"new file"
         assert (card / "keep/save.sav").read_bytes() == b"keep"
         assert not (card / ".sdcard_install.tmp").exists()
+        card = run_case("publish-failure", [("game.bin", b"replacement", stored)], False,
+                        existing={"game.bin": b"original game"}, fail_publish=True)
+        assert (card / "game.bin").read_bytes() == b"original game"
+        assert not (card / ".sdcard_install.bak").exists()
         card = run_case("overwrite-crc", [("game.bin", b"CRC_TEST_PAYLOAD", stored)], False,
                         corrupt=True, existing={"game.bin": b"original game"})
         assert (card / "game.bin").read_bytes() == b"original game"
@@ -197,10 +225,11 @@ int main(int argc, char **argv) {
             return
         for i, unsafe in enumerate(("../escape", "/absolute", "nested/../../escape", "a\\escape", "C:/escape",
                                     "./file", "a//file", "x" * 300, ".sdcard_structure.zip", ".SDCARD_STRUCTURE.ZIP",
-                                    "trailing./file", "trailing /file", "bad?/file", "control\nfile", ".sdcard_install.tmp", ".SDCARD_INSTALL.TMP")):
+                                    "trailing./file", "trailing /file", "bad?/file", "control\nfile", ".sdcard_install.tmp",
+                                    ".SDCARD_INSTALL.TMP", ".sdcard_install.bak", ".SDCARD_INSTALL.BAK")):
             card = run_case(f"unsafe{i}", [("before.txt", b"must not be installed", stored),
                                             (unsafe, b"bad", stored)], False)
-            assert not (card / "before.txt").exists(), "Preflight must reject before writing any entries"
+            assert not (card / "before.txt").exists(), f"Preflight must reject {unsafe!r} before writing"
         card = run_case("crc", [("bad.txt", b"CRC_TEST_PAYLOAD", stored)], False, corrupt=True)
         assert not (card / "bad.txt").exists(), "Remove corrupt output"
         run_case("truncated", [("file", b"hello", compressed)], False, truncate=True)

@@ -39,6 +39,7 @@ enum
     RG_TEXT_NO_PADDING   = (1 << 5),
     RG_TEXT_BIGGER       = (1 << 6),
     RG_TEXT_MONOSPACE    = (1 << 7),
+    RG_TEXT_WIDE         = (1 << 8), // Pair with BIGGER for 2x pixel scaling on both axes.
 };
 
 enum

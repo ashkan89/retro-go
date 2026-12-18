@@ -35,6 +35,7 @@ typedef enum {
     SCROLL_END,
     SCROLL_LINE,
     SCROLL_PAGE,
+    SCROLL_INITIAL,
 } scroll_whence_t;
 
 typedef enum {
@@ -112,6 +113,9 @@ typedef struct tab_s {
         char left[24];
         char right[24];
     } status[2];
+    bool background_checked, logo_checked, banner_checked;
+    bool supports_preview;
+    char empty_hint[128];
     bool initialized;
     bool enabled;
     void *arg;
@@ -144,7 +148,8 @@ typedef struct {
     theme_t *theme;
     uint32_t idle_counter;
     uint32_t joystick;
-    bool http_lock; // FIXME: should be a mutex...
+    _Atomic bool http_lock;
+    _Atomic bool files_changed;
     bool low_memory_mode;
     rg_surface_t *surface;
 } retro_gui_t;
@@ -163,7 +168,7 @@ rg_image_t *gui_get_image(const char *type, const char *subtype);
 
 void gui_sort_list(tab_t *tab);
 void gui_scroll_list(tab_t *tab, scroll_whence_t mode, int arg);
-void gui_resize_list(tab_t *tab, int new_size);
+bool gui_resize_list(tab_t *tab, int new_size);
 listbox_item_t *gui_get_selected_item(tab_t *tab);
 
 void gui_init(bool cold_boot);

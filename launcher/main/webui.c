@@ -265,7 +265,7 @@ static esp_err_t http_api_handler(httpd_req_t *req)
             else { FILE *fp = fopen(arg1, "wb"); success = fp && fclose(fp) == 0; }
         }
         else error = "Unknown command";
-        if (success && strcmp(cmd, "list")) gui_invalidate();
+        if (success && strcmp(cmd, "list")) gui.files_changed = true;
         gui.http_lock = false;
     }
     cJSON_AddBoolToObject(response, "success", success);
@@ -318,8 +318,8 @@ static esp_err_t http_upload_handler(httpd_req_t *req)
     }
     if (success && backed_up) remove(backup);
     if (!success) remove(temporary);
+    if (success) gui.files_changed = true;
     gui.http_lock = false;
-    gui_invalidate();
     if (!success) return error_response(req, "500 Internal Server Error", "Upload incomplete; original files were preserved");
     return httpd_resp_sendstr(req, "OK");
 }
@@ -396,7 +396,6 @@ void webui_poll(void)
         default: return;
     }
     rg_settings_commit();
-    gui_invalidate();
 }
 
 void webui_stop(void)

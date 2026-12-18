@@ -1,6 +1,7 @@
 #include <rg_system.h>
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #include "applications.h"
 #include "gui.h"
@@ -25,16 +26,22 @@ static int max_visible_lines(const tab_t *tab, int *_line_height);
 #define SETTING_SCREEN_OFF      "ScreenOffTimeout"
 #define SETTING_HIDE_TAB(name)  strcat((char[99]){"HideTab."}, (name))
 
+static int option_index(const char *key, int count, int fallback)
+{
+    double value = rg_settings_get_number(NS_APP, key, fallback);
+    return value >= 0 && value < count ? (int)value : fallback;
+}
+
 void gui_init(bool cold_boot)
 {
     gui = (retro_gui_t){
         .selected_tab = rg_settings_get_number(NS_APP, SETTING_SELECTED_TAB, 0),
-        .startup_mode = rg_settings_get_number(NS_APP, SETTING_STARTUP_MODE, 0),
+        .startup_mode = option_index(SETTING_STARTUP_MODE, 2, 0),
         .language     = rg_settings_get_number(NS_APP, SETTING_LANGUAGE, 0),
-        .color_theme  = rg_settings_get_number(NS_APP, SETTING_COLOR_THEME, 0),
-        .start_screen = rg_settings_get_number(NS_APP, SETTING_START_SCREEN, START_SCREEN_AUTO),
-        .show_preview = rg_settings_get_number(NS_APP, SETTING_SHOW_PREVIEW, PREVIEW_MODE_SAVE_COVER),
-        .scroll_mode  = rg_settings_get_number(NS_APP, SETTING_SCROLL_MODE, SCROLL_MODE_CENTER),
+        .color_theme  = option_index(SETTING_COLOR_THEME, RG_COUNT(gui.themes), 0),
+        .start_screen = option_index(SETTING_START_SCREEN, START_SCREEN_COUNT, START_SCREEN_AUTO),
+        .show_preview = option_index(SETTING_SHOW_PREVIEW, PREVIEW_MODE_COUNT, PREVIEW_MODE_SAVE_COVER),
+        .scroll_mode  = option_index(SETTING_SCROLL_MODE, SCROLL_MODE_COUNT, SCROLL_MODE_CENTER),
         .screen_dim_timeout = rg_settings_get_number(NS_APP, SETTING_SCREEN_DIM, 30),
         .screen_off_timeout = rg_settings_get_number(NS_APP, SETTING_SCREEN_OFF, 10),
         .width        = rg_display_get_width(),
@@ -57,21 +64,20 @@ void gui_event(gui_event_t event, tab_t *tab)
 
 tab_t *gui_add_tab(const char *name, const char *desc, void *arg, void *event_handler)
 {
-    RG_ASSERT_ARG(name && desc);
+    RG_ASSERT_ARG(name && desc && gui.tabs_count < RG_COUNT(gui.tabs));
 
     tab_t *tab = calloc(1, sizeof(tab_t));
+    RG_ASSERT(tab, "Tab allocation failed");
 
     snprintf(tab->name, sizeof(tab->name), "%s", name);
     snprintf(tab->desc, sizeof(tab->desc), "%s", desc);
-    sprintf(tab->status[1].left, "Loading...");
+
 
     tab->event_handler = event_handler;
     tab->initialized = false;
     tab->enabled = !rg_settings_get_number(NS_APP, SETTING_HIDE_TAB(name), 0);
     tab->arg = arg;
     tab->listbox = (listbox_t){
-        .items = calloc(10, sizeof(listbox_item_t)),
-        .capacity = 10,
         .length = 0,
         .cursor = 0,
         .sort_mode = SORT_TEXT_ASC,
@@ -90,7 +96,6 @@ void gui_init_tab(tab_t *tab)
         return;
 
     tab->initialized = true;
-    // tab->status[0] = 0;
 
     gui_event(TAB_INIT, tab);
     gui_scroll_list(tab, SCROLL_SET, tab->listbox.cursor);
@@ -101,10 +106,10 @@ void gui_deinit_tab(tab_t *tab)
     if (!tab || !tab->initialized)
         return;
 
-    // FIXME: Maybe the other images should be freed too?
     gui_event(TAB_DEINIT, tab);
     gui_set_preview(tab, NULL);
-    gui_resize_list(tab, 10);
+    gui_resize_list(tab, 0);
+    tab->navpath = NULL;
 
     tab->initialized = false;
 }
@@ -120,7 +125,6 @@ void gui_invalidate(void)
         gui_deinit_tab(gui.tabs[i]);
     // Kick the user out of the tab and only re-init upon manual re-entry
     gui.browse = false;
-    // gui_init_tab(gui_get_current_tab());
 }
 
 rg_image_t *gui_get_image(const char *type, const char *subtype)
@@ -174,11 +178,9 @@ tab_t *gui_set_current_tab(int index)
 
     if (prev_tab && prev_tab != curr_tab)
     {
-        // FIXME: We should recompress the images rather than fully free them, because if a custom theme is
-        //        used then it means that we're constantly reloading from SD Card which is very slow...
+        // Keep only the active full-screen background in PSRAM.
         rg_surface_free(prev_tab->background), prev_tab->background = NULL;
-        // rg_surface_free(prev_tab->banner), prev_tab->banner = NULL;
-        // rg_surface_free(prev_tab->logo), prev_tab->logo = NULL;
+        prev_tab->background_checked = false;
     }
 
     return curr_tab;
@@ -189,9 +191,9 @@ void gui_set_status(tab_t *tab, const char *left, const char *right)
     if (!tab)
         tab = gui_get_current_tab();
     if (tab && left)
-        strcpy(tab->status[1].left, left);
+        snprintf(tab->status[1].left, sizeof(tab->status[1].left), "%s", left);
     if (tab && right)
-        strcpy(tab->status[1].right, right);
+        snprintf(tab->status[1].right, sizeof(tab->status[1].right), "%s", right);
 }
 
 void gui_update_theme(void)
@@ -232,6 +234,7 @@ void gui_update_theme(void)
         rg_surface_free(tab->background), tab->background = NULL;
         rg_surface_free(tab->banner), tab->banner = NULL;
         rg_surface_free(tab->logo), tab->logo = NULL;
+        tab->background_checked = tab->banner_checked = tab->logo_checked = false;
     }
 }
 
@@ -292,30 +295,79 @@ void gui_sort_list(tab_t *tab)
     qsort((void*)tab->listbox.items, tab->listbox.length, sizeof(listbox_item_t), comp[sort_mode]);
 }
 
-void gui_resize_list(tab_t *tab, int new_size)
+bool gui_resize_list(tab_t *tab, int new_size)
 {
     listbox_t *list = &tab->listbox;
-
     if (new_size == list->length)
-        return;
+        return true;
 
-    // Always grow but only shrink past a certain threshold
-    if (new_size >= list->capacity || list->capacity - new_size >= 20)
+    if (new_size <= 0)
     {
-        list->capacity = new_size + 10;
-        list->items = realloc(list->items, list->capacity * sizeof(listbox_item_t));
-        RG_LOGI("Resized list '%s' from %d to %d items (new capacity: %d)\n",
-            tab->name, list->length, new_size, list->capacity);
+        free(list->items);
+        list->items = NULL;
+        list->capacity = 0;
+        list->length = list->cursor = 0;
+        return new_size == 0;
     }
 
-    for (int i = list->length; i < list->capacity; i++)
-        memset(&list->items[i], 0, sizeof(listbox_item_t));
-
+    if (new_size > list->capacity || list->capacity - new_size >= 20)
+    {
+        listbox_item_t *items = (size_t)new_size <= SIZE_MAX / sizeof(*items)
+            ? realloc(list->items, new_size * sizeof(*items)) : NULL;
+        if (!items && new_size > list->capacity)
+        {
+            // Old rows might reference a discarded scan or a repacked book.
+            gui_resize_list(tab, 0);
+            snprintf(tab->empty_hint, sizeof(tab->empty_hint), "%s", _("Not enough memory"));
+            gui_set_preview(tab, NULL);
+            return false;
+        }
+        if (items)
+        {
+            list->items = items;
+            list->capacity = new_size;
+        }
+    }
+    if (new_size > list->length)
+        memset(list->items + list->length, 0, (new_size - list->length) * sizeof(*list->items));
     list->length = new_size;
-
     if (list->cursor >= new_size)
-        list->cursor = new_size ? new_size - 1 : 0;
+        list->cursor = new_size - 1;
+    return true;
 }
+
+static int item_initial(const listbox_item_t *row)
+{
+    const char *p = row->text;
+    if (row->group == 1 && *p == '[')
+        ++p;
+    int first = rg_utf8_decode(&p);
+    return first >= 0 && first < 128 ? toupper(first) : first;
+}
+
+static int jump_initial(const listbox_t *list, int index, int direction)
+{
+    int initial = item_initial(&list->items[index]);
+    int group = list->items[index].group;
+    while (index + direction >= 0 && index + direction < list->length)
+    {
+        index += direction;
+        const listbox_item_t *row = &list->items[index];
+        if (row->group != group || item_initial(row) != initial)
+            break;
+    }
+    if (direction < 0)
+    {
+        initial = item_initial(&list->items[index]);
+        group = list->items[index].group;
+        while (index && list->items[index - 1].group == group &&
+               item_initial(&list->items[index - 1]) == initial)
+            --index;
+    }
+    return index;
+}
+
+static void reset_marquee(void);
 
 void gui_scroll_list(tab_t *tab, scroll_whence_t mode, int arg)
 {
@@ -342,7 +394,11 @@ void gui_scroll_list(tab_t *tab, scroll_whence_t mode, int arg)
         else if (new_cursor < 0)
             new_cursor = list_length - 1;
     }
-    else if (mode == SCROLL_PAGE)
+    else if (mode == SCROLL_INITIAL && list->sort_mode == SORT_TEXT_ASC && arg)
+    {
+        new_cursor = jump_initial(list, new_cursor, arg > 0 ? 1 : -1);
+    }
+    else if (mode == SCROLL_PAGE || mode == SCROLL_INITIAL)
     {
         new_cursor += arg * max_visible_lines(tab, NULL);
         // In page mode we stop at the edges
@@ -352,20 +408,11 @@ void gui_scroll_list(tab_t *tab, scroll_whence_t mode, int arg)
             new_cursor = 0;
     }
 
-    // Check for invalid cursor
-    if (new_cursor < 0 || new_cursor > list_length - 1)
+    if (new_cursor < 0 || new_cursor >= list_length)
+        new_cursor = 0;
+    if (new_cursor != old_cursor || mode == SCROLL_SET)
     {
-        RG_LOGW("Invalid cursor position: %d, list length: %d", new_cursor, list_length);
-        new_cursor = 0; // -1;
-    }
-
-    if (list_length > 0 && list->items[new_cursor].arg)
-        sprintf(tab->status[0].left, "%d / %d", (new_cursor + 1) % 10000, list_length % 10000);
-    else
-        strcpy(tab->status[0].left, "List empty");
-
-    // if (new_cursor != old_cursor)
-    {
+        reset_marquee();
         list->cursor = new_cursor;
         gui_event(TAB_SCROLL, tab);
     }
@@ -387,17 +434,18 @@ static layout_t gui_layout(const tab_t *tab)
     l.width = gui.width;
     l.height = gui.height;
     l.pad = RG_MAX(l.width / 64, 3);
-    l.line_h = TEXT_RECT("ABC123", 0).height;
-    l.row_h = l.line_h + 2;
+    l.line_h = rg_gui_get_font_height() + 2;
+    l.row_h = l.line_h + (l.height >= 300 ? 5 : 3);
     l.header_h = RG_MAX(l.line_h * 3 + l.pad * 2, 40);
-    l.footer_h = l.line_h + l.pad;
+    l.footer_h = l.line_h + l.pad * 2;
     l.content_y = l.header_h + l.pad;
     l.content_h = l.height - l.content_y - l.footer_h - l.pad;
 
     // The preview gets its own column instead of floating over the list: covers used to sit on
     // top of the game names, which is exactly where the eye is while scrolling.
-    l.has_preview = gui.show_preview != PREVIEW_MODE_NONE;
-    l.preview_w = l.has_preview ? (l.width * 42) / 100 : 0;
+    l.has_preview = tab && tab->supports_preview && tab->listbox.length &&
+                    !gui.low_memory_mode && gui.show_preview != PREVIEW_MODE_NONE;
+    l.preview_w = l.has_preview ? (l.width * (l.width < 300 ? 34 : 40)) / 100 : 0;
     l.preview_x = l.width - l.pad - l.preview_w;
     l.preview_y = l.content_y;
     l.preview_h = l.content_h;
@@ -440,7 +488,10 @@ static rg_image_t *fit_image(rg_image_t *img, int max_width, int max_height)
     rg_image_t *scaled = rg_surface_resize(img, RG_MAX((int)(img->width * scale), 1),
                                            RG_MAX((int)(img->height * scale), 1));
     if (!scaled)
-        return img;
+    {
+        rg_surface_free(img);
+        return NULL;
+    }
 
     rg_surface_free(img);
     return scaled;
@@ -460,79 +511,68 @@ static void draw_scrim(int y, int height, int alpha_top, int alpha_bottom)
     }
 }
 
-/**
- * Text that scrolls one character at a time when it does not fit, after a pause.
- *
- * Advancing by codepoints rather than pixels keeps every draw inside the box (the renderer has no
- * clip rectangle) and is UTF-8 safe by construction. Same approach as the media player, so a long
- * name behaves identically in both.
- */
-static void draw_marquee(int x, int y, int width, const char *text, rg_color_t fg, rg_color_t bg, bool active)
+// Compute UTF-8 boundaries once per selection. Use binary search for the
+// first suffix that fits instead of measuring every suffix on every frame.
+static struct {
+    char text[sizeof(((listbox_item_t *)0)->text)];
+    uint8_t offsets[sizeof(((listbox_item_t *)0)->text)];
+    int width, steps, last_step;
+    int64_t started;
+} marquee;
+
+static void reset_marquee(void)
 {
-    if (!text || !*text || width <= 0)
-        return;
-
-    if (!active || TEXT_RECT(text, 0).width <= width)
-    {
-        rg_gui_draw_text(x, y, width, text, fg, bg, RG_TEXT_ALIGN_LEFT);
-        return;
-    }
-
-    size_t offsets[96];
-    int steps = 0;
-    offsets[0] = 0;
-
-    for (const char *p = text; *p && steps < (int)RG_COUNT(offsets) - 1;)
-    {
-        const char *next = p;
-        rg_utf8_decode(&next);
-        if (next == p)
-            break;
-        offsets[++steps] = (size_t)(next - text);
-        if (TEXT_RECT(next, 0).width <= width)
-            break; // The remainder now fits, this is the last useful position
-        p = next;
-    }
-
-    const int64_t hold_ms = 1000, step_ms = 130;
-    int64_t travel_ms = (int64_t)steps * step_ms;
-    int64_t cycle = hold_ms * 2 + travel_ms * 2;
-    int64_t phase = cycle > 0 ? ((rg_system_timer() / 1000) % cycle) : 0;
-    int step;
-
-    if (phase < hold_ms)
-        step = 0;
-    else if (phase < hold_ms + travel_ms)
-        step = (int)((phase - hold_ms) / step_ms);
-    else if (phase < hold_ms * 2 + travel_ms)
-        step = steps;
-    else
-        step = steps - (int)((phase - hold_ms * 2 - travel_ms) / step_ms);
-
-    step = RG_MIN(RG_MAX(step, 0), steps);
-    rg_gui_draw_text(x, y, width, text + offsets[step], fg, bg, RG_TEXT_ALIGN_LEFT);
+    marquee.width = 0;
+    marquee.steps = 0;
 }
 
-/**
- * True while something on screen is moving, so the main loop knows it has to keep redrawing.
- *
- * It is deliberately narrow: only the selected row's name, and only when it is too long to fit.
- * Redrawing the whole launcher ten times a second for a name that already fits would burn CPU
- * (and battery) for no visible difference.
- */
+static int marquee_step(void)
+{
+    const int hold = 1000, travel = marquee.steps * 130;
+    int elapsed = (int)(((rg_system_timer() - marquee.started) / 1000) % (2 * (hold + travel)));
+    if (elapsed < hold)
+        return 0;
+    if (elapsed < hold + travel)
+        return (elapsed - hold) / 130;
+    if (elapsed < 2 * hold + travel)
+        return marquee.steps;
+    return marquee.steps - (elapsed - 2 * hold - travel) / 130;
+}
+
+static const char *marquee_text(const char *text, int width)
+{
+    if (marquee.width != width || strcmp(marquee.text, text))
+    {
+        snprintf(marquee.text, sizeof(marquee.text), "%s", text);
+        marquee.width = width;
+        marquee.started = rg_system_timer();
+        marquee.steps = 0;
+        if (TEXT_RECT(text, 0).width > width)
+        {
+            int lo = 0, hi = 0;
+            for (const char *p = text; *p && hi + 1 < (int)RG_COUNT(marquee.offsets);)
+            {
+                rg_utf8_decode(&p);
+                marquee.offsets[++hi] = p - text;
+            }
+            while (lo + 1 < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (TEXT_RECT(text + marquee.offsets[mid], 0).width > width)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            marquee.steps = hi;
+        }
+    }
+    marquee.last_step = marquee_step();
+    return text + marquee.offsets[marquee.last_step];
+}
+
 bool gui_has_animation(void)
 {
-    if (!gui.browse)
-        return false;
-
-    tab_t *tab = gui_get_current_tab();
-    if (!tab || tab->listbox.length < 1)
-        return false;
-
-    const listbox_item_t *item = &tab->listbox.items[RG_MIN(RG_MAX(tab->listbox.cursor, 0), tab->listbox.length - 1)];
-    layout_t l = gui_layout(tab);
-
-    return TEXT_RECT(item->text, 0).width > l.list_w - l.pad * 2 - ROW_TEXT_INSET;
+    return gui.browse && marquee.steps && marquee_step() != marquee.last_step;
 }
 
 /* -------------------------------------------------------------------------------------- */
@@ -582,10 +622,12 @@ void gui_draw_background(tab_t *tab, int shade)
     {
         rg_surface_free(tab->background);
         tab->background = NULL;
+        tab->background_checked = false;
     }
 
-    if (!tab->background)
+    if (!tab->background_checked)
     {
+        tab->background_checked = true;
         tab->background = gui_get_image("background", tab->name); // Try background_<tabname>.png
         if (!tab->background)
             tab->background = gui_get_image("background", NULL); // Fallback to a background.png
@@ -641,121 +683,103 @@ void gui_draw_background(tab_t *tab, int shade)
  * about picking a system and the artwork is the whole point. In the browser it is a slim band, so
  * the list gets the space instead.
  */
+static void draw_title(int x, int y, int width, int height, const char *title)
+{
+    const int scale = RG_TEXT_BIGGER | RG_TEXT_WIDE;
+    rg_rect_t big = rg_gui_draw_text(0, 0, 0, title, 0, 0, scale | RG_TEXT_DUMMY_DRAW);
+    bool fits = big.width < width && big.height <= height;
+    int text_h = fits ? big.height : rg_gui_get_font_height() + 2;
+    rg_gui_draw_text(x, y + (height - text_h) / 2, width, title, gui.theme->foreground,
+                     C_TRANSPARENT, RG_TEXT_ALIGN_LEFT | (fits ? scale : 0));
+}
+
 void gui_draw_header(tab_t *tab, int offset)
 {
     const rg_gui_palette_t *pal = rg_gui_get_palette();
     layout_t l = gui_layout(tab);
     int logo_box = l.header_h - l.pad * 2;
+    int icon_box = l.header_h - l.line_h - l.pad - 2;
 
-    if (!tab->logo)
-        tab->logo = fit_image(gui_get_image("logo", tab->name), logo_box, logo_box);
+    if (!tab->logo_checked)
+    {
+        tab->logo_checked = true;
+        tab->logo = fit_image(gui_get_image("logo", tab->name), icon_box, icon_box);
+    }
 
     if (gui.browse)
     {
-        // Slim band with a hairline, then logo, name and status
-        rg_gui_fill_blend(0, 0, l.width, l.header_h, pal->background, 165);
-        rg_gui_fill_blend(0, l.header_h - 1, l.width, 1, pal->accent, 150);
-
+        rg_gui_fill_blend(0, 0, l.width, l.header_h, pal->background, 185);
+        rg_gui_fill_blend(0, l.header_h - 1, l.width, 1, pal->divider, 220);
+        int y = l.line_h + l.pad;
+        int h = l.header_h - y - 2;
         int x = l.pad;
-
         if (tab->logo)
         {
-            rg_gui_draw_image(x, (l.header_h - tab->logo->height) / 2, 0, 0, false, tab->logo);
+            rg_gui_draw_image(x, y + (h - tab->logo->height) / 2, 0, 0, false, tab->logo);
             x += tab->logo->width + l.pad;
         }
-
-        // A quarter of the width is left free on the right for the battery/clock cluster, so a long
-        // system name never runs underneath it.
-        rg_gui_draw_text(x, l.pad, l.width - x - l.pad - l.width / 4, tab->desc, gui.theme->foreground,
-                         C_TRANSPARENT, RG_TEXT_BIGGER | RG_TEXT_ALIGN_LEFT);
+        draw_title(x, y, l.width - x - l.pad, h, tab->desc);
         return;
     }
 
     // Carousel: a card holding the logo and the banner, centered a little above the middle so the
     // tab indicator and the hint line below it have room to breathe.
-    int card_w = l.width - l.pad * 4;
-    int card_h = logo_box + l.pad * 3 + l.line_h;
+    int card_w = l.width - l.pad * 6;
+    int card_h = logo_box + l.pad * 5 + l.line_h;
     int card_x = (l.width - card_w) / 2;
     int card_y = (l.height - card_h) / 2 - l.line_h + offset;
 
     // Fitted to the space it will actually occupy inside the card, next to the logo
-    if (!tab->banner)
+    if (!tab->banner_checked)
+    {
+        tab->banner_checked = true;
         tab->banner = fit_image(gui_get_image("banner", tab->name), card_w - l.pad * 6 - logo_box, l.line_h * 2 + 6);
+    }
 
     rg_gui_draw_shadow(card_x, card_y, card_w, card_h, 8, 3);
     rg_gui_draw_panel(card_x, card_y, card_w, card_h, 8, pal->surface, pal->divider, 175);
-    // Accent edge along the top of the card, the same cue the dialogs use for their header chip
-    rg_gui_fill_blend(card_x + 8, card_y + 1, card_w - 16, 1, pal->accent, 190);
+    rg_gui_draw_panel(card_x + l.pad * 2, card_y, card_w / 5, 3, 1, pal->accent, C_NONE, 255);
+    rg_gui_draw_text(0, card_y + (card_h - l.line_h) / 2, card_x, "<", pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
+    rg_gui_draw_text(l.width - card_x, card_y + (card_h - l.line_h) / 2, card_x, ">", pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
 
     int content_x = card_x + l.pad * 2;
     int content_w = card_w - l.pad * 4;
 
     if (tab->logo)
     {
-        rg_gui_draw_image(content_x, card_y + l.pad + (logo_box - tab->logo->height) / 2, 0, 0, false, tab->logo);
+        rg_gui_draw_image(content_x, card_y + 2 * l.pad + (logo_box - tab->logo->height) / 2, 0, 0, false, tab->logo);
         content_x += tab->logo->width + l.pad * 2;
         content_w -= tab->logo->width + l.pad * 2;
     }
 
     if (tab->banner)
-        rg_gui_draw_image(content_x, card_y + l.pad + (logo_box - tab->banner->height) / 2, 0, 0, false, tab->banner);
+        rg_gui_draw_image(content_x, card_y + 2 * l.pad + (logo_box - tab->banner->height) / 2, 0, 0, false, tab->banner);
     else
-        rg_gui_draw_text(content_x, card_y + l.pad + (logo_box - l.line_h * 2) / 2, content_w, tab->desc,
-                         gui.theme->foreground, C_TRANSPARENT, RG_TEXT_BIGGER | RG_TEXT_ALIGN_LEFT);
+        draw_title(content_x, card_y + 2 * l.pad, content_w, logo_box, tab->desc);
 
-    // Status line inside the card: whatever the tab wants to say (it is where "Loading...", the
-    // media player's now-playing line and error text end up), otherwise how many entries it holds.
-    // The cursor position that status[0] carries belongs to the browser, not here.
-    char count[24] = {0};
-    const char *txt_left = tab->status[1].left;
-    const char *txt_right = tab->status[tab->status[1].right[0] ? 1 : 0].right;
+    char count[32];
+    const char *status = tab->status[1].left;
+    if (!*status)
+    {
+        snprintf(count, sizeof(count), _("%d items"), tab->listbox.length);
+        status = count;
+    }
     int status_y = card_y + card_h - l.pad - l.line_h;
-
-    if (!txt_left[0] && tab->initialized)
-    {
-        snprintf(count, sizeof(count), _("%d items"), tab->listbox.length % 100000);
-        txt_left = count;
-    }
-
-    // Drawn only when there is something to say: an empty rule under an empty line looks broken
-    if ((txt_left && *txt_left) || (txt_right && *txt_right))
-    {
-        rg_gui_fill_blend(card_x + l.pad * 2, status_y - l.pad / 2, card_w - l.pad * 4, 1, pal->divider, 200);
-        if (txt_left && *txt_left)
-            rg_gui_draw_text(card_x + l.pad * 2, status_y, card_w - l.pad * 4, txt_left, pal->text_dim, C_TRANSPARENT,
-                             RG_TEXT_ALIGN_LEFT);
-        if (txt_right && *txt_right)
-            rg_gui_draw_text(card_x + l.pad * 2, status_y, card_w - l.pad * 4, txt_right, pal->text_dim, C_TRANSPARENT,
-                             RG_TEXT_ALIGN_RIGHT);
-    }
+    int w = card_w - l.pad * 4;
+    rg_gui_fill_blend(card_x + l.pad * 2, status_y - l.pad, w, 1, pal->divider, 200);
+    rg_gui_draw_text(card_x + l.pad * 2, status_y, w, status, pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
 }
 
-/* Status: the counter and messages, plus the battery/network/clock cluster. */
+// The icon cluster has its own line, so a long system name can use the full width below it.
 void gui_draw_status(tab_t *tab)
 {
     const rg_gui_palette_t *pal = rg_gui_get_palette();
     layout_t l = gui_layout(tab);
-    // Only the tab's own message goes here ("Loading...", the media player's now-playing line).
-    // The item counter lives in the hint bar at the bottom, and printing it twice just made the
-    // header look busy.
-    const char *txt_left = tab->status[1].left;
-    const char *txt_right = tab->status[tab->status[1].right[0] ? 1 : 0].right;
-    int x = l.pad + (tab->logo ? tab->logo->width + l.pad : 0);
-    int y = l.pad + l.line_h * 2;
-
-    // The right-hand status text would run under the icon cluster, so it is placed on the left of
-    // the second line and the icons keep the corner to themselves.
-    if (txt_left && *txt_left)
-        rg_gui_draw_text(x, y, 0, txt_left, pal->text_dim, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
-    if (txt_right && *txt_right)
-    {
-        int left_width = (txt_left && *txt_left) ? TEXT_RECT(txt_left, 0).width + l.pad * 2 : 0;
-        // A chip, so a warning like "No cover" reads as a badge rather than as more body text
-        int chip_w = TEXT_RECT(txt_right, 0).width + l.pad * 2;
-        rg_gui_draw_panel(x + left_width, y - 1, chip_w, l.line_h + 2, 3, pal->surface_alt, C_NONE, 220);
-        rg_gui_draw_text(x + left_width + l.pad, y, 0, txt_right, pal->accent, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
-    }
-
+    const char *status = tab->status[1].right;
+    if (!*status) status = tab->status[1].left;
+    if (!*status) status = tab->navpath ? rg_basename(tab->navpath) : "RETRO-GO";
+    rg_gui_draw_panel(l.pad, 3, 3, l.line_h - 2, 1, pal->accent, C_NONE, 255);
+    rg_gui_draw_text(l.pad + 6, 2, l.width / 2 - l.pad - 6, status, pal->accent, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
     rg_gui_draw_icons();
 }
 
@@ -769,9 +793,9 @@ void gui_draw_list(tab_t *tab)
     if (tab->navpath)
     {
         // Breadcrumb chip for the folder we are inside
-        int width = RG_MIN(TEXT_RECT(tab->navpath, 0).width + l.pad * 3, l.list_w);
+        int width = l.list_w;
         rg_gui_draw_panel(l.list_x, l.content_y, width, l.line_h + 2, 3, pal->surface_alt, C_NONE, 200);
-        rg_gui_draw_text(l.list_x + l.pad, l.content_y + 1, width - l.pad * 2, tab->navpath, pal->text, C_TRANSPARENT,
+        rg_gui_draw_text(l.list_x + l.pad, l.content_y + 1, width - l.pad * 2, rg_relpath(tab->navpath), pal->text, C_TRANSPARENT,
                          RG_TEXT_ALIGN_LEFT);
     }
 
@@ -788,8 +812,15 @@ void gui_draw_list(tab_t *tab)
 
     if (list->length == 0)
     {
-        rg_gui_draw_text(l.list_x, l.list_y + l.list_h / 2 - l.line_h, l.list_w, _("No files"), pal->text_dim,
-                         C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
+        reset_marquee();
+        int y = l.list_y + l.list_h / 2 - 2 * l.line_h;
+        rg_gui_draw_panel(l.pad, y - l.pad, l.width - 2 * l.pad, 4 * l.line_h + 2 * l.pad, 7,
+                          pal->surface, pal->divider, 215);
+        rg_gui_draw_text(l.pad * 2, y, l.width - l.pad * 4, tab->initialized ? _("No files") : _("Loading..."),
+                         pal->accent, C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
+        if (tab->initialized && *tab->empty_hint)
+            rg_gui_draw_text(l.pad * 2, y + l.line_h + l.pad, l.width - l.pad * 4, tab->empty_hint, pal->text,
+                             C_TRANSPARENT, RG_TEXT_ALIGN_CENTER | RG_TEXT_MULTILINE);
         return;
     }
 
@@ -818,11 +849,37 @@ void gui_draw_list(tab_t *tab)
             rg_gui_draw_panel(l.list_x, y, l.list_w, l.row_h, RG_MIN(4, l.row_h / 2), bg, C_NONE, 255);
         }
 
-        draw_marquee(l.list_x + ROW_TEXT_INSET, y + (l.row_h - l.line_h) / 2, l.list_w - ROW_TEXT_INSET - l.pad,
-                     list->items[idx].text, fg, C_TRANSPARENT, selected);
+        int width = l.list_w - ROW_TEXT_INSET - l.pad;
+        const char *text = list->items[idx].text;
+        rg_gui_draw_text(l.list_x + ROW_TEXT_INSET, y + (l.row_h - l.line_h) / 2, width,
+                         selected ? marquee_text(text, width) : text, fg, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
     }
 
     rg_gui_draw_scrollbar(l.list_x + l.list_w + 1, l.list_y, l.list_h, l.list_rows, list->length, line_offset);
+}
+
+// Theme-colored cartridge for games without artwork. No decoder, SD
+// access or extra surface is needed, even on the small panels.
+static void draw_cartridge(int x, int y, int size, const char *extension)
+{
+    const rg_gui_palette_t *pal = rg_gui_get_palette();
+    int unit = RG_MAX(1, size / 16);
+    int line = rg_gui_get_font_height() + 2;
+    rg_gui_draw_shadow(x, y, size, size, 2 * unit, 2);
+    rg_gui_draw_panel(x, y, size, size, 2 * unit, pal->surface_alt, pal->divider, 255);
+    rg_gui_draw_panel(x + 2 * unit, y + unit, size - 4 * unit, size - 5 * unit,
+                      unit, pal->accent_dim, C_NONE, 255);
+    rg_gui_draw_panel(x + 2 * unit, y + size - 3 * unit, size - 4 * unit,
+                      2 * unit, unit, pal->background, C_NONE, 255);
+    for (int i = 4; i < 12; i += 2)
+        rg_gui_fill_blend(x + i * unit, y + size - 3 * unit, unit, 2 * unit, pal->accent, 200);
+
+    char label[8] = {0};
+    for (size_t i = 0; extension && extension[i] && i < sizeof(label) - 1; ++i)
+        label[i] = toupper((unsigned char)extension[i]);
+    rg_gui_fill_blend(x + 3 * unit, y + 2 * unit, size - 6 * unit, unit, pal->accent, 255);
+    rg_gui_draw_text(x + 2 * unit, y + (size - line) / 2, size - 4 * unit, label, pal->text,
+                     C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
 }
 
 /* Cover art or save-state screenshot, in a card of its own on the right of the list. */
@@ -837,7 +894,7 @@ void gui_draw_preview(tab_t *tab)
     int inner_w = l.preview_w - 6;
     int inner_h = l.preview_h - 6;
     int img_w = tab->preview ? RG_MIN(tab->preview->width, inner_w) : inner_w;
-    int img_h = tab->preview ? RG_MIN(tab->preview->height, inner_h) : (inner_w * 3) / 4;
+    int img_h = tab->preview ? RG_MIN(tab->preview->height, inner_h) : RG_MIN(inner_h, (inner_w * 3) / 4);
     int card_w = img_w + 6;
     int card_h = img_h + 6;
     int card_x = l.preview_x + (l.preview_w - card_w) / 2;
@@ -852,40 +909,72 @@ void gui_draw_preview(tab_t *tab)
     }
     else
     {
-        // Placeholder: the system's own logo, dimmed, instead of an empty hole in the layout
-        if (tab->logo)
-        {
-            int lx = card_x + (card_w - tab->logo->width) / 2;
-            int ly = card_y + (card_h - tab->logo->height) / 2 - l.line_h / 2;
-            rg_gui_draw_image(lx, ly, 0, 0, false, tab->logo);
-            rg_gui_dim_area(lx, ly, tab->logo->width, tab->logo->height, 110);
-        }
-        rg_gui_draw_text(card_x, card_y + card_h - l.line_h - 3, card_w, _("No cover"), pal->text_dim, C_TRANSPARENT,
-                         RG_TEXT_ALIGN_CENTER);
+        const listbox_item_t *item = gui_get_selected_item(tab);
+        const retro_file_t *file = item ? item->arg : NULL;
+        int size = RG_MIN(card_h - l.line_h - l.pad * 3, card_w - l.pad * 4);
+        bool folder = item && item->group == 1;
+        if (size >= 30 && file && !folder)
+            draw_cartridge(card_x + (card_w - size) / 2, card_y + l.pad, size, rg_extension(file->name));
+        else if (tab->logo && tab->logo->height <= size)
+            rg_gui_draw_image(card_x + (card_w - tab->logo->width) / 2,
+                              card_y + l.pad + (size - tab->logo->height) / 2, 0, 0, false, tab->logo);
+
+        const char *label = folder ? _("Folder") : file ? file->app->description : tab->desc;
+        if (!folder && file && TEXT_RECT(label, 0).width > card_w - 6)
+            label = file->app->short_name;
+        rg_gui_draw_text(card_x + 3, card_y + card_h - l.line_h - l.pad, card_w - 6, label, pal->text,
+                         C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
     }
 }
 
-/* Hint bar. Which buttons do what is the one thing a launcher should never make you guess. */
+// Fit complete key/label pairs in priority order. Each keycap and its label
+// are measured in the active font so the counter never overwrites a hint.
+static int draw_hint(int x, int limit, int y, int h, const char *key, const char *label)
+{
+    const rg_gui_palette_t *pal = rg_gui_get_palette();
+    int key_w = TEXT_RECT(key, 0).width + 6;
+    int label_w = TEXT_RECT(label, 0).width;
+    if (x + key_w + 3 + label_w > limit)
+        return x;
+    rg_gui_draw_panel(x, y - 1, key_w, h + 2, 3, pal->accent_dim, C_NONE, 255);
+    rg_gui_draw_text(x, y, key_w, key, pal->accent, C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
+    rg_gui_draw_text(x + key_w + 3, y, label_w, label, pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
+    return x + key_w + label_w + 12;
+}
+
 void gui_draw_footer(tab_t *tab)
 {
     const rg_gui_palette_t *pal = rg_gui_get_palette();
     layout_t l = gui_layout(tab);
     int y = l.height - l.footer_h;
-    char counter[24] = {0};
-
-    rg_gui_fill_blend(0, y, l.width, l.footer_h, pal->background, 165);
+    int limit = l.width - l.pad;
+    int x = l.pad;
+    rg_gui_fill_blend(0, y, l.width, l.footer_h, pal->background, 210);
     rg_gui_fill_blend(0, y, l.width, 1, pal->divider, 220);
-
-    rg_gui_draw_text(l.pad, y + l.pad / 2, l.width / 2, _("A Launch   B Back   MENU Info"), pal->text_dim,
-                     C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
-
-    if (tab->listbox.length > 0)
+    y += l.pad;
+    if (gui.browse && tab->listbox.length)
     {
-        snprintf(counter, sizeof(counter), "%d / %d", (tab->listbox.cursor + 1) % 100000,
-                 tab->listbox.length % 100000);
-        rg_gui_draw_text(l.width / 2, y + l.pad / 2, l.width / 2 - l.pad, counter, pal->text, C_TRANSPARENT,
-                         RG_TEXT_ALIGN_RIGHT);
+        char counter[32];
+        snprintf(counter, sizeof(counter), "%d / %d", tab->listbox.cursor + 1, tab->listbox.length);
+        int width = TEXT_RECT(counter, 0).width;
+        limit -= width;
+        rg_gui_draw_text(limit, y, width, counter, pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_RIGHT);
+        limit -= l.pad;
     }
+    if (!gui.browse || tab->listbox.length)
+        x = draw_hint(x, limit, y, l.line_h, "A", _("Open"));
+    if (gui.browse)
+    {
+        x = draw_hint(x, limit, y, l.line_h, "B", _("Back"));
+        if (tab->listbox.sort_mode == SORT_TEXT_ASC && tab->listbox.length > l.list_rows)
+        {
+            int next = draw_hint(x, limit, y, l.line_h, "< >", _("Hold for A-Z"));
+            x = next == x ? draw_hint(x, limit, y, l.line_h, "< >", _("Hold A-Z")) : next;
+        }
+    }
+    else
+        x = draw_hint(x, limit, y, l.line_h, "< >", _("Systems"));
+    draw_hint(x, limit, y, l.line_h, "MENU", _("Info"));
 }
 
 /* Which system you are on, as pills at the bottom of the carousel. */
@@ -912,7 +1001,12 @@ void gui_draw_tab_indicator(void)
 
     int total = (count - 1) * (dot + gap) + active_w;
     int x = (l.width - total) / 2;
-    int y = l.height - l.footer_h - dot;
+    int y = l.height - l.footer_h - dot - l.pad * 2;
+    char position[48];
+    snprintf(position, sizeof(position), "RETRO-GO   %02d / %02d", active_index + 1, count);
+    if (TEXT_RECT(position, 0).width > l.width / 2 - l.pad)
+        snprintf(position, sizeof(position), "%02d / %02d", active_index + 1, count);
+    rg_gui_draw_text(l.pad, 2, l.width / 2 - l.pad, position, pal->text, C_TRANSPARENT, RG_TEXT_ALIGN_LEFT);
 
     for (int i = 0, drawn = 0; i < (int)gui.tabs_count; ++i)
     {
@@ -926,8 +1020,7 @@ void gui_draw_tab_indicator(void)
         drawn++;
     }
 
-    rg_gui_draw_text(0, l.height - l.line_h - 2, l.width, _("A Open   LEFT RIGHT Systems   MENU Info"), pal->text_dim,
-                     C_TRANSPARENT, RG_TEXT_ALIGN_CENTER);
+    gui_draw_footer(gui_get_current_tab());
 }
 
 void gui_set_preview(tab_t *tab, rg_image_t *preview)
@@ -951,40 +1044,34 @@ void gui_set_preview(tab_t *tab, rg_image_t *preview)
 void gui_load_preview(tab_t *tab)
 {
     listbox_item_t *item = gui_get_selected_item(tab);
-    bool show_missing_cover = false;
     uint32_t order;
 
     gui_set_preview(tab, NULL);
 
-    if (!item || !item->arg || gui.low_memory_mode)
+    if (!tab || !tab->supports_preview || !item || !item->arg || gui.low_memory_mode ||
+        ((retro_file_t *)item->arg)->type != RETRO_TYPE_FILE)
         return;
 
     switch (gui.show_preview)
     {
         case PREVIEW_MODE_COVER_SAVE:
-            show_missing_cover = true;
             order = 0x4123;
             break;
         case PREVIEW_MODE_SAVE_COVER:
-            show_missing_cover = true;
             order = 0x1234;
             break;
         case PREVIEW_MODE_COVER_ONLY:
-            show_missing_cover = true;
             order = 0x0123;
             break;
         case PREVIEW_MODE_SAVE_ONLY:
-            show_missing_cover = false;
             order = 0x0004;
             break;
         default:
-            show_missing_cover = false;
             order = 0x0000;
     }
 
     retro_file_t *file = item->arg;
     retro_app_t *app = file->app;
-    uint32_t errors = 0;
 
     while (order && !tab->preview)
     {
@@ -1011,9 +1098,11 @@ void gui_load_preview(tab_t *tab)
             if (path_len < RG_PATH_MAX - 3) // Don't bother if we already have an overflow
                 strcpy(path + path_len - strlen(rg_extension(file->name) ?: ""), "png");
         }
-        else if (type == 0x4 && file->saves > 0) // Save state screenshot (png)
+        else if (type == 0x4 && strlen(file->folder) + 1 + strlen(file->name) <= ROM_PATH_LIMIT) // Save state screenshot (png)
         {
-            snprintf(path, RG_PATH_MAX, "%s/%s", file->folder, file->name);
+            strcpy(path, file->folder);
+            strcat(path, "/");
+            strcat(path, file->name);
             uint8_t last_used_slot = rg_emu_get_last_used_slot(path);
             if (last_used_slot != 0xFF)
             {
@@ -1027,18 +1116,10 @@ void gui_load_preview(tab_t *tab)
         {
             RG_LOGD("Looking for %s", path);
             gui_set_preview(tab, rg_surface_load_image_file(path, 0));
-            // if (!tab->preview && rg_storage_exists(path))
-            //     errors++;
         }
-
-        file->missing_cover |= (tab->preview ? 0 : 1) << type;
-    }
-
-    if (!tab->preview && file->checksum && (show_missing_cover || errors))
-    {
-        RG_LOGD("No image found for '%s'\n", file->name);
-        gui_set_status(tab, NULL, errors ? "Bad cover" : "No cover");
-        // gui_draw_status(tab);
-        // tab->preview = gui_get_image("cover", file->app);
+        if (gui.joystick)
+            break; // Interrupted CRC reads are not evidence of a missing cover.
+        if (!tab->preview)
+            file->missing_cover |= 1 << type;
     }
 }

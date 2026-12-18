@@ -1,6 +1,7 @@
 #include <rg_system.h>
 #include <sys/time.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,13 @@ static rg_gui_event_t toggle_tab_cb(rg_gui_option_t *option, rg_gui_event_t even
     tab_t *tab = gui.tabs[option->arg];
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
     {
-        tab->enabled = !tab->enabled;
+        size_t visible = 0;
+        for (size_t i = 0; i < gui.tabs_count; ++i)
+            visible += gui.tabs[i]->enabled;
+        if (!tab->enabled || visible > 1)
+            tab->enabled = !tab->enabled;
+        else
+            rg_gui_alert(_("Hide tabs"), _("Keep one tab visible"));
     }
     strcpy(option->value, tab->enabled ? _("Show") : _("Hide"));
     return RG_DIALOG_VOID;
@@ -184,7 +191,7 @@ static rg_gui_event_t updater_cb(rg_gui_option_t *option, rg_gui_event_t event)
 
 static rg_gui_event_t webui_switch_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
-    bool enabled = rg_settings_get_number(NS_APP, SETTING_WEBUI, 0);
+    bool enabled = rg_settings_get_number(NS_APP, SETTING_WEBUI, true);
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
     {
         enabled = !enabled;
@@ -245,6 +252,11 @@ static rg_gui_event_t prebuild_cache_cb(rg_gui_option_t *option, rg_gui_event_t 
         webui_stop();
         #endif
         crc_cache_prebuild();
+        #ifdef RG_ENABLE_NETWORKING
+        if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+            webui_start();
+        #endif
+        return RG_DIALOG_REDRAW;
     }
     return RG_DIALOG_VOID;
 }
@@ -318,6 +330,7 @@ static void retro_loop(void)
     int64_t next_idle_event = 0;
     int repeats = 0;
     int joystick, prev_joystick;
+    uint32_t interrupted_by = 0;
     int change_tab = 0;
     int browse_last = -1;
     bool redraw_pending = true;
@@ -337,6 +350,11 @@ static void retro_loop(void)
     if (!gui_get_current_tab())
         gui.selected_tab = 0;
     tab = gui_set_current_tab(gui.selected_tab);
+    size_t visible = 0;
+    for (size_t i = 0; i < gui.tabs_count; ++i)
+        visible += gui.tabs[i]->enabled;
+    if (!visible)
+        tab->enabled = true;
 
     while (true)
     {
@@ -355,10 +373,20 @@ static void retro_loop(void)
             continue;
         }
 
+        // Only the launcher thread may release lists and images referenced by dialogs.
+        if (atomic_exchange(&gui.files_changed, false))
+        {
+            gui_invalidate();
+            gui_update_theme();
+            redraw_pending = true;
+        }
+
         prev_joystick = gui.joystick;
         joystick = 0;
 
-        if ((gui.joystick = rg_input_read_gamepad()))
+        gui.joystick = interrupted_by ? interrupted_by : rg_input_read_gamepad();
+        interrupted_by = 0;
+        if (gui.joystick)
         {
             if (prev_joystick != gui.joystick)
             {
@@ -369,7 +397,11 @@ static void retro_loop(void)
             else if ((rg_system_timer() - next_repeat) >= 0)
             {
                 joystick = gui.joystick;
-                repeats++;
+                // Bound auto-repeat and never repeat an action into a newly opened screen.
+                if (joystick & ~(RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT | RG_KEY_START | RG_KEY_SELECT))
+                    joystick = 0;
+                if (repeats < 6)
+                    repeats++;
                 next_repeat = rg_system_timer() + 400000 / (repeats + 1);
             }
         }
@@ -436,11 +468,11 @@ static void retro_loop(void)
                 redraw_pending = true;
             }
             else if (joystick == RG_KEY_LEFT) {
-                gui_scroll_list(tab, SCROLL_PAGE, -1);
+                gui_scroll_list(tab, repeats ? SCROLL_INITIAL : SCROLL_PAGE, -1);
                 redraw_pending = true;
             }
             else if (joystick == RG_KEY_RIGHT) {
-                gui_scroll_list(tab, SCROLL_PAGE, 1);
+                gui_scroll_list(tab, repeats ? SCROLL_INITIAL : SCROLL_PAGE, 1);
                 redraw_pending = true;
             }
             else if (joystick == RG_KEY_A) {
@@ -487,6 +519,10 @@ static void retro_loop(void)
             gui.joystick = 0;
             prev_joystick = 0;
             gui_event(TAB_IDLE, tab);
+            // Cover lookup and CRC calculation poll the pad to abort early.
+            // Deliver even a short tap to the next loop as a new press.
+            interrupted_by = gui.joystick;
+            gui.joystick = 0;
             next_idle_event = rg_system_timer() + 100000;
             // Once a second for the clock and status text, but on every idle tick (100ms) while
             // something on screen is actually moving - that is what makes a long game name scroll
@@ -494,10 +530,8 @@ static void retro_loop(void)
             if (gui.idle_counter % 10 == 1 || gui_has_animation())
                 redraw_pending = true;
         }
-        else if (gui.idle_counter)
-        {
+        if (!change_tab && !redraw_pending && browse_last == gui.browse)
             rg_task_delay(10);
-        }
     }
 }
 
@@ -550,6 +584,7 @@ void event_handler(int event, void *arg)
     if (event == RG_EVENT_CLEAR_CACHE)
     {
         media_clear_cache();
+        gui_invalidate();
         applications_forget_lists();
     }
 }

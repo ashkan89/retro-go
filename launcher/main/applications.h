@@ -7,6 +7,9 @@
 
 typedef struct retro_app_s retro_app_t;
 
+// Allow room for the longest derived save path, including the last-slot marker.
+#define ROM_PATH_LIMIT (RG_PATH_MAX - sizeof(RG_BASE_PATH_SAVES "/-255.sav") + sizeof(RG_BASE_PATH_ROMS "/"))
+
 enum
 {
     RETRO_TYPE_INVALID = 0,
@@ -20,7 +23,6 @@ typedef struct
     const char *folder;
     uint32_t checksum;
     uint16_t missing_cover;
-    uint8_t saves;
     uint8_t type;
     retro_app_t *app;
 } retro_file_t;
@@ -58,5 +60,6 @@ void applications_scan_all(void);
 void applications_forget_lists(void);
 void application_show_file_menu(retro_file_t *file, bool simplified);
 bool application_get_file_crc32(retro_file_t *file);
+// The returned name borrows storage from path.
 bool application_path_to_file(const char *path, retro_file_t *out_file);
 void crc_cache_prebuild(void);

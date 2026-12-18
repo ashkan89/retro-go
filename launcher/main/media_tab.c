@@ -37,7 +37,7 @@ static void tab_refresh(tab_t *tab)
     char line[92];
     int row = 0;
 
-    gui_resize_list(tab, 9);
+    if (!gui_resize_list(tab, 9)) return;
     tab->listbox.sort_mode = SORT_NONE;
 
     media_status_line(line, sizeof(line));
@@ -160,6 +160,7 @@ void media_tab_init(void)
     // banner_mediaplayer.png, background_mediaplayer.png) and for its hide-tab setting, so
     // it follows the short lowercase form the emulator tabs use.
     media_tab = gui_add_tab("mediaplayer", "Media Player", NULL, event_handler);
+    gui_set_status(media_tab, _("Open Media Player"), "");
 }
 
 void gui_invalidate_media_tab(void)

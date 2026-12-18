@@ -74,7 +74,7 @@ static void scan_folder(tab_t *tab, const char *path, const char *selection)
 
     RG_LOGI("Found %d files", (int)files_count);
 
-    gui_resize_list(tab, files_count);
+    if (!gui_resize_list(tab, files_count)) return;
     tab->listbox.cursor = 0;
 
     for (size_t i = 0; i < files_count; i++)

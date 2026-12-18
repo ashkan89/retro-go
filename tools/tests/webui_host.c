@@ -15,7 +15,7 @@
 #define ESP_FAIL -1
 typedef int esp_err_t;
 typedef struct {const char *uri; size_t content_len;} httpd_req_t;
-static struct {bool http_lock;} gui;
+static struct {_Atomic bool http_lock, files_changed;} gui;
 static char transfer_buffer[TRANSFER_SIZE], *http_buffer = transfer_buffer;
 extern const unsigned char webui_gzip[];
 extern const size_t webui_gzip_size;
@@ -112,9 +112,11 @@ int main(void) {
     httpd_req_t req={"sd/new%20file.txt",12};
     reset("hello world!");assert(http_upload_handler(&req)==0);assert(!strcmp(served,"OK"));
     expect_file("sd/new file.txt","hello world!");assert(!rg_storage_exists("sd/new file.txt.rg-upload"));
+    assert(gui.files_changed);gui.files_changed=false;
     reset("replacement!");assert(http_upload_handler(&req)==0);assert(!strncmp(status,"409",3));expect_file("sd/new file.txt","hello world!");
     allow_overwrite=true;reset("replacement!");fail_at=3;http_upload_handler(&req);expect_file("sd/new file.txt","hello world!");
     reset("replacement!");fail_publish=true;http_upload_handler(&req);assert(!strncmp(status,"500",3));expect_file("sd/new file.txt","hello world!");fail_publish=false;
+    assert(!gui.files_changed);
     reset("replacement!");assert(!http_upload_handler(&req));expect_file("sd/new file.txt","replacement!");assert(!rg_storage_exists("sd/new file.txt.rg-backup"));
     reset("hello world!");assert(!http_upload_handler(&req));allow_overwrite=false;
     req.uri="sd/aborted.txt";reset("hello world!");fail_at=3;http_upload_handler(&req);

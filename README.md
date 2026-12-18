@@ -45,6 +45,21 @@ optimized to reduce their cpu, memory, and flash needs without reducing compatib
 ### Screenshots
 ![Preview](assets/retro-go-preview.jpg)
 
+### Launcher controls
+
+| Button | In a game list |
+| --- | --- |
+| Up / Down | Move one row, wrapping at the ends |
+| Left / Right | Move one page. Keep holding to jump between initials in alphabetical lists. Recently played and Media keep paging. |
+| Select / Start | Switch to the previous or next visible system |
+| A | Open a folder or the game menu for resume, new game, favorites and file properties |
+| B | Return to the parent folder or the system carousel |
+| Option | Change the start screen, previews, theme and visible tabs |
+| Menu | Open system tools, including **Scan Game List** after adding games to the SD card |
+
+For longer titles, pause on the selected row to scroll its name. Choose
+**Option → Preview → None** to use the full screen width for the list.
+
 
 # Installation
 
@@ -54,7 +69,7 @@ in `/retro-go/themes/`. The complete web manager is embedded in firmware flash
 and works without installing any HTML on the SD card.
 For a local checkout, run `python tools/gen_images.py` and copy
 `build/sdcard-assets/retro-go/` to the SD root. Missing artwork falls back to text
-and plain backgrounds. Enable **Web manager** in the launcher and open the
+and a built-in background. Enable **Web manager** in the launcher and open the
 device's IP address in your browser. See [the web manager guide](WEBUI.md)
 and [the SD asset details](assets/SD_ASSETS.md).
 

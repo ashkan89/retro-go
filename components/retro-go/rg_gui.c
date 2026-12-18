@@ -602,6 +602,7 @@ rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, //
     const rg_font_t *font = gui.font;
     int padding = (flags & RG_TEXT_NO_PADDING) ? 0 : 1;
     int font_height = (flags & RG_TEXT_BIGGER) ? gui.font_height * 2 : gui.font_height;
+    int wide = (flags & RG_TEXT_WIDE) != 0;
     int monospace = ((flags & RG_TEXT_MONOSPACE) || font->type == 0) ? font->width : 0;
     int line_height = font_height + padding * 2;
     int line_count = 0;
@@ -623,7 +624,7 @@ rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, //
         for (const char *ptr = text; *ptr;)
         {
             int chr = rg_utf8_decode(&ptr);
-            line_width += monospace ?: get_glyph(NULL, font, font_height, chr);
+            line_width += (monospace ?: get_glyph(NULL, font, font_height, chr)) << wide;
 
             if (chr == '\n' || *ptr == 0)
             {
@@ -662,7 +663,7 @@ rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, //
             while (x_offset < draw_width && *line && *line != '\n')
             {
                 int chr = rg_utf8_decode(&line);
-                int width = monospace ?: get_glyph(NULL, font, font_height, chr);
+                int width = (monospace ?: get_glyph(NULL, font, font_height, chr)) << wide;
                 if (draw_width - x_offset < width) // Do not truncate glyphs
                     break;
                 x_offset += width;
@@ -688,7 +689,7 @@ rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, //
             uint32_t bitmap[font_height];
             const char *prev_ptr = ptr;
             int glyph_width = get_glyph(bitmap, font, font_height, rg_utf8_decode(&ptr));
-            int width = monospace ?: glyph_width;
+            int width = (monospace ?: glyph_width) << wide;
 
             if (draw_width - x_offset < width) // Do not truncate glyphs
             {
@@ -706,7 +707,7 @@ rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, //
                     {
                         uint16_t *output = &draw_buffer[(draw_width * (y + padding)) + x_offset];
                         for (int x = 0; x < width; x++)
-                            output[x] = ((row >> x) & 1) ? color_fg : color_bg;
+                            output[x] = ((row >> (x >> wide)) & 1) ? color_fg : color_bg;
                     }
                 }
             }

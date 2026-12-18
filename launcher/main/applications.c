@@ -75,31 +75,10 @@ static int scan_folder_cb(const rg_scandir_t *entry, void *arg)
         .folder = rg_unique_string(entry->dirname),
         .checksum = 0,
         .missing_cover = 0,
-        .saves = 0,
         .type = type,
         .app = (void*)app,
     };
 
-    return RG_SCANDIR_CONTINUE;
-}
-
-static int scan_saves_cb(const rg_scandir_t *entry, void *arg)
-{
-    if (entry->is_file && rg_extension_match(entry->basename, "sav"))
-    {
-        retro_app_t *app = (retro_app_t *)arg;
-        for (size_t i = 0; i < app->files_count; i++)
-        {
-            retro_file_t *file = &app->files[i];
-            // Saves are the rom name with possibly `.sav` or `-0.sav` appended.
-            if (strncmp(entry->basename, file->name, strlen(file->name)) == 0)
-            {
-                // FIXME: Check if folder matches first
-                file->saves++;
-                break;
-            }
-        }
-    }
     return RG_SCANDIR_CONTINUE;
 }
 
@@ -311,7 +290,9 @@ static bool romcache_load(retro_app_t *app, bool *out_stale)
         goto done;
     }
 
-    if (header.folders > RG_COUNT(folders))
+    if (!header.folders || header.folders > RG_COUNT(folders) ||
+        header.entries > (size_t)(end - ptr) / (sizeof(romcache_entry_t) + 1) ||
+        header.entries > UINT32_MAX / sizeof(retro_file_t))
         goto done;
 
     for (uint32_t i = 0; i < header.folders; i++)
@@ -329,10 +310,15 @@ static bool romcache_load(retro_app_t *app, bool *out_stale)
 
         memcpy(folder, ptr, entry.path_len), ptr += entry.path_len;
         folder[entry.path_len] = 0;
+        size_t root_len = strlen(app->paths.roms);
+        if (strlen(folder) != entry.path_len || strncmp(folder, app->paths.roms, root_len) ||
+            (folder[root_len] && folder[root_len] != '/') || strstr(folder, "/.") ||
+            strstr(folder, "//") || strchr(folder, '\\'))
+            goto done;
         folders[folders_count++] = rg_unique_string(folder);
 
         rg_stat_t stat = rg_storage_stat(folder);
-        if (!stat.exists || (int64_t)stat.mtime != entry.mtime)
+        if (!stat.is_dir || (int64_t)stat.mtime != entry.mtime)
         {
             RG_LOGI("Folder '%s' changed since it was cached", folder);
             stale = true;
@@ -342,14 +328,21 @@ static bool romcache_load(retro_app_t *app, bool *out_stale)
     // Grow once for the whole list instead of reallocating per entry like the scanner has to
     if (header.entries > app->files_capacity)
     {
-        retro_file_t *files = realloc(app->files, (header.entries + 10) * sizeof(retro_file_t));
+        retro_file_t *files = realloc(app->files, header.entries * sizeof(retro_file_t));
         if (!files)
             goto done;
         app->files = files;
-        app->files_capacity = header.entries + 10;
+        app->files_capacity = header.entries;
     }
 
     app->files_count = 0;
+
+    if (header.entries && !app->filenames)
+    {
+        app->filenames = rg_bucket_create(4096);
+        if (!app->filenames)
+            goto done;
+    }
 
     for (uint32_t i = 0; i < header.entries; i++)
     {
@@ -370,6 +363,12 @@ static bool romcache_load(retro_app_t *app, bool *out_stale)
         name_buffer[entry.name_len] = 0;
         ptr += entry.name_len;
 
+        if (!entry.name_len || strlen(name_buffer) != entry.name_len || name_buffer[0] == '.' ||
+            strpbrk(name_buffer, "/\\\r\n") ||
+            strlen(folders[entry.folder_index]) + 1 + entry.name_len >= RG_PATH_MAX ||
+            (entry.type != RETRO_TYPE_FOLDER && entry.type != RETRO_TYPE_FILE))
+            goto done;
+
         char *name = rg_bucket_insert(app->filenames, name_buffer, entry.name_len + 1);
         if (!name)
             goto done;
@@ -379,13 +378,12 @@ static bool romcache_load(retro_app_t *app, bool *out_stale)
             .folder = folders[entry.folder_index],
             .checksum = 0,
             .missing_cover = 0,
-            .saves = 0,
             .type = entry.type,
             .app = app,
         };
     }
 
-    valid = true;
+    valid = ptr == end;
 
 done:
     free(data);
@@ -396,7 +394,7 @@ done:
         // games with no explanation. Drop it and let the caller scan.
         app->files_count = 0;
         rg_bucket_free(app->filenames);
-        app->filenames = rg_bucket_create(4096);
+        app->filenames = NULL;
         return false;
     }
 
@@ -438,7 +436,10 @@ static int romcache_peek_count(const retro_app_t *app)
 static void romcache_forget(retro_app_t *app)
 {
     rg_bucket_free(app->filenames);
-    app->filenames = rg_bucket_create(4096);
+    app->filenames = NULL;
+    free(app->files);
+    app->files = NULL;
+    app->files_capacity = 0;
     app->files_count = 0;
     app->initialized = false;
     app->cached = false;
@@ -503,13 +504,8 @@ static void application_init(retro_app_t *app)
 
     app->cached_count = app->files_count;
 
-    // Save states are deliberately not cached: they appear and disappear while you play, and the
-    // saves folder is small enough to walk every time.
-    for (size_t i = 0; i < app->files_count; i++)
-        app->files[i].saves = 0;
-    rg_storage_scandir(app->paths.saves, scan_saves_cb, app, RG_SCANDIR_RECURSIVE);
-    // rg_storage_scandir(app->paths.covers, scan_folder_cb3, app, RG_SCANDIR_RECURSIVE);
-
+    // Resolve the selected game's exact save path lazily. Walking every
+    // save and matching filename prefixes was quadratic and mixed folders.
     app->use_crc_covers = rg_storage_exists(strcat(app->paths.covers, "/0"));
     app->paths.covers[strlen(app->paths.covers) - 2] = 0;
 
@@ -524,22 +520,26 @@ static const char *get_file_path(retro_file_t *file)
     return buffer;
 }
 
-static void application_start(retro_file_t *file, int load_state)
+static void application_start(retro_file_t *file, const char *path, int load_state)
 {
     RG_ASSERT_ARG(file);
-    char *part = strdup(file->app->partition);
-    char *name = strdup(file->app->short_name);
-    char *path = strdup(get_file_path(file));
+    if (!rg_storage_stat(path).is_file)
+    {
+        rg_gui_alert(_("File not found"), file->name);
+        return;
+    }
+    const retro_app_t *app = file->app;
     int flags = (gui.startup_mode ? RG_BOOT_ONCE : 0);
     if (load_state != -1)
     {
         flags |= RG_BOOT_RESUME;
         flags |= (load_state << 4) & RG_BOOT_SLOT_MASK;
     }
-    bookmark_add(BOOK_TYPE_RECENT, file); // This could relocate *file, but we no longer need it
+    if (!bookmark_add(BOOK_TYPE_RECENT, file))
+        RG_LOGW("Could not save recently played list");
     // Emulator audio owns I2S exclusively, so hand the hardware back before switching apps.
     media_suspend_for_app();
-    rg_system_switch_app(part, name, path, flags);
+    rg_system_switch_app(app->partition, app->short_name, path, flags);
 }
 
 static uint32_t crc_read_file(retro_file_t *file, bool interactive)
@@ -586,8 +586,9 @@ static void crc_cache_init(void)
 
     void *data_ptr = crc_cache;
     size_t data_len = sizeof(*crc_cache);
-    rg_storage_read_file(RG_BASE_PATH_CACHE "/crc32.bin", &data_ptr, &data_len, RG_FILE_USER_BUFFER);
-    if (crc_cache->magic == CRC_CACHE_MAGIC && crc_cache->count <= CRC_CACHE_MAX_ENTRIES)
+    if (rg_storage_read_file(RG_BASE_PATH_CACHE "/crc32.bin", &data_ptr, &data_len, RG_FILE_USER_BUFFER) &&
+        crc_cache->magic == CRC_CACHE_MAGIC && crc_cache->count <= CRC_CACHE_MAX_ENTRIES &&
+        data_len == 8 + crc_cache->count * sizeof(crc_cache->entries[0]))
     {
         RG_LOGI("Loaded CRC cache (entries: %d)", (int)crc_cache->count);
         crc_cache_dirty = false;
@@ -683,14 +684,22 @@ void crc_cache_prebuild(void)
         if (!app->available)
             continue;
 
-        if (!app->initialized)
+        bool already_open = app->initialized;
+        if (!already_open)
             application_init(app);
 
+        int64_t last_progress = 0;
         for (int j = 0; j < app->files_count; j++)
         {
             retro_file_t *file = &app->files[j];
 
-            rg_gui_draw_message(_("Scanning %s %d/%d"), app->short_name, j, app->files_count);
+            if (file->type != RETRO_TYPE_FILE)
+                continue;
+            if (!last_progress || rg_system_timer() - last_progress >= 150000)
+            {
+                rg_gui_draw_message(_("Scanning %s %d/%d"), app->short_name, j + 1, app->files_count);
+                last_progress = rg_system_timer();
+            }
 
             // Give up on any button press to improve responsiveness
             if (rg_input_read_gamepad())
@@ -706,6 +715,8 @@ void crc_cache_prebuild(void)
                 crc_cache_update(file);
         }
 
+        if (!already_open)
+            romcache_forget(app);
         if (rg_input_read_gamepad())
             break;
 
@@ -732,7 +743,13 @@ static void tab_refresh(tab_t *tab, const char *selected)
 
     if (app->files_count > 0)
     {
-        gui_resize_list(tab, app->files_count);
+        // Allocate only the current folder, not a row for every ROM on the card.
+        size_t rows = 0;
+        for (size_t i = 0; i < app->files_count; ++i)
+            if (app->files[i].folder == folder && app->files[i].type != RETRO_TYPE_INVALID)
+                ++rows;
+        if (!gui_resize_list(tab, rows))
+            return;
 
         for (size_t i = 0; i < app->files_count; i++)
         {
@@ -741,7 +758,7 @@ static void tab_refresh(tab_t *tab, const char *selected)
             if (file->type == RETRO_TYPE_INVALID || !file->name)
                 continue;
 
-            if (file->folder != folder && strcmp(file->folder, folder) != 0)
+            if (file->folder != folder)
                 continue;
 
             if (file->type == RETRO_TYPE_FOLDER)
@@ -768,14 +785,17 @@ static void tab_refresh(tab_t *tab, const char *selected)
 
     if (items_count == 0)
     {
-        gui_resize_list(tab, 6);
-        sprintf(tab->listbox.items[0].text, _("Welcome to Retro-Go!"));
-        sprintf(tab->listbox.items[1].text, " ");
-        sprintf(tab->listbox.items[2].text, _("Place roms in folder: %s"), rg_relpath(app->paths.roms));
-        sprintf(tab->listbox.items[3].text, _("With file extension: %s"), app->extensions);
-        sprintf(tab->listbox.items[4].text, " ");
-        sprintf(tab->listbox.items[5].text, _("You can hide this tab in the menu"));
-        tab->listbox.cursor = 4;
+        if (!app->initialized)
+            snprintf(tab->empty_hint, sizeof(tab->empty_hint), "%s", _("SD read failed"));
+        else
+        {
+            int n = snprintf(tab->empty_hint, sizeof(tab->empty_hint), _("Place roms in folder: %s"), rg_relpath(folder));
+            if (n > 0 && (size_t)n + 2 < sizeof(tab->empty_hint))
+            {
+                tab->empty_hint[n++] = '\n';
+                snprintf(tab->empty_hint + n, sizeof(tab->empty_hint) - n, _("With file extension: %s"), app->extensions);
+            }
+        }
     }
     else if (selected)
     {
@@ -880,6 +900,9 @@ static void event_handler(gui_event_t event, tab_t *tab)
 bool application_path_to_file(const char *path, retro_file_t *file)
 {
     RG_ASSERT_ARG(path && file);
+    if (strlen(path) >= RG_PATH_MAX || !*rg_basename(path) || strstr(path, "/.") ||
+        strstr(path, "//") || strchr(path, '\\'))
+        return false;
 
     for (int i = 0; i < apps_count; ++i)
     {
@@ -887,9 +910,8 @@ bool application_path_to_file(const char *path, retro_file_t *file)
         if (strncmp(path, apps[i]->paths.roms, baselen) == 0 && path[baselen] == '/')
         {
             *file = (retro_file_t) {
-                .name = strdup(rg_basename(path)),
+                .name = rg_basename(path),
                 .folder = rg_unique_string(rg_dirname(path)),
-                .saves = 0xFF, // We don't know, but we want gui_load_preview to check if needed
                 .type = RETRO_TYPE_FILE,
                 .app = apps[i],
             };
@@ -933,11 +955,11 @@ bool application_get_file_crc32(retro_file_t *file)
     return file->checksum > 0;
 }
 
-static void show_file_info(retro_file_t *file)
+static void show_file_info(retro_file_t *file, const char *rom_path)
 {
     char filesize[16];
     char filecrc[16] = "Compute";
-    rg_stat_t info = rg_storage_stat(get_file_path(file));
+    rg_stat_t info = rg_storage_stat(rom_path);
 
     if (!info.exists)
     {
@@ -971,12 +993,33 @@ static void show_file_info(retro_file_t *file)
         case 5:
             if (rg_gui_confirm(_("Delete selected file?"), 0, 0))
             {
-                if (remove(get_file_path(file)) == 0)
+                if (remove(rom_path) == 0)
                 {
-                    bookmark_remove(BOOK_TYPE_FAVORITE, file);
-                    bookmark_remove(BOOK_TYPE_RECENT, file);
-                    file->type = RETRO_TYPE_INVALID;
-                    gui_event(TAB_REFRESH, gui_get_current_tab());
+                    // Removing a bookmark can move the entry we were called with.
+                    // Keep the key in independent storage until both books are updated.
+                    retro_file_t key = *file;
+                    key.name = rg_basename(rom_path);
+                    bookmark_remove(BOOK_TYPE_FAVORITE, &key);
+                    bookmark_remove(BOOK_TYPE_RECENT, &key);
+                    char cache_path[RG_PATH_MAX];
+                    romcache_path(key.app, cache_path, sizeof(cache_path));
+                    remove(cache_path);
+                    for (int i = 0; i < apps_count; ++i)
+                    {
+                        if (apps[i] != key.app)
+                            continue;
+                        tab_t *tab = gui_get_tab(i);
+                        for (size_t j = 0; j < key.app->files_count; ++j)
+                        {
+                            retro_file_t *entry = &key.app->files[j];
+                            if (entry->folder == key.folder && !strcmp(entry->name, key.name))
+                                entry->type = RETRO_TYPE_INVALID;
+                        }
+                        if (tab->initialized)
+                            gui_event(TAB_REFRESH, tab);
+                        else
+                            gui_set_status(tab, _("Not scanned"), "");
+                    }
                     return;
                 }
             }
@@ -989,10 +1032,16 @@ static void show_file_info(retro_file_t *file)
 
 void application_show_file_menu(retro_file_t *file, bool advanced)
 {
-    char *rom_path = strdup(get_file_path(file));
+    if (strlen(get_file_path(file)) > ROM_PATH_LIMIT)
+    {
+        rg_gui_alert(_("Path too long"), _("Shorten the file or folder name."));
+        return;
+    }
+    char rom_path[RG_PATH_MAX];
+    strcpy(rom_path, get_file_path(file));
     char *sram_path = rg_emu_get_path(RG_PATH_SAVE_SRAM, rom_path);
     rg_emu_states_t *savestates = rg_emu_get_states(rom_path, 4);
-    bool has_save = savestates->used > 0; // Don't rely on file->saves just yet
+    bool has_save = savestates->used > 0;
     bool has_sram = rg_storage_exists(sram_path);
     bool is_fav = bookmark_exists(BOOK_TYPE_FAVORITE, file);
     int slot = -1;
@@ -1014,19 +1063,47 @@ void application_show_file_menu(retro_file_t *file, bool advanced)
     case 0:
         if ((slot = rg_gui_savestate_menu(_("Resume"), rom_path)) == -1)
             break;
+        if (slot < 0 || slot >= 4 || !savestates->slots[slot].is_used)
+        {
+            rg_gui_alert(_("Resume"), _("Empty slot"));
+            break;
+        }
         /* fallthrough */
     case 1:
         crc_cache_save();
         gui_save_config();
-        application_start(file, slot);
+        application_start(file, rom_path, slot);
         break;
 
     case 2:
-        while ((slot = rg_gui_savestate_menu(_("Delete save?"), rom_path)) != -1)
+        while (savestates->used && (slot = rg_gui_savestate_menu(_("Delete save?"), rom_path)) != -1)
         {
+            if (slot < 0 || slot >= 4 || !savestates->slots[slot].is_used)
+                continue;
+            if (remove(savestates->slots[slot].file) != 0)
+            {
+                rg_gui_alert(_("Delete save"), _("Could not save changes."));
+                break;
+            }
             remove(savestates->slots[slot].preview);
-            remove(savestates->slots[slot].file);
-            // FIXME: We should update the last slot used here
+            savestates->slots[slot].is_used = false;
+            --savestates->used;
+            if (rg_emu_get_last_used_slot(rom_path) == slot)
+            {
+                uint8_t latest = 0xFF;
+                for (int i = 0; i < 4; ++i)
+                    if (savestates->slots[i].is_used &&
+                        (latest == 0xFF || savestates->slots[i].mtime > savestates->slots[latest].mtime))
+                        latest = i;
+                char *marker = rg_emu_get_path(RG_PATH_SAVE_STATE + 0xFF, rom_path);
+                if (latest == 0xFF)
+                    remove(marker);
+                else if (!rg_storage_write_file(marker, &latest, sizeof(latest), RG_FILE_ATOMIC_WRITE))
+                    RG_LOGW("Could not update last save slot");
+                free(marker);
+            }
+            file->missing_cover = 0;
+            gui_set_preview(gui_get_current_tab(), NULL);
         }
         if (has_sram && rg_gui_confirm(_("Delete sram file?"), 0, 0))
         {
@@ -1035,21 +1112,18 @@ void application_show_file_menu(retro_file_t *file, bool advanced)
         break;
 
     case 3:
-        if (is_fav)
-            bookmark_remove(BOOK_TYPE_FAVORITE, file);
-        else
-            bookmark_add(BOOK_TYPE_FAVORITE, file); // This could relocate *file
+        if (!(is_fav ? bookmark_remove(BOOK_TYPE_FAVORITE, file) : bookmark_add(BOOK_TYPE_FAVORITE, file)))
+            rg_gui_alert(_("Favorites"), _("Could not save changes."));
         break;
 
     case 4:
-        show_file_info(file);
+        show_file_info(file, rom_path);
         break;
 
     default:
         break;
     }
 
-    free(rom_path);
     free(sram_path);
     free(savestates);
 
@@ -1077,12 +1151,9 @@ static void application(const char *desc, const char *name, const char *exts, co
     snprintf(app->paths.saves, RG_PATH_MAX, RG_BASE_PATH_SAVES "/%s", app->short_name);
     snprintf(app->paths.roms, RG_PATH_MAX, RG_BASE_PATH_ROMS "/%s", app->short_name);
     app->available = rg_system_have_app(app->partition);
-    app->files = calloc(100, sizeof(retro_file_t));
-    app->files_capacity = 100;
-    app->filenames = rg_bucket_create(4096);
     app->crc_offset = crc_offset;
 
-    gui_add_tab(app->short_name, app->description, app, event_handler);
+    gui_add_tab(app->short_name, app->description, app, event_handler)->supports_preview = true;
 }
 
 void applications_init(void)
@@ -1146,7 +1217,8 @@ void applications_forget_lists(void)
         apps[i]->cached_count = -1;
     }
 
-    crc_cache_dirty = false; // Its file is gone; do not write the stale copy back out
+    if (crc_cache) crc_cache->count = 0;
+    crc_cache_dirty = false;
 }
 
 /**
@@ -1185,8 +1257,11 @@ void applications_scan_all(void)
             snprintf(status, sizeof(status), "%s", _("No games"));
         gui_set_status(gui_get_tab(i), status, "");
 
-        // Keep the lists out of RAM: they are on the card now and reload in one read
-        romcache_forget(app);
+        // Discard rows alongside their snapshot before another progress
+        // screen or wake event can redraw pointers from the previous scan.
+        gui_deinit_tab(gui_get_tab(i));
+        if (app->cached)
+            romcache_forget(app);
     }
 
     rg_storage_commit();
