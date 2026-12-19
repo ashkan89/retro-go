@@ -172,32 +172,41 @@ static esp_err_t init_raw_sdcard(sdmmc_card_t **out_card, int *out_slot)
     if (!card)
         return ESP_ERR_NO_MEM;
 
-    esp_err_t err = host.init();
-    if (err != ESP_OK)
+    esp_err_t err;
+    for (;;)
     {
-        free(card);
-        return err;
-    }
-    err = sdmmc_host_init_slot(host.slot, &slot);
-    if (err != ESP_OK)
-    {
-        // This exclusive boot mode has no Wi-Fi/other SDMMC clients. The slot
-        // did not acquire a reference, so release the newly initialized host.
-        sdmmc_host_deinit();
-        free(card);
-        return err;
-    }
-    err = sdmmc_card_init(&host, card);
-    if (err != ESP_OK)
-    {
+        err = host.init();
+        if (err != ESP_OK)
+            break;
+        err = sdmmc_host_init_slot(host.slot, &slot);
+        if (err != ESP_OK)
+        {
+            // This exclusive boot mode has no other SDMMC clients. Release
+            // the host when slot initialization did not acquire a reference.
+            sdmmc_host_deinit();
+            break;
+        }
+        err = sdmmc_card_init(&host, card);
+        if (err == ESP_OK)
+        {
+            *out_slot = host.slot;
+            *out_card = card;
+            return ESP_OK;
+        }
         sdmmc_host_deinit_slot(host.slot);
-        free(card);
-        return err;
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+        // Reinitialize the slot so the next handshake starts at probing speed.
+        if (host.max_freq_khz == RG_STORAGE_SDMMC_SPEED &&
+            (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_CRC))
+        {
+            host.max_freq_khz = RG_STORAGE_SDMMC_RETRY_SPEED;
+            continue;
+        }
+#endif
+        break;
     }
-
-    *out_slot = host.slot;
-    *out_card = card;
-    return ESP_OK;
+    free(card);
+    return err;
 }
 #endif
 

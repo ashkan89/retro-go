@@ -10,12 +10,17 @@
 #define RG_TASK_AFFINITY_AUDIO      1
 #define RG_TASK_AFFINITY_SYSTEM     -1
 
-// J11 uses the native slot 0 pins and a fixed 3.3 V card supply.
-// The onboard C61 uses SDIO on slot 1.
+// J11 uses native slot 0. LDO4 powers the signal pull-ups and P4 I/O bank.
+// The socket has a separate 3.3 V supply. The onboard C61 uses slot 1.
 #define RG_STORAGE_ROOT             "/sd"
 #define RG_STORAGE_SDMMC_HOST       SDMMC_HOST_SLOT_0
-#define RG_STORAGE_SDMMC_SPEED      SDMMC_FREQ_DEFAULT
+#define RG_STORAGE_SDMMC_SPEED      SDMMC_FREQ_HIGHSPEED
+#define RG_STORAGE_SDMMC_RETRY_SPEED SDMMC_FREQ_DEFAULT
 #define RG_STORAGE_SDMMC_WIDTH      4
+#define RG_STORAGE_SDMMC_PULLUPS    1
+#define RG_STORAGE_SD_IO_LDO_CHANNEL 4
+#define RG_STORAGE_SD_IO_VOLTAGE_MV  3300
+#define RG_STORAGE_SD_IO_RESET      1
 #define RG_GPIO_SDMMC_CLK           GPIO_NUM_43
 #define RG_GPIO_SDMMC_CMD           GPIO_NUM_44
 #define RG_GPIO_SDMMC_D0            GPIO_NUM_39

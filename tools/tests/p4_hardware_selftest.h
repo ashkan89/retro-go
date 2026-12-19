@@ -116,7 +116,7 @@ static bool p4_check_pixels(void)
             }
     int64_t start = rg_system_timer();
     for (int i = 0; i < 320; ++i) p4_copy_rgb565_be(dest, source, 480);
-    RG_LOGI("P4 PIE pixels %s: alignments/tails/guards; 480x320 conversion=%lld us", ok ? "PASS" : "FAIL",
+    RG_LOGI("P4 RGB565 byte swap %s: alignments/tails/guards; 480x320 conversion=%lld us", ok ? "PASS" : "FAIL",
             (long long)(rg_system_timer() - start));
     start = rg_system_timer();
     for (int i = 0; i < 320; ++i) p4_scalar_pixels(dest, source, 480);

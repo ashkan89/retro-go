@@ -25,6 +25,9 @@ static inline void rg_storage_configure_sdmmc(sdmmc_host_t *host, sdmmc_slot_con
 
     *slot = (sdmmc_slot_config_t)SDMMC_SLOT_CONFIG_DEFAULT();
     slot->width = RG_STORAGE_SDMMC_WIDTH;
+#if RG_STORAGE_SDMMC_PULLUPS
+    slot->flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+#endif
 #if SOC_SDMMC_USE_GPIO_MATRIX
 #ifdef RG_GPIO_SDMMC_CLK
     slot->clk = RG_GPIO_SDMMC_CLK;

@@ -96,6 +96,33 @@ bool rg_storage_init_sdcard_power(void)
     static esp_ldo_channel_handle_t io_supply;
     if (!io_supply)
     {
+#if RG_STORAGE_SD_IO_RESET
+        // Float the SD pins and take VO4 out of bypass before disabling it.
+        // Do this on startup only, before the display and other users of the I/O bank.
+        const gpio_config_t sd_pins = {
+            .pin_bit_mask = BIT64(RG_GPIO_SDMMC_CLK) | BIT64(RG_GPIO_SDMMC_CMD) |
+                            BIT64(RG_GPIO_SDMMC_D0) | BIT64(RG_GPIO_SDMMC_D1) |
+                            BIT64(RG_GPIO_SDMMC_D2) | BIT64(RG_GPIO_SDMMC_D3),
+            .mode = GPIO_MODE_INPUT,
+        };
+        const esp_ldo_channel_config_t reset = {
+            .chan_id = RG_STORAGE_SD_IO_LDO_CHANNEL,
+            .voltage_mv = 1800,
+            .flags.adjustable = true,
+        };
+        esp_ldo_channel_handle_t reset_supply;
+        esp_err_t reset_err = gpio_config(&sd_pins);
+        if (reset_err == ESP_OK)
+            reset_err = esp_ldo_acquire_channel(&reset, &reset_supply);
+        if (reset_err == ESP_OK)
+            reset_err = esp_ldo_release_channel(reset_supply);
+        if (reset_err != ESP_OK)
+        {
+            RG_LOGE("SD I/O supply reset failed: %s", esp_err_to_name(reset_err));
+            return false;
+        }
+        rg_task_delay(250);
+#endif
         const esp_ldo_channel_config_t config = {
             .chan_id = RG_STORAGE_SD_IO_LDO_CHANNEL,
             .voltage_mv = RG_STORAGE_SD_IO_VOLTAGE_MV,
@@ -106,6 +133,9 @@ bool rg_storage_init_sdcard_power(void)
             RG_LOGE("SD I/O supply initialization failed: %s", esp_err_to_name(err));
             return false;
         }
+#if RG_STORAGE_SD_IO_RESET
+        rg_task_delay(50);
+#endif
         RG_LOGI("SD I/O LDO%d enabled at %d mV", config.chan_id, config.voltage_mv);
     }
 #endif
@@ -159,9 +189,8 @@ static void sdcard_recover(int slot, uint32_t timeout_ms, bool multi_block, bool
     const uint32_t ready_budget_ms = is_write ? timeout_ms : RG_MIN(timeout_ms, 250u);
 
 #if defined(RG_STORAGE_SDSPI_HOST)
-    // Only the SPI host needs this. The SDMMC host tags multi block transfers with an "auto stop"
-    // flag, so its hardware issues CMD12 itself whether the transfer succeeded or not and the card
-    // is never left mid-stream.
+    // SPI reads need a manual stop on error. Native SDMMC normally stops
+    // automatically, and the P4X write workaround handles its own stop.
     if (multi_block && !is_write)
     {
         sdmmc_command_t stop = {
@@ -420,16 +449,25 @@ void rg_storage_init(void)
     esp_err_t err = esp_vfs_fat_sdmmc_mount(RG_STORAGE_ROOT, &host_config, &slot_config, &mount_config, &card_handle);
     if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_CRC || err == ESP_FAIL)
     {
-        RG_LOGW("SD Card mounting failed (0x%x), retrying at probing speed...\n", err);
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+        host_config.max_freq_khz = RG_STORAGE_SDMMC_RETRY_SPEED;
+#else
         host_config.max_freq_khz = SDMMC_FREQ_PROBING;
+#endif
+        RG_LOGW("SD Card mount failed (0x%x), retrying at up to %d kHz", err, host_config.max_freq_khz);
         for (int attempt = 1; attempt <= 3 && err != ESP_OK; ++attempt)
         {
             rg_task_delay(100);
             err = esp_vfs_fat_sdmmc_mount(RG_STORAGE_ROOT, &host_config, &slot_config, &mount_config, &card_handle);
             if (err != ESP_OK)
-                RG_LOGW("SD Card probing attempt %d failed (0x%x)", attempt, err);
+                RG_LOGW("SD Card mount retry %d failed (0x%x)", attempt, err);
         }
     }
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+    if (err == ESP_OK)
+        RG_LOGI("SD card %s mounted: %u-bit SDMMC at %d kHz", card_handle->cid.name,
+                1U << card_handle->log_bus_width, card_handle->real_freq_khz);
+#endif
     error_code = (int)err;
 
 #elif defined(RG_STORAGE_USBOTG_HOST)

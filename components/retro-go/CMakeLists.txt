@@ -39,6 +39,13 @@ if(IDF_TARGET STREQUAL "esp32p4")
     set_property(TARGET ${hosted_lib} PROPERTY SOURCES "${hosted_sources}")
 
     target_sources(${COMPONENT_LIB} PRIVATE drivers/display/p4_pixels.S)
+    if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_" AND IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 5)
+        # The Wireless-Tag SDMMC workaround uses the ESP-IDF 5.5 legacy driver ABI.
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_SDMMC_EXPLICIT_WRITE_STOP=1)
+        target_link_options(${COMPONENT_LIB} INTERFACE
+            "-Wl,--wrap=sdmmc_host_do_transaction"
+            "-Wl,--wrap=sdmmc_host_start_command")
+    endif()
     if(RG_P4_SELFTEST)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_P4_SELFTEST=1)
     endif()

@@ -118,8 +118,7 @@ int main(void) {
     }
     // Odd source heights must use the truncated output size, not exact ratios.
     assert(p4_scale_factor(241,316)==21);
-    // Exercise every 16-byte alignment pair and short/tail lengths. The real
-    // assembly is additionally tested on COM3; the host checks dispatch/bounds.
+    // Exercise every 16-byte alignment pair and short/tail lengths.
     _Alignas(16) uint16_t src[512],dst[512];
     for(int i=0;i<512;++i) src[i]=(i*317)^0x1234;
     for(int a=0;a<8;++a) for(int b=0;b<8;++b) for(int n=0;n<481;n+=7) {
@@ -127,11 +126,19 @@ int main(void) {
         for(int i=0;i<n;++i) assert(dst[b+i]==(uint16_t)((src[a+i]<<8)|(src[a+i]>>8)));
         assert(dst[b+n]==0xa5a5); if(b) assert(dst[b-1]==0xa5a5);
     }
-    assert(vector_calls && calls); puts("PASS: PPA viewports, native scan rotation, RGB/palette endian and stride, DMA bounds, failures, SIMD dispatch/tails");
+    assert(calls);
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    assert(vector_calls == 0);
+#else
+    assert(vector_calls > 0);
+#endif
+    puts("PASS: PPA viewports, native scan rotation, RGB/palette byte order, DMA bounds, and RGB565 alignment and tails");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     src, exe = Path(tmp) / 'scaler.c', Path(tmp) / 'scaler.exe'
     src.write_text(code)
-    subprocess.run([args.cc, '-std=gnu11', '-O2', str(src), '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    for revision in (100, 301):
+        subprocess.run([args.cc, '-std=gnu11', '-O2', f'-DCONFIG_ESP32P4_REV_MIN_FULL={revision}',
+                        str(src), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)

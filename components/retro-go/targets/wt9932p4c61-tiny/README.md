@@ -23,7 +23,7 @@ so a separate firmware image is required for pre-v3 silicon.
 
 | Peripheral | Signals on the P4 |
 | --- | --- |
-| J11 microSD, four-bit SDMMC slot 0 at 20 MHz | CLK 43, CMD 44, D0 39, D1 40, D2 41, D3 42 |
+| J11 microSD, four-bit SDMMC slot 0 at up to 40 MHz | CLK 43, CMD 44, D0 39, D1 40, D2 41, D3 42 |
 | Onboard C61, four-bit SDIO slot 1 at 20 MHz | CLK 18, CMD 19, D0 14, D1 15, D2 16, D3 17, C61 EN/reset 13 |
 | WS2812 status LED | GPIO51 |
 | FUSB, J9 | USB Serial/JTAG for P4 flashing and logging, GPIO24/25 |
@@ -33,11 +33,14 @@ so a separate firmware image is required for pre-v3 silicon.
 
 The card wiring matches the P4's native slot 0 pinout. Retro-Go uses the
 slot-scoped SDMMC driver in ESP-IDF 5.5.5 so the card and Hosted SDIO can share
-the controller. The card uses 3.3 V default-speed mode and follows the BSP's
-native SDMMC power configuration. The schematic shows fixed 3.3 V on the
-socket's VDD and VO4 on the signal pull-ups.
+the controller. J11's VDD has a fixed 3.3 V supply. At startup Retro-Go resets
+and enables LDO4 at 3.3 V for the P4 I/O bank and the card's signal pull-ups.
+It requests 40 MHz high-speed mode and can retry at 20 MHz. Multi-block card
+writes send an explicit CMD12 while holding both slots idle, following the
+Wireless-Tag SDMMC workaround.
 [Wireless-Tag schematic](https://res.8ms.xyz/wiki_assets/WT9932P4C61-TINY/WT9932P4C61-TINY_SCH_V1.0.pdf) ·
-[Wireless-Tag BSP](https://github.com/Wireless-TAG-Maker/WT_BSP/blob/main/components/wt_bsp/boards/WT9932P4C61-TINY/board.c) ·
+[Wireless-Tag SDMMC example](https://github.com/Wireless-TAG-Maker/WT_BSP/blob/main/examples/peripherals/sdmmc/README.md) ·
+[Wireless-Tag SDMMC benchmark](https://github.com/Wireless-TAG-Maker/WT_BSP/blob/main/examples/benchmark/sdmmc/README.md) ·
 [Espressif dual-slot example](https://components.espressif.com/components/espressif/esp_hosted/versions/2.13.1/examples/host_sdcard_with_hosted)
 
 For USB controllers, the V1.0 schematic shows fixed sink resistors on J10's

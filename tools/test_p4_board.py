@@ -40,9 +40,13 @@ STUBS = r'''
 #define SDMMC_HOST_FLAG_8BIT 4
 #define SDMMC_HOST_FLAG_DDR 8
 #define SDMMC_HOST_FLAG_DEINIT_ARG 32
+#define SDMMC_SLOT_FLAG_INTERNAL_PULLUP 1
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM -2
+#define ESP_ERR_TIMEOUT 0x107
+#define ESP_ERR_INVALID_RESPONSE 0x108
+#define ESP_ERR_INVALID_CRC 0x109
 #define SDMMC_CMD_READ_SINGLE 17
 #define SDMMC_CMD_READ_MULTIPLE 18
 #define SDMMC_CMD_WRITE_SINGLE 24
@@ -63,6 +67,10 @@ static int usb_activity_color, usb_activity_sequence, transfers;
 static unsigned allocations, host_inits, force_stops, slot_stops;
 static bool power_ok=true, fail_alloc, fail_host, fail_slot, fail_card;
 static bool host_alive, card_slot_alive, radio_alive;
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+static bool retry_card;
+static unsigned card_retries;
+#endif
 static sdmmc_slot_config_t seen_slot;
 static bool rg_storage_init_sdcard_power(void) { return power_ok; }
 static int sdmmc_host_init(void) {
@@ -88,6 +96,15 @@ static int sdmmc_host_do_transaction(int slot,sdmmc_command_t *cmd) {
 }
 static int sdmmc_card_init(const sdmmc_host_t *host,sdmmc_card_t *card) {
     assert(host_alive && card_slot_alive && host->slot==RG_STORAGE_SDMMC_HOST);
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+    if (retry_card) {
+        assert(host->max_freq_khz==RG_STORAGE_SDMMC_SPEED);
+        retry_card=false; card_retries++; return ESP_ERR_TIMEOUT;
+    }
+    if (card_retries)
+        assert(host->max_freq_khz==RG_STORAGE_SDMMC_RETRY_SPEED);
+    else
+#endif
     assert(host->max_freq_khz==RG_STORAGE_SDMMC_SPEED);
     card->host=*host;
     return fail_card?ESP_FAIL:ESP_OK;
@@ -111,7 +128,12 @@ int main(void) {
     assert(host.flags & SDMMC_HOST_FLAG_DEINIT_ARG);
     assert(host.flags & SDMMC_HOST_FLAG_1BIT);
     assert(!(host.flags & (SDMMC_HOST_FLAG_8BIT|SDMMC_HOST_FLAG_DDR)));
-    assert(host.deinit_p==sdmmc_host_deinit_slot && slot.cd==-1 && slot.wp==-1 && slot.flags==0);
+    assert(host.deinit_p==sdmmc_host_deinit_slot && slot.cd==-1 && slot.wp==-1);
+#if RG_STORAGE_SDMMC_PULLUPS
+    assert(slot.flags==SDMMC_SLOT_FLAG_INTERNAL_PULLUP);
+#else
+    assert(slot.flags==0);
+#endif
 #if TEST_LEGACY
     assert(slot.width==1 && !(host.flags & SDMMC_HOST_FLAG_4BIT));
     assert(slot.clk==14 && slot.cmd==15 && slot.d0==2);
@@ -136,7 +158,15 @@ int main(void) {
     fail_slot=false; fail_card=true;
     assert(init_raw_sdcard(&card,&number)==ESP_FAIL && !allocations && !host_alive && slot_stops==1);
     fail_card=false; radio_alive=host_alive=true;
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+    retry_card=true;
+#endif
     assert(init_raw_sdcard(&card,&number)==ESP_OK && allocations==1 && number==host.slot);
+#ifdef RG_STORAGE_SDMMC_RETRY_SPEED
+    assert(card_retries==1 && slot_stops==2 && card->host.max_freq_khz==RG_STORAGE_SDMMC_RETRY_SPEED);
+#else
+    assert(slot_stops==1);
+#endif
     assert(seen_slot.width==slot.width && seen_slot.clk==slot.clk && seen_slot.d3==slot.d3);
     const int commands[]={17,18,24,25,52,5};
     for (unsigned n=0;n<sizeof(commands)/sizeof(commands[0]);n++) {
@@ -144,8 +174,9 @@ int main(void) {
         assert(card->host.do_transaction(number,&cmd)==ESP_OK);
     }
     assert(usb_activity_sequence==4 && usb_activity_color==C_RED && transfers==6);
+    unsigned stops_before_cleanup=slot_stops;
     cleanup_usb_card(card,number);
-    assert(!allocations && !card_slot_alive && radio_alive && host_alive && slot_stops==2);
+    assert(!allocations && !card_slot_alive && radio_alive && host_alive && slot_stops==stops_before_cleanup+1);
     puts("PASS: production SDMMC flags/pins, USB power/init/failure cleanup, activity and slot-scoped ownership");
 }
 '''
@@ -225,8 +256,12 @@ def check_p4x_target(target, compiler):
     assert macros['RG_TARGET_NAME'] == f'"{target.upper()}"'
     assert macros['RG_STORAGE_SDMMC_HOST'] == 'SDMMC_HOST_SLOT_0'
     assert macros['RG_STORAGE_SDMMC_WIDTH'] == '4'
-    assert macros['RG_STORAGE_SDMMC_SPEED'] == 'SDMMC_FREQ_DEFAULT'
-    assert 'RG_STORAGE_SDSPI_HOST' not in macros and 'RG_STORAGE_SD_IO_LDO_CHANNEL' not in macros
+    assert macros['RG_STORAGE_SDMMC_SPEED'] == 'SDMMC_FREQ_HIGHSPEED'
+    assert macros['RG_STORAGE_SDMMC_RETRY_SPEED'] == 'SDMMC_FREQ_DEFAULT'
+    assert macros['RG_STORAGE_SD_IO_LDO_CHANNEL'] == '4'
+    assert macros['RG_STORAGE_SD_IO_VOLTAGE_MV'] == '3300'
+    assert macros['RG_STORAGE_SD_IO_RESET'] == macros['RG_STORAGE_SDMMC_PULLUPS'] == '1'
+    assert 'RG_STORAGE_SDSPI_HOST' not in macros
     for signal, pin in {'CLK': 43, 'CMD': 44, 'D0': 39, 'D1': 40, 'D2': 41, 'D3': 42}.items():
         assert macros[f'RG_GPIO_SDMMC_{signal}'] == f'GPIO_NUM_{pin}'
 
