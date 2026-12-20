@@ -468,6 +468,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                     p4_copy_rgb565_be(line_buffer_ptr, source_row, draw_width);
                     line_buffer_ptr += draw_width;
                 }
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+                else if (format == LCD_SWAP_PIXEL_FORMAT)
+                {
+                    p4_scale_rgb565_be(line_buffer_ptr, source_row, map_viewport_to_source_x, draw_width);
+                    line_buffer_ptr += draw_width;
+                }
+#endif
 #endif
                 else if (format & RG_PIXEL_PALETTE)
                     RENDER_LINE(uint8_t, palette[buffer[x]])

@@ -18,6 +18,27 @@ static inline uint32_t p4_swap_pixel_pair(uint32_t pair)
     return ((pair & 0x00ff00ffU) << 8) | ((pair >> 8) & 0x00ff00ffU);
 #endif
 }
+
+static inline void p4_scale_rgb565_be(uint16_t *dest, const uint16_t *source,
+                                     const int16_t *columns, size_t pixels)
+{
+    // Match the software scaler's column map and pack two panel pixels into
+    // each aligned store. A stripe can start on an odd halfword.
+    if (pixels && ((uintptr_t)dest & 2))
+    {
+        *dest++ = (uint16_t)p4_swap_pixel_pair(source[*columns++]);
+        --pixels;
+    }
+    dest = __builtin_assume_aligned(dest, 4);
+    for (; pixels >= 2; pixels -= 2, columns += 2, dest += 2)
+    {
+        const uint32_t first = source[columns[0]], second = source[columns[1]];
+        const uint32_t pair = p4_swap_pixel_pair(first | (second << 16));
+        memcpy(dest, &pair, sizeof(pair));
+    }
+    if (pixels)
+        *dest = (uint16_t)p4_swap_pixel_pair(source[*columns]);
+}
 #endif
 
 static inline void p4_copy_rgb565_be(uint16_t *dest, const uint16_t *source, size_t pixels)

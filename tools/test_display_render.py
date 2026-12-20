@@ -22,6 +22,11 @@ code = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#define p4_copy_rgb565_be p4_uninstrumented_copy_rgb565_be
+#include "drivers/display/p4_pixels.h"
+#undef p4_copy_rgb565_be
+#endif
 #define IRAM_ATTR
 #define RG_MIN(a,b) ((a)<(b)?(a):(b))
 #define RG_PIXEL_PALETTE 0x80
@@ -85,7 +90,7 @@ static struct {
 } display;
 static struct { int fullFrames, partFrames; long busyTime; } counters;
 static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
-static int map_viewport_to_source_x[481], map_viewport_to_source_y[321];
+static int16_t map_viewport_to_source_x[481], map_viewport_to_source_y[321];
 static uint32_t screen_line_checksum[321];
 #if RG_SCREEN_DRIVER == 2
 static int scan_source_format;
@@ -344,9 +349,10 @@ with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'render.c'
     exe = Path(tmp) / ('render.exe' if os.name == 'nt' else 'render')
     src.write_text(code)
-    for hardware, driver in ((0, 0), (1, 0), (1, 2)):
+    for hardware, driver, revision in ((0, 0, 0), (1, 0, 100), (1, 0, 301), (1, 2, 301)):
         subprocess.run([args.cc, '-std=gnu99', '-O2', '-UNDEBUG', f'-DCONFIG_IDF_TARGET_ESP32P4={hardware}',
-                        f'-DRG_SCREEN_DRIVER={driver}',
+                        f'-DRG_SCREEN_DRIVER={driver}', f'-DCONFIG_ESP32P4_REV_MIN_FULL={revision}',
+                        '-I' + str(root / 'components/retro-go'),
                         str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 print('PASS: SPI and i80 RGB565/palette rendering, PPA and software paths, native scan order, padded stride, and dirty rows')

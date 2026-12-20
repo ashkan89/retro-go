@@ -536,6 +536,15 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                   'accessor.Set( this, &ChrMem::Access_Pattern );\n\t\t\tstandardAccessor = true;')
     ppu = replace(ppu, 'accessors[3].Set( this, &NmtMem::Access_Name_2C00 );',
                   'accessors[3].Set( this, &NmtMem::Access_Name_2C00 );\n\t\t\tstandardAccessors = true;')
+    # Short spans and boards with only one custom bus still execute scalar
+    # fetches. Read the standard bus directly in those paths as well.
+    ppu = replace(ppu, 'return accessor.Fetch( address & 0x1FFF );', '''address &= 0x1FFF;
+            return HasStandardAccessor() ? Peek(address) : accessor.Fetch(address);''')
+    for method, offset in [('Name', 'address & 0x3FF'), ('Attribute', '0x3C0 | (address & 0x03F)')]:
+        anchor = f'return accessors[address >> 10 & 0x3].Fetch( {offset} );'
+        ppu = replace(ppu, anchor, f'''const uint bank = (address >> 10) & 3;
+            const uint offset = {offset};
+            return HasStandardAccessors() ? (*this)[bank][offset] : accessors[bank].Fetch(offset);''')
     # Polling titles can read $2002 thousands of times per frame. Its second
     # sample only observes sprite flags clearing, which happens on the
     # pre-render line. Defer that second PPU run inside the visible pixel
@@ -974,6 +983,28 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     for hook in ('Cpu', 'HActive', 'HBlank'):
         anchor = f'NES_HOOK(Mmc5,{hook})'
         mmc5 = replace(mmc5, anchor, 'RG_NES_BOARD_HOT ' + anchor)
+    # Normal CHR fetches and mapped CIRAM/ExRAM reads are already represented
+    # by the PPU's banks. Fill, zero, extended attributes and split reads
+    # still need the MMC5 callbacks. Reevaluate whenever the mapper remaps.
+    mmc5 = replace(mmc5, 'const uint method = regs.exRamMode | (spliter.ctrl >> 5 & 0x4);',
+                   'const uint method = regs.exRamMode | (spliter.ctrl >> 5 & 0x4);\n'
+                   '\t\t\t\tbool standardChr;')
+    mmc5 = replace(mmc5, 'chr.SetAccessor( this, chrMethods[method] );', '''standardChr = chrMethods[method] == &Mmc5::Access_CRom;
+                    if (standardChr)
+                        chr.ResetAccessor();
+                    else
+                        chr.SetAccessor( this, chrMethods[method] );''')
+    mmc5 = replace(mmc5, '\t\t\t\t\tnmt.SetAccessors\n\t\t\t\t\t(', '''                    bool standardNmt = standardChr;
+                    // In ExRAM mode 0, bank 2 reads mapped ExRAM. CPU-only
+                    // modes return zero there, independently of the mapping.
+                    const uint bankLimit = method == 0 ? 3 : 2;
+                    for (uint shift = 0; shift < 8; shift += 2)
+                        standardNmt &= (bank >> shift & Regs::NMT_MODE) < bankLimit;
+                    if (standardNmt)
+                        nmt.ResetAccessors();
+                    else
+                        nmt.SetAccessors
+                        (''')
     changes['board/NstBoardMmc5.cpp'] = mmc5
 
     # P4 rev1 has only a small executable SRAM region shared with static data.

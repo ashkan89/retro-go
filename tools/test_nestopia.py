@@ -122,7 +122,7 @@ static void performance_regression() {
     // Real callback boards, plus every combination of the four callback kinds.
     for (unsigned scenario : {0U,1U,2U,3U,4U,5U,9U,10U,64U,90U,96U,118U,119U,163U,165U,209U,
                               257U,258U,259U,260U,261U,262U,263U,264U,265U,266U,267U,268U,269U,270U,271U})
-    for (bool pal : {false, true}) for (unsigned scene=0;scene<4;scene++) {
+    for (bool pal : {false, true}) for (unsigned scene=0;scene<(scenario==5?6U:4U);scene++) {
         const unsigned mapper=scenario<256?scenario:0, hooks=scenario<256?0:scenario-256;
         fprintf(stderr,"Mapper scenario %u %s scene %u\n",scenario,pal?"PAL":"NTSC",scene);
         const bool toggleRendering=scene==1;
@@ -141,9 +141,10 @@ static void performance_regression() {
         write(0x2000,0); write(0x2001,0); write(0x4017,0x40);
         if(mapper==5) {
             write(0x5102,2); write(0x5103,1); write(0x5113,0);
-            write(0x5105,0x44); // Real MMC5 nametable accessors.
-            write(0x5104,scene&1); // Normal and extended-attribute modes.
-            write(0x5200,scene>=2?0x90:0); // Split-screen custom fetches.
+            // Ordinary CIRAM, mapped ExRAM, and mixed CPU-mode zero/fill banks.
+            write(0x5105,scene==4?0xaa:scene==5?0xe4:0x44);
+            write(0x5104,scene==5?2:scene&1);
+            write(0x5200,scene>=2 && scene<4?0x90:0);
             write(0x5203,17); write(0x5204,0x80);
         }
         if(mapper==9 || mapper==10) {
@@ -682,7 +683,7 @@ int main() {
             print('PASS: every rendered frame and audio sample, plus final save states, match upstream')
         if args.artifacts:
             (run_dir / 'fingerprints.txt').write_text(fingerprint)
-    print("PASS: production 16-bit wchar_t options, ZIP/PAL/NTSC ROMs, 2400 audio guard frames, 59520 video/audio stress frames (16 mapper IDs + 15 callback combinations), callback traces, states/battery IO, independent NES ports")
+    print("PASS: production 16-bit wchar_t options, ZIP/PAL/NTSC ROMs, 2400 audio guard frames, 60480 video/audio stress frames (16 mapper IDs + 15 callback combinations), callback traces, states/battery IO, independent NES ports")
 
 
 if __name__ == "__main__":

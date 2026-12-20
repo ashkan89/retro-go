@@ -14,6 +14,13 @@ endif()
 
 list(APPEND COMPONENT_REQUIRES mbedtls)
 if(IDF_TARGET STREQUAL "esp32p4")
+    # Both board families use IDF_TARGET=esp32p4, but the SDK register maps
+    # and startup code are mutually exclusive. A reused sdkconfig can retain
+    # the previous revision even when SDKCONFIG_DEFAULTS selects a new board.
+    if((RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_" AND CONFIG_ESP32P4_SELECTS_REV_LESS_V3) OR
+       (RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4_N16R32_" AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3))
+        message(FATAL_ERROR "${RG_BUILD_TARGET} and sdkconfig select different ESP32-P4 revisions. Use a fresh sdkconfig for this board.")
+    endif()
     list(APPEND COMPONENT_REQUIRES esp_driver_ppa esp_wifi_remote esp_hosted esp_lcd esp_mm)
 endif()
 register_component()

@@ -132,6 +132,21 @@ int main(void) {
     }
     assert(calls);
 #if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    const int widths[] = {0,1,2,3,225,240,342,343,480};
+    int16_t columns[480];
+    for (int input=240;input<=480;input+=240)
+    for (size_t w=0;w<sizeof(widths)/sizeof(*widths);++w) {
+        int width=widths[w];
+        for (int x=0;x<width;++x) columns[x]=x*input/width;
+        for (int a=0;a<8;++a) for (int b=0;b<8;++b) {
+            memset(dst,0xa5,sizeof(dst)); p4_scale_rgb565_be(dst+b,src+a,columns,width);
+            for (int x=0;x<width;++x) {
+                uint16_t pixel=src[a+columns[x]];
+                assert(dst[b+x]==(uint16_t)((pixel<<8)|(pixel>>8)));
+            }
+            assert(dst[b+width]==0xa5a5); if(b) assert(dst[b-1]==0xa5a5);
+        }
+    }
     assert(vector_calls == 0);
 #else
     assert(vector_calls > 0);
