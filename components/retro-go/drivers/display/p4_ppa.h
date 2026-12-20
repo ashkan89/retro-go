@@ -10,6 +10,9 @@ static size_t ppa_capacity;
 static bool ppa_unavailable;
 static void *ppa_input;
 static size_t ppa_input_capacity;
+#ifdef RG_P4_SELFTEST
+static unsigned ppa_completed;
+#endif
 
 static bool p4_scaler_buffer(void **buffer, size_t *capacity, size_t size)
 {
@@ -57,6 +60,7 @@ static bool p4_scale_into(const rg_surface_t *source, int width, int height, boo
     }
     const void *input = (const uint8_t *)source->data + source->offset;
     int input_width = source->stride / 2;
+    int input_x = 0;
     bool byte_swap = source->format == RG_PIXEL_565_BE;
     if (indexed)
     {
@@ -77,10 +81,22 @@ static bool p4_scale_into(const rg_surface_t *source, int width, int height, boo
         input_width = source->width;
         byte_swap = source->format == RG_PIXEL_PAL565_BE;
     }
+    else
+    {
+        // IDF writes back whole input rows before DMA. Describe a horizontal
+        // crop in the block so that writeback ends at the real row boundary.
+        const int x_bytes = source->offset % source->stride;
+        if (source->width <= input_width - x_bytes / 2)
+        {
+            input = (const uint8_t *)input - x_bytes;
+            input_x = x_bytes / 2;
+        }
+    }
     const ppa_srm_oper_config_t operation = {
         .in = {.buffer = input,
                .pic_w = input_width, .pic_h = source->height,
                .block_w = source->width, .block_h = source->height,
+               .block_offset_x = input_x,
                .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .out = {.buffer = output, .buffer_size = capacity,
                 .pic_w = scan_order ? height : width, .pic_h = scan_order ? width : height,
@@ -93,7 +109,11 @@ static bool p4_scale_into(const rg_surface_t *source, int width, int height, boo
         .byte_swap = byte_swap,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
-    return ppa_do_scale_rotate_mirror(ppa_scaler, &operation) == ESP_OK;
+    const bool completed = ppa_do_scale_rotate_mirror(ppa_scaler, &operation) == ESP_OK;
+#ifdef RG_P4_SELFTEST
+    ppa_completed += completed;
+#endif
+    return completed;
 }
 
 static const rg_surface_t *p4_scale_frame(const rg_surface_t *source, int width, int height)

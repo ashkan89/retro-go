@@ -345,14 +345,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     }
 
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
-    // For software RGB enlargement, hash the shorter source row before
-    // expanding it. Keep palette lookups and PPA output in the original
-    // checksum domain, as either can change with identical input bytes.
-    const bool check_source = partial_update && !hardware_scaled && !crop_left &&
+    // Check PPA output in native RGB565 before converting dirty stripes for
+    // SPI. For software scaling, check the shorter RGB source row instead.
+    const bool check_source = partial_update && !crop_left &&
         (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT) &&
-        update->width < draw_width && !(((uintptr_t)data | stride) & 1);
+        update->width <= draw_width && !(((uintptr_t)data | stride) & 1);
     static int checksum_format;
-    const int source_format = check_source ? format : 0;
+    const int source_format = check_source ? (hardware_scaled ? -format : format) : 0;
     if (checksum_format != source_format)
     {
         invalidate_display_rows(draw_top, draw_height);
@@ -362,7 +361,10 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 #if RG_SCREEN_DRIVER == 2
     const int lines_per_buffer = draw_height;
 #else
-    const int lines_per_buffer = lcd_buffer_pixels / draw_width;
+    int lines_per_buffer = lcd_buffer_pixels / draw_width;
+    // Keep consecutive packed PPA stripes word-aligned at odd viewport widths.
+    if (hardware_scaled && (draw_width & 1) && lines_per_buffer > 1)
+        lines_per_buffer &= ~1;
     int window_top = -1;
 #endif
     int lines_remaining = draw_height;
@@ -386,13 +388,6 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         }
 #endif
 
-#if RG_SCREEN_DRIVER == 2
-        uint16_t *line_buffer = lcd_render_pixels;
-#else
-        uint16_t *line_buffer = lcd_get_buffer(lcd_buffer_pixels);
-#endif
-        uint16_t *line_buffer_ptr = line_buffer;
-
         uint32_t checksum = 0xFFFFFFFF;
         int first_dirty = partial_update ? lines_to_copy : 0;
         int last_dirty = partial_update ? -1 : lines_to_copy - 1;
@@ -402,8 +397,9 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             for (int i = 0; i < lines_to_copy; ++i)
             {
                 const int row = y + i;
-                if (!i || !LINE_IS_REPEATED(row))
-                    checksum = rg_hash(data + map_viewport_to_source_y[row] * stride, update->width * 2);
+                if (hardware_scaled || !i || !LINE_IS_REPEATED(row))
+                    checksum = rg_hash(data + (hardware_scaled ? row : map_viewport_to_source_y[row]) * stride,
+                                       update->width * 2);
                 if (screen_line_checksum[draw_top + row] != checksum)
                 {
                     screen_line_checksum[draw_top + row] = checksum;
@@ -421,7 +417,23 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
         const int begin = check_source ? first_dirty : 0;
         const int end = check_source ? last_dirty + 1 : lines_to_copy;
-        line_buffer_ptr += begin * draw_width;
+#if RG_SCREEN_DRIVER == 2
+        uint16_t *line_buffer = lcd_render_pixels;
+#else
+        uint16_t *line_buffer = begin < end ? lcd_get_buffer(lcd_buffer_pixels) : NULL;
+#endif
+        uint16_t *line_buffer_ptr = line_buffer ? line_buffer + begin * draw_width : NULL;
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
+        // PPA output is tightly packed. Convert the dirty span in one call,
+        // including across odd-width row boundaries, at the DMA buffer base.
+        if (hardware_scaled && line_buffer)
+        {
+            const uint16_t *src = data + (y + begin) * stride;
+            const size_t pixels = (size_t)(end - begin) * draw_width;
+            p4_copy_rgb565_be(line_buffer, src, pixels);
+        }
+        else
+#endif
         for (int i = begin; i < end; ++i)
         {
             const int row = y + i;
@@ -554,7 +566,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 #else
             size_t send_pixels = draw_width * send_lines;
             // Reuse the aligned DMA address when skipping leading clean rows.
-            if (first_dirty)
+            if (first_dirty && !hardware_scaled)
                 memmove(line_buffer, line_buffer + first_dirty * draw_width, send_pixels * sizeof(*line_buffer));
             if (top != window_top)
                 lcd_set_window(left, top, draw_width, lines_remaining - first_dirty);
@@ -564,7 +576,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             lines_updated += send_lines;
         }
 #if RG_SCREEN_DRIVER != 2
-        else
+        else if (line_buffer)
         {
             // Return unused buffer
             lcd_send_buffer(line_buffer, 0);
@@ -686,6 +698,7 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
     {
         p4_force_software = pass == 0;
         lcd_diagnostic_sync();
+        const unsigned ppa_start = ppa_completed;
         int64_t start = rg_system_timer();
         for (int i = 0; i < 8; ++i)
         {
@@ -695,10 +708,10 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
             lcd_sync();
         }
         lcd_diagnostic_sync();
-        RG_LOGI("P4 renderer %s: %dx%d format=%x => %dx%d avg=%lld us/frame including LCD",
-                pass ? "PPA" : "software", source->width, source->height, source->format,
+        RG_LOGI("P4 renderer %s: %dx%d format=%x => %dx%d avg=%lld us/frame including LCD, %u SRM transfers",
+                pass ? "PPA enabled" : "software", source->width, source->height, source->format,
                 display.viewport.width, display.viewport.height,
-                (long long)((rg_system_timer() - start) / 8));
+                (long long)((rg_system_timer() - start) / 8), ppa_completed - ppa_start);
     }
     p4_force_software = false;
     config = saved_config;

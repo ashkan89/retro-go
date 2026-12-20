@@ -49,6 +49,7 @@ static struct { int filter; } config = {3};
 static bool hardware_enabled;
 #if CONFIG_IDF_TARGET_ESP32P4
 static int source_releases;
+static size_t swapped_pixels;
 static rg_surface_t *borrowed_source;
 static void release_display_source(void) {
     ++source_releases;
@@ -74,6 +75,7 @@ static const rg_surface_t *p4_scale_frame(const rg_surface_t *s,int w,int h) {
     out=(rg_surface_t){.width=w,.height=h,.format=2,.stride=w*2,.data=pixels}; return &out;
 }
 static void p4_copy_rgb565_be(uint16_t *d,const uint16_t *s,size_t n) {
+    swapped_pixels += n;
     while(n--) { uint16_t p=*s++; *d++=(p<<8)|(p>>8); }
 }
 #endif
@@ -111,7 +113,8 @@ static uint32_t rg_hash(const void *data, int size) {
 static unsigned blend_pixels(unsigned a, unsigned b) { return (a + b) / 2; }
 #if RG_SCREEN_DRIVER != 2
 static uint16_t dma_buffer[LCD_BUFFER_LENGTH];
-static uint16_t *lcd_get_buffer(int size) { return dma_buffer; }
+static int dma_buffer_requests;
+static uint16_t *lcd_get_buffer(int size) { ++dma_buffer_requests; return dma_buffer; }
 static void lcd_set_window(int l, int t, int w, int h) { out_pos = t*w+l; ++window_count; }
 static void lcd_send_buffer(uint16_t *data, size_t count) {
     if (count) { memcpy(result+out_pos, data, count*2); out_pos += count; ++send_count; pixels_sent += count; }
@@ -275,6 +278,27 @@ int main(void) {
     assert(!write_update(&small, NULL));
     display.viewport.filter_y = false;
 #if CONFIG_IDF_TARGET_ESP32P4
+#if RG_SCREEN_DRIVER != 2
+    // PPA outputs an odd-width viewport. Redraw a row starting at an odd
+    // pixel offset and send only that row from the aligned SPI buffer base.
+    uint16_t odd_pixels[7*4];
+    for (int i = 0; i < 7*4; ++i) odd_pixels[i] = i + 1;
+    rg_surface_t odd = {.width=7,.height=4,.format=RG_PIXEL_565_LE,.stride=14,.data=odd_pixels};
+    hardware_enabled = true;
+    display.viewport.width = 9; display.viewport.height = 8;
+    display.viewport.step_x = 7.0f/9; display.viewport.step_y = 0.5f;
+    invalidate_display_rows(0, 8);
+    assert(write_update(&odd, NULL));
+    swapped_pixels = 0;
+    int requests_before = dma_buffer_requests;
+    assert(!write_update(&odd, NULL));
+    assert(swapped_pixels == 0 && dma_buffer_requests == requests_before);
+    invalidate_display_rows(3, 1);
+    memset(result + 27, 0, 9 * sizeof(*result));
+    assert(write_update(&odd, NULL) && swapped_pixels == 9);
+    for (int x = 0; x < 9; ++x)
+        assert(result[27 + x] == __builtin_bswap16(odd_pixels[7 + x*7/9]));
+#endif
     rg_surface_t surface = {.width=160,.height=120,.format=RG_PIXEL_565_LE,.stride=320,.data=data};
     borrowed_source = &surface;
     display.viewport.width = 320; display.viewport.height = 240;

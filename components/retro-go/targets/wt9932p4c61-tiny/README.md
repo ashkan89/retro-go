@@ -4,11 +4,13 @@ These targets use the ESP32-P4 host on the WT9932P4C61-TINY with 16 MB flash,
 32 MB HEX PSRAM and an onboard ESP32-C61 radio. Build the P4 firmware with
 ESP-IDF **5.5.5**. The targets select Espressif's v3.x hardware profile with
 minimum revision **v3.1**, matching Wireless-Tag's example and covering the
-retail **v3.2** board. The P4 runs at its rated 400 MHz with 200 MHz PSRAM.
+retail **v3.2** board. The P4 profile selects 400 MHz CPU and 250 MHz HEX PSRAM.
 Espressif changed the memory layout and several peripheral registers for v3.x,
 so a separate firmware image is required for pre-v3 silicon.
 [Espressif revision guide](https://documentation.espressif.com/esp32-p4-chip-revision-v3.x_user_guide_en.pdf) ·
 [Wireless-Tag product page](https://shop.wireless-tag.com/products/wt9932p4c61-tiny-esp32-p4-c61-dev-board)
+
+[Silicon revision comparison and rendering performance](PERFORMANCE.md)
 
 | Target | External LCD | Visible pixels |
 | --- | --- | --- |

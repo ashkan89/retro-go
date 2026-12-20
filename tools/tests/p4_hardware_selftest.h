@@ -5,6 +5,7 @@
 #include "../../components/retro-go/drivers/display/p4_ppa.h"
 #include "../../components/retro-go/drivers/display/p4_pixels.h"
 #include "fixtures/p4_jpeg_colors.h"
+#include "esp_chip_info.h"
 
 void rg_display_p4_benchmark(const rg_surface_t *source);
 
@@ -44,9 +45,9 @@ static bool p4_check_scaling(int width, int height, int format)
     bool indexed = (format & RG_PIXEL_PALETTE) != 0;
     bool be = (format & ~RG_PIXEL_PALETTE) == RG_PIXEL_565_BE;
     int stride = (width + 4) * (indexed ? 1 : 2);
-    rg_surface_t source = {.width = width, .height = height, .stride = stride, .offset = 4,
+    rg_surface_t source = {.width = width, .height = height, .stride = stride, .offset = stride + 4,
                            .format = format};
-    source.data = heap_caps_malloc(stride * height + 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    source.data = heap_caps_malloc(stride * (height + 1), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint16_t palette[256];
     source.palette = palette;
     if (!source.data) return false;
@@ -55,13 +56,19 @@ static bool p4_check_scaling(int width, int height, int format)
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
         {
-            uint8_t *p = (uint8_t *)source.data + 4 + y * stride + x * (indexed ? 1 : 2);
+            uint8_t *p = (uint8_t *)source.data + source.offset + y * stride + x * (indexed ? 1 : 2);
             int color = x * 4 / width;
             if (indexed) *p = color;
             else memcpy(p, &palette[color], 2);
         }
     int w = RG_SCREEN_WIDTH, h = RG_SCREEN_HEIGHT;
     p4_fit_viewport(width, height, w, h, true, &w, &h);
+    if (w == width && h == height)
+    {
+        // Give native-size fixtures a real resize for the bilinear readback.
+        w = width * 15 / 16;
+        h = height * 15 / 16;
+    }
     int64_t start = rg_system_timer();
     const rg_surface_t *scaled = NULL;
     for (int i = 0; i < 12; ++i)
@@ -127,6 +134,10 @@ static bool p4_check_pixels(void)
 
 static void p4_hardware_selftest(void)
 {
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    RG_LOGI("P4 self-test: rev %u.%u, configured CPU %d MHz, PSRAM %d MHz",
+            chip.revision / 100U, chip.revision % 100U, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, CONFIG_SPIRAM_SPEED);
     bool ok = true;
     ok &= p4_check_jpeg(p4_jpeg_red_420, sizeof(p4_jpeg_red_420), 0xf800, 128, 128);
     ok &= p4_check_jpeg(p4_jpeg_green_422, sizeof(p4_jpeg_green_422), 0x07e0, 128, 128);
