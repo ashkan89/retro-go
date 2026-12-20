@@ -501,19 +501,23 @@ void nes_nestopia_main(void)
     {
         RG_PANIC("Nestopia: emulator allocation failed.");
     }
-    // Reserve the hot machine and PPU screen before RGB surfaces fragment the
-    // internal heap. RGB conversion runs only for presentations; the PPU screen
-    // is read/written every emulated frame and benefits much more from SRAM.
+    // The PPU screen is read and written every emulated frame. The RGB
+    // surfaces are only used for presentation and can share PSRAM with ROM data.
     int rasterHeight = 240;
 #if defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED) && CONFIG_IDF_TARGET_ESP32P4
     if (rg_display_uses_frame_copy())
         ++rasterHeight; // Space for the core's eight guard pixels.
 #endif
-    updates[0] = rg_surface_create(256, rasterHeight, RG_PIXEL_565_LE, MEM_FAST);
+#if CONFIG_SPIRAM
+    const unsigned videoMemory = MEM_SLOW;
+#else
+    const unsigned videoMemory = MEM_FAST;
+#endif
+    updates[0] = rg_surface_create(256, rasterHeight, RG_PIXEL_565_LE, videoMemory);
     // Borrow the persistent source until the asynchronous display releases it.
     // One source surface suffices, saving 120 KiB of scarce internal SRAM.
     updates[1] = rg_display_uses_frame_copy() ? updates[0] :
-        rg_surface_create(256, 240, RG_PIXEL_565_LE, MEM_FAST);
+        rg_surface_create(256, 240, RG_PIXEL_565_LE, videoMemory);
     if (!updates[0] || !updates[1])
         RG_PANIC("Nestopia: video buffer allocation failed.");
     currentUpdate = updates[0];

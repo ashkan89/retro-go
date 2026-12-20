@@ -95,8 +95,9 @@ python rg_tool.py --target esp32-p4x-n16r32-st7796 --release-build --port COM3 i
 
 The P4 image includes the ESP-Hosted host only. Wi-Fi needs the C61 to be
 running compatible ESP-Hosted firmware in four-bit SDIO mode. The C61's SDIO
-pins are CLK 26, CMD 25 and D0–D3 27, 28, 22 and 23. If the radio
-needs programming, Wireless-Tag's procedure uses FUSB to load a P4 bridge,
+pins are CLK 26, CMD 25 and D0–D3 27, 28, 22 and 23. If boot reports a 2.12.x
+co-processor or a missing transport size, update the radio to ESP-Hosted
+2.13.1. Wireless-Tag's procedure uses FUSB to load a P4 bridge,
 then HUSB to access the C61 serial port. Program the C61 before installing
 Retro-Go on the P4 because the bridge temporarily replaces the P4 firmware.
 [Wireless-Tag C61 flashing procedure](https://github.com/Wireless-TAG-Maker/WT_BSP/tree/main/examples/wifi/esp-hosted/wt9932p4c61-tiny#esp32-c61-slave-firmware)

@@ -23,11 +23,24 @@
 #endif
 
 #include <driver/gpio.h>
-#include <driver/i2s.h>
+#include <esp_idf_version.h>
 #include <esp_intr_alloc.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+
+// ESP-IDF 5.1 added the standalone continuous driver for the built-in DAC.
+#define RG_I2S_CHANNEL_DRIVER (ESP_IDF_VERSION_MAJOR >= 5 && \
+    (!RG_AUDIO_USE_INT_DAC || ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0)))
+
+#if RG_I2S_CHANNEL_DRIVER
+#include <driver/i2s_std.h>
+#if RG_AUDIO_USE_INT_DAC
+#include <driver/dac_continuous.h>
+#endif
+#else
+#include <driver/i2s.h>
+#endif
 
 #if (CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S3) && !CONFIG_FREERTOS_UNICORE
 #include <esp_ipc.h>
@@ -136,13 +149,171 @@ static portMUX_TYPE queue_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static bool write_frames(const rg_audio_frame_t *frames, size_t count);
 
+#if RG_I2S_CHANNEL_DRIVER
+static SemaphoreHandle_t dma_lock;
+#if RG_AUDIO_USE_EXT_DAC
+static i2s_chan_handle_t i2s_tx;
+
+static i2s_std_clk_config_t i2s_clock_config(int sample_rate)
+{
+    i2s_std_clk_config_t clock = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
+#if CONFIG_IDF_TARGET_ESP32
+    clock.clk_src = I2S_CLK_SRC_APLL;
+#endif
+    return clock;
+}
+#endif
+
+#if RG_AUDIO_USE_INT_DAC
+static dac_continuous_handle_t dac_tx;
+
+static esp_err_t open_dac(int sample_rate)
+{
+    const dac_continuous_config_t config = {
+        .chan_mask = RG_AUDIO_USE_INT_DAC, // Bit 0 is GPIO25, bit 1 is GPIO26.
+        .desc_num = DMA_BUFFER_COUNT,
+        .buf_size = DMA_BUFFER_LEN * sizeof(uint16_t) * (RG_AUDIO_USE_INT_DAC == 3 ? 2 : 1),
+        .freq_hz = sample_rate,
+        .clk_src = DAC_DIGI_CLK_SRC_APLL,
+        .chan_mode = RG_AUDIO_USE_INT_DAC == 3 ? DAC_CHANNEL_MODE_ALTER : DAC_CHANNEL_MODE_SIMUL,
+    };
+    esp_err_t ret = dac_continuous_new_channels(&config, &dac_tx);
+    if (ret == ESP_OK)
+    {
+        ret = dac_continuous_enable(dac_tx);
+        if (ret != ESP_OK)
+        {
+            dac_continuous_del_channels(dac_tx);
+            dac_tx = NULL;
+        }
+    }
+    return ret;
+}
+
+static void close_dac(void)
+{
+    if (dac_tx)
+    {
+        dac_continuous_disable(dac_tx);
+        dac_continuous_del_channels(dac_tx);
+        dac_tx = NULL;
+    }
+}
+#endif
+#endif
+
+static esp_err_t open_output(int sample_rate)
+{
+#if RG_I2S_CHANNEL_DRIVER
+#if RG_AUDIO_USE_INT_DAC
+    if (state.device == DEVICE_INT_DAC)
+        return open_dac(sample_rate);
+#endif
+#if RG_AUDIO_USE_EXT_DAC
+    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    channel.dma_desc_num = DMA_BUFFER_COUNT;
+    channel.dma_frame_num = DMA_BUFFER_LEN;
+    channel.auto_clear = true;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+    unsigned levels = RG_AUDIO_I2S_INTR_FLAGS & ESP_INTR_FLAG_LOWMED;
+    channel.intr_priority = levels ? __builtin_ctz(levels) : 0;
+#endif
+    const i2s_std_config_t config = {
+        .clk_cfg = i2s_clock_config(sample_rate),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,
+            .bclk = RG_GPIO_SND_I2S_BCK,
+            .ws = RG_GPIO_SND_I2S_WS,
+            .dout = RG_GPIO_SND_I2S_DATA,
+            .din = I2S_GPIO_UNUSED,
+        },
+    };
+    esp_err_t ret = i2s_new_channel(&channel, &i2s_tx, NULL);
+    if (ret == ESP_OK)
+    {
+        ret = i2s_channel_init_std_mode(i2s_tx, &config);
+        if (ret == ESP_OK)
+            ret = i2s_channel_enable(i2s_tx);
+        if (ret != ESP_OK)
+        {
+            i2s_del_channel(i2s_tx);
+            i2s_tx = NULL;
+        }
+    }
+    return ret;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+#else
+    bool internal = state.device == DEVICE_INT_DAC;
+    const i2s_config_t config = {
+        .mode = I2S_MODE_MASTER | I2S_MODE_TX | (internal ? I2S_MODE_DAC_BUILT_IN : 0),
+        .sample_rate = sample_rate,
+        .bits_per_sample = 16,
+        .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
+        .communication_format = internal ? I2S_COMM_FORMAT_STAND_MSB : I2S_COMM_FORMAT_STAND_I2S,
+        .intr_alloc_flags = RG_AUDIO_I2S_INTR_FLAGS,
+        .dma_buf_count = DMA_BUFFER_COUNT,
+        .dma_buf_len = DMA_BUFFER_LEN,
+        .tx_desc_auto_clear = true,
+#if CONFIG_IDF_TARGET_ESP32
+        .use_apll = !internal,
+#endif
+    };
+    esp_err_t ret = i2s_driver_install(I2S_NUM_0, &config, 0, NULL);
+    if (ret != ESP_OK)
+        return ret;
+#if RG_AUDIO_USE_INT_DAC
+    if (internal)
+        ret = i2s_set_dac_mode(RG_AUDIO_USE_INT_DAC);
+#endif
+#if RG_AUDIO_USE_EXT_DAC
+    if (!internal)
+        ret = i2s_set_pin(I2S_NUM_0, &(i2s_pin_config_t){
+            .mck_io_num = GPIO_NUM_NC,
+            .bck_io_num = RG_GPIO_SND_I2S_BCK,
+            .ws_io_num = RG_GPIO_SND_I2S_WS,
+            .data_out_num = RG_GPIO_SND_I2S_DATA,
+            .data_in_num = GPIO_NUM_NC,
+        });
+#endif
+    if (ret != ESP_OK)
+        i2s_driver_uninstall(I2S_NUM_0);
+    return ret;
+#endif
+}
+
+static void close_output(void)
+{
+#if RG_I2S_CHANNEL_DRIVER
+#if RG_AUDIO_USE_INT_DAC
+    close_dac();
+#endif
+#if RG_AUDIO_USE_EXT_DAC
+    if (i2s_tx)
+    {
+        i2s_channel_disable(i2s_tx);
+        i2s_del_channel(i2s_tx);
+        i2s_tx = NULL;
+    }
+#endif
+#else
+    i2s_driver_uninstall(I2S_NUM_0);
+#if RG_AUDIO_USE_INT_DAC
+    if (state.device == DEVICE_INT_DAC)
+        i2s_set_dac_mode(I2S_DAC_CHANNEL_DISABLE);
+#endif
+#endif
+}
+
 #if RG_I2S_PIN_IRQ
-// Legacy I2S/GDMA allocates its interrupt on the installing core. Keep it
+// I2S/GDMA allocates its interrupt on the installing core. Keep it
 // with its writer so DMA completions can wake the worker on the same core
 // without interrupting the emulator on core 0.
 typedef struct
 {
-    const i2s_config_t *config;
+    int sample_rate;
     esp_err_t result;
 } i2s_install_request_t;
 
@@ -152,20 +323,20 @@ static void install_i2s_on_core(void *arg)
 {
     i2s_install_request_t *request = arg;
     i2s_irq_core = xPortGetCoreID();
-    request->result = i2s_driver_install(I2S_NUM_0, request->config, 0, NULL);
+    request->result = open_output(request->sample_rate);
 }
 
 static void uninstall_i2s_on_core(void *arg)
 {
-    esp_err_t *result = arg;
-    *result = i2s_driver_uninstall(I2S_NUM_0);
+    (void)arg;
+    close_output();
 }
 #endif
 
-static esp_err_t install_i2s(const i2s_config_t *config)
+static esp_err_t install_i2s(int sample_rate)
 {
 #if RG_I2S_PIN_IRQ
-    i2s_install_request_t request = {.config = config};
+    i2s_install_request_t request = {.sample_rate = sample_rate};
     if (RG_TASK_AFFINITY_AUDIO != tskNO_AFFINITY && RG_TASK_AFFINITY_AUDIO != xPortGetCoreID())
     {
         esp_err_t error = esp_ipc_call_blocking(RG_TASK_AFFINITY_AUDIO, install_i2s_on_core, &request);
@@ -175,19 +346,18 @@ static esp_err_t install_i2s(const i2s_config_t *config)
     install_i2s_on_core(&request);
     return request.result;
 #else
-    return i2s_driver_install(I2S_NUM_0, config, 0, NULL);
+    return open_output(sample_rate);
 #endif
 }
 
 static void uninstall_i2s(void)
 {
 #if RG_I2S_PIN_IRQ
-    esp_err_t result;
     if (i2s_irq_core != xPortGetCoreID() &&
-        esp_ipc_call_blocking(i2s_irq_core, uninstall_i2s_on_core, &result) == ESP_OK)
+        esp_ipc_call_blocking(i2s_irq_core, uninstall_i2s_on_core, NULL) == ESP_OK)
         return;
 #endif
-    i2s_driver_uninstall(I2S_NUM_0);
+    close_output();
 }
 
 static void set_timing_rate(int sampleRate)
@@ -295,9 +465,6 @@ static void audio_task(void *arg)
 
             portENTER_CRITICAL(&queue_lock);
             running = state.running;
-            // The legacy I2S driver retains its position in a partially written
-            // DMA buffer. If a producer stalls until that buffer is played and
-            // auto-cleared, the next write resumes in the middle of silence.
             // Commit complete DMA buffers, even when cores submit tiny chunks.
             if (running && state.queue_count >= RG_COUNT(frames))
             {
@@ -454,76 +621,74 @@ static bool driver_init(int device, int sample_rate)
 
     resolve_route();
 
-    if (state.device == DEVICE_INT_DAC)
+    if ((!RG_AUDIO_USE_INT_DAC || device != DEVICE_INT_DAC) &&
+        (!RG_AUDIO_USE_EXT_DAC || !DEVICE_IS_EXTERNAL(device)))
     {
-    #if RG_AUDIO_USE_INT_DAC
-        esp_err_t ret = install_i2s(&(i2s_config_t){
-            .mode = I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN,
-            .sample_rate = sample_rate,
-            .bits_per_sample = 16,
-            .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
-            .communication_format = I2S_COMM_FORMAT_STAND_MSB,
-            .intr_alloc_flags = RG_AUDIO_I2S_INTR_FLAGS,
-            .dma_buf_count = DMA_BUFFER_COUNT,
-            .dma_buf_len = DMA_BUFFER_LEN,
-            .tx_desc_auto_clear = true,
-        });
-        if (ret == ESP_OK)
-            ret = i2s_set_dac_mode(RG_AUDIO_USE_INT_DAC);
-        if (ret != ESP_OK)
-            state.last_error = esp_err_to_name(ret);
-    #else
-        state.last_error = "This device does not support internal DAC mode!";
-    #endif
-    }
-    else if (DEVICE_IS_EXTERNAL(state.device))
-    {
-    #if RG_AUDIO_USE_EXT_DAC
-        esp_err_t ret = install_i2s(&(i2s_config_t){
-            .mode = I2S_MODE_MASTER | I2S_MODE_TX,
-            .sample_rate = sample_rate,
-            .bits_per_sample = 16,
-            .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
-            .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-            .intr_alloc_flags = RG_AUDIO_I2S_INTR_FLAGS,
-            .dma_buf_count = DMA_BUFFER_COUNT,
-            .dma_buf_len = DMA_BUFFER_LEN,
-            .tx_desc_auto_clear = true,
-        #if CONFIG_IDF_TARGET_ESP32
-            .use_apll = true, // External DAC may care about accuracy
-        #endif
-        });
-        if (ret == ESP_OK)
-        {
-            ret = i2s_set_pin(I2S_NUM_0, &(i2s_pin_config_t) {
-                .mck_io_num = GPIO_NUM_NC,
-                .bck_io_num = RG_GPIO_SND_I2S_BCK,
-                .ws_io_num = RG_GPIO_SND_I2S_WS,
-                .data_out_num = RG_GPIO_SND_I2S_DATA,
-                .data_in_num = GPIO_NUM_NC
-            });
-        }
-        if (ret != ESP_OK)
-            state.last_error = esp_err_to_name(ret);
-    #else
-        state.last_error = "This device does not support external DAC mode!";
-    #endif
+        state.last_error = "Unsupported audio output";
+        return false;
     }
 
-    if (!state.last_error && !start_audio_task())
+#if RG_I2S_CHANNEL_DRIVER
+    dma_lock = xSemaphoreCreateMutex();
+    if (!dma_lock)
+    {
+        state.last_error = "Unable to allocate the audio DMA mutex";
+        return false;
+    }
+#endif
+
+    esp_err_t ret = install_i2s(sample_rate);
+    if (ret != ESP_OK)
+        state.last_error = esp_err_to_name(ret);
+    else if (start_audio_task())
+        return true; // rg_audio_init() applies the output route once the writer is up.
+    else
         uninstall_i2s();
-
-    // The outputs stay shut down until rg_audio_init() applies the unmute, which happens once
-    // the writer task is up and the DMA buffers hold real samples.
-    return state.last_error == NULL;
+#if RG_I2S_CHANNEL_DRIVER
+    vSemaphoreDelete(dma_lock);
+    dma_lock = NULL;
+#endif
+    return false;
 }
 
 static bool driver_set_sample_rates(int sampleRate)
 {
+#if RG_I2S_CHANNEL_DRIVER
+    esp_err_t ret = ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(dma_lock, portMAX_DELAY);
+#if RG_AUDIO_USE_INT_DAC
+    if (state.device == DEVICE_INT_DAC)
+    {
+        close_dac();
+        ret = open_dac(sampleRate);
+        if (ret != ESP_OK)
+        {
+            esp_err_t restore = open_dac(state.sample_rate);
+            if (restore != ESP_OK)
+                RG_LOGE("Unable to restore DAC sample rate: %s\n", esp_err_to_name(restore));
+        }
+    }
+#endif
+#if RG_AUDIO_USE_EXT_DAC
+    if (i2s_tx && (ret = i2s_channel_disable(i2s_tx)) == ESP_OK)
+    {
+        i2s_std_clk_config_t clock = i2s_clock_config(sampleRate);
+        ret = i2s_channel_reconfig_std_clock(i2s_tx, &clock);
+        esp_err_t resume = i2s_channel_enable(i2s_tx);
+        if (ret == ESP_OK)
+            ret = resume;
+    }
+#endif
+    if (ret == ESP_OK)
+        set_timing_rate(sampleRate);
+    xSemaphoreGive(dma_lock);
+    return ret == ESP_OK;
+#else
     if (i2s_set_sample_rates(I2S_NUM_0, sampleRate) != ESP_OK)
         return false;
     set_timing_rate(sampleRate);
     return true;
+#endif
 }
 
 static bool driver_deinit(void)
@@ -534,13 +699,11 @@ static bool driver_deinit(void)
 #endif
     stop_audio_task();
     uninstall_i2s();
-    if (state.device == DEVICE_INT_DAC)
-    {
-    #if RG_AUDIO_USE_INT_DAC
-        i2s_set_dac_mode(I2S_DAC_CHANNEL_DISABLE);
-    #endif
-    }
-    else if (DEVICE_IS_EXTERNAL(state.device))
+#if RG_I2S_CHANNEL_DRIVER
+    vSemaphoreDelete(dma_lock);
+    dma_lock = NULL;
+#endif
+    if (DEVICE_IS_EXTERNAL(state.device))
     {
     #if RG_AUDIO_USE_EXT_DAC
         gpio_reset_pin(RG_GPIO_SND_I2S_BCK);
@@ -581,6 +744,39 @@ static rg_audio_route_t driver_get_route(void)
     return state.route;
 }
 
+#if RG_I2S_CHANNEL_DRIVER && RG_AUDIO_USE_INT_DAC
+static esp_err_t write_dac(const rg_audio_frame_t *frames, size_t count, size_t *written)
+{
+    if (!dac_tx)
+        return ESP_ERR_INVALID_STATE;
+
+    // The DAC uses only the high byte of each unsigned sample. ESP-IDF can
+    // expand that byte into a 16-bit DMA slot, or accept the slot as supplied.
+#if CONFIG_DAC_DMA_AUTO_16BIT_ALIGN
+    uint8_t samples[DMA_BUFFER_LEN * (RG_AUDIO_USE_INT_DAC == 3 ? 2 : 1)];
+    const unsigned shift = 8;
+#else
+    uint16_t samples[DMA_BUFFER_LEN * (RG_AUDIO_USE_INT_DAC == 3 ? 2 : 1)];
+    const unsigned shift = 0;
+#endif
+    size_t pos = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+#if RG_AUDIO_USE_INT_DAC & 1
+        samples[pos++] = (frames ? (uint16_t)frames[i].left : 0x8000) >> shift;
+#endif
+#if RG_AUDIO_USE_INT_DAC & 2
+        samples[pos++] = (frames ? (uint16_t)frames[i].right : 0x8000) >> shift;
+#endif
+    }
+    size_t loaded = 0;
+    esp_err_t ret = dac_continuous_write(dac_tx, (uint8_t *)samples, pos * sizeof(*samples),
+                                         &loaded, RG_AUDIO_I2S_WRITE_TIMEOUT_MS);
+    *written = loaded / (sizeof(*samples) * (RG_AUDIO_USE_INT_DAC == 3 ? 2 : 1)) * sizeof(*frames);
+    return ret;
+}
+#endif
+
 static bool write_dma(const rg_audio_frame_t *frames, size_t count)
 {
     const int64_t start = rg_system_timer();
@@ -608,11 +804,25 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
 #endif
     const size_t requested = count * sizeof(*frames);
     size_t written = 0;
+#if RG_I2S_CHANNEL_DRIVER
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(dma_lock, portMAX_DELAY);
+#if RG_AUDIO_USE_INT_DAC
+    if (state.device == DEVICE_INT_DAC)
+        result = write_dac(frames, count, &written);
+#endif
+#if RG_AUDIO_USE_EXT_DAC
+    if (i2s_tx)
+        result = i2s_channel_write(i2s_tx, frames, requested, &written, RG_AUDIO_I2S_WRITE_TIMEOUT_MS);
+#endif
+    xSemaphoreGive(dma_lock);
+#else
     esp_err_t result = i2s_write(I2S_NUM_0, frames, requested, &written,
                                 pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS));
+#endif
     const int64_t end = rg_system_timer();
     // A gap beyond the entire DMA capacity implies that some PCM was missing.
-    // Shorter gaps can go undetected by the legacy driver's write interface.
+    // Shorter gaps can go undetected by the driver's write interface.
     const unsigned capacity = __atomic_load_n(&state.dma_capacity_us, __ATOMIC_RELAXED);
     if (capacity && state.last_dma_write && start - state.last_dma_write > capacity)
         __atomic_fetch_add(&state.dma_gap_events, 1, __ATOMIC_RELAXED);
@@ -787,10 +997,38 @@ static rg_audio_queue_stats_t driver_get_queue_stats(void)
 
 static bool driver_set_mute(bool mute)
 {
+    state.muted = mute;
 #if !RG_AUDIO_VOLUME_RAMP_MS
+#if RG_I2S_CHANNEL_DRIVER
+    xSemaphoreTake(dma_lock, portMAX_DELAY);
+#if RG_AUDIO_USE_EXT_DAC
+    if (i2s_tx && i2s_channel_disable(i2s_tx) == ESP_OK)
+    {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0)
+        static const rg_audio_frame_t silence[DMA_BUFFER_LEN];
+        for (int i = 0; i < DMA_BUFFER_COUNT; ++i)
+        {
+            size_t loaded;
+            if (i2s_channel_preload_data(i2s_tx, silence, sizeof(silence), &loaded) != ESP_OK)
+                break;
+        }
+#endif
+        i2s_channel_enable(i2s_tx);
+    }
+#endif
+#if RG_AUDIO_USE_INT_DAC
+    // The continuous DAC holds the last sample when its DMA runs dry.
+    if (dac_tx && mute)
+    {
+        size_t written;
+        write_dac(NULL, DMA_BUFFER_LEN, &written);
+    }
+#endif
+    xSemaphoreGive(dma_lock);
+#else
     i2s_zero_dma_buffer(I2S_NUM_0);
 #endif
-    state.muted = mute;
+#endif
     apply_route();
     return true;
 }
