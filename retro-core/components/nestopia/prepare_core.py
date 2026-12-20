@@ -478,24 +478,20 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     cpu = replace(cpu, '(*this.*opcodes[opcode=FetchPc8()])();', dispatch)
     changes['NstCpu.cpp'] = cpu
 
-    accessor = (source / 'NstIoAccessor.hpp').read_text(encoding='utf-8')
-    accessor = replace(accessor, '\t\t\t\tData Fetch(Address address) const',
-                       '\t\t\t\tbool Is(const void* c,Function f) const { return component == c && function == f; }\n\n'
-                       '\t\t\t\tData Fetch(Address address) const')
-    changes['NstIoAccessor.hpp'] = accessor
-
     ppu = (source / 'NstPpu.hpp').read_text(encoding='utf-8')
     ppu = replace(ppu, '#include "NstMemory.hpp"', '#include <memory>\n#include "NstMemory.hpp"')
     ppu = replace(ppu, 'Video::Screen screen;',
                   'std::unique_ptr<Video::Screen> screenStorage;\n\t\t\tVideo::Screen& screen;')
     ppu = replace(ppu, '\t\t\t\tvoid ResetAccessor();',
                   '\t\t\t\tvoid ResetAccessor();\n'
-                  '\t\t\t\tbool HasStandardAccessor() const { return accessor.Is(this, &ChrMem::Access_Pattern); }')
+                  '\t\t\t\tbool HasStandardAccessor() const { return standardAccessor; }')
     ppu = replace(ppu, '\t\t\t\tvoid ResetAccessors();',
                   '\t\t\t\tvoid ResetAccessors();\n'
-                  '\t\t\t\tbool HasStandardAccessors() const { return\n'
-                  '\t\t\t\t    accessors[0].Is(this,&NmtMem::Access_Name_2000) && accessors[1].Is(this,&NmtMem::Access_Name_2400) &&\n'
-                  '\t\t\t\t    accessors[2].Is(this,&NmtMem::Access_Name_2800) && accessors[3].Is(this,&NmtMem::Access_Name_2C00); }')
+                  '\t\t\t\tbool HasStandardAccessors() const { return standardAccessors; }')
+    ppu = replace(ppu, 'Io::Accessor accessor;', 'Io::Accessor accessor;\n\t\t\t\tbool standardAccessor = false;')
+    ppu = replace(ppu, 'Io::Accessor accessors[4];', 'Io::Accessor accessors[4];\n\t\t\t\tbool standardAccessors = false;')
+    ppu = replace(ppu, 'accessor.Set( t, u );', 'accessor.Set( t, u );\n\t\t\t\t\tstandardAccessor = false;')
+    ppu = replace(ppu, 'accessors[3].Set( t, x );', 'accessors[3].Set( t, x );\n\t\t\t\t\tstandardAccessors = false;')
     ppu = replace(ppu, '\t\t\tNST_NO_INLINE void Run();',
                   '\t\t\tNST_FORCE_INLINE bool PrepareSpriteTile(word*);\n'
                   '\t\t\tNST_FORCE_INLINE void RenderTilePixel(word);\n'
@@ -510,7 +506,8 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                   '\t\t\t    now < (cycles.vClock + HCLOCK_DUMMY) * cycles.one; }\n'
                   '\t\t\tbool CanDeferA12Synchronization(Cycle now, Cycle blockedUntil, uint hold) const\n'
                   '\t\t\t{\n'
-                  '\t\t\t    if (cycles.hClock >= 256 || !(regs.ctrl[1] & Regs::CTRL1_BG_SP_ENABLED)) return false;\n'
+                  '\t\t\t    if (cycles.hClock >= 256 || hActiveHook || hBlankHook ||\n'
+                  '\t\t\t        !(regs.ctrl[1] & Regs::CTRL1_BG_SP_ENABLED)) return false;\n'
                   '\t\t\t    if (!(regs.ctrl[0] & 0x10) && !(io.pattern & 0x1000))\n'
                   '\t\t\t        return now < (cycles.vClock + 260) * cycles.one;\n'
                   '\t\t\t    return hold > 8 && (regs.ctrl[0] & 0x10) && (io.pattern & 0x1000) &&\n'
@@ -535,6 +532,10 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     changes['NstPpu.hpp'] = ppu
     ppu = (source / 'NstPpu.cpp').read_text(encoding='utf-8')
     ppu = replace(ppu, '#include <cstring>', '#include <cstring>\n#include "rg_nestopia_profile.hpp"')
+    ppu = replace(ppu, 'accessor.Set( this, &ChrMem::Access_Pattern );',
+                  'accessor.Set( this, &ChrMem::Access_Pattern );\n\t\t\tstandardAccessor = true;')
+    ppu = replace(ppu, 'accessors[3].Set( this, &NmtMem::Access_Name_2C00 );',
+                  'accessors[3].Set( this, &NmtMem::Access_Name_2C00 );\n\t\t\tstandardAccessors = true;')
     # Polling titles can read $2002 thousands of times per frame. Its second
     # sample only observes sprite flags clearing, which happens on the
     # pre-render line. Defer that second PPU run inside the visible pixel
@@ -544,7 +545,7 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
 \t\t\t\tstatus = (status & ~sprites) | (status & regs.status & sprites);''', '''                const Cycle readEnd = cpu.Update() + cycles.one * 2;
                 const Cycle endDot = GetLocalCycles(readEnd) - cycles.vClock;
                 if (cycles.count < readEnd &&
-                    (uint(scanline) >= 240 || endDot >= 256 || io.line || hActiveHook || hBlankHook ||
+                    (uint(scanline) >= 240 || endDot >= 256 || io.line ||
                      !chr.HasStandardAccessor() || !nmt.HasStandardAccessors()))
                 {
                     cycles.count = endDot;
@@ -732,8 +733,19 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     ppu = replace(ppu, 'NST_NO_INLINE void Ppu::Run()\n\t\t{',
                   '\n\n'.join(direct_fetches) + '\n\n#include "rg_nestopia_tiles.inc"\n\n'
                   '\t\tRG_NES_PPU_RUN_HOT NST_NO_INLINE void Ppu::Run()\n\t\t{\n\t\t\tRG_NES_SCOPE(ppuCycles);\n'
-                  '\t\t\tconst bool directTiles = (!io.line || io.irqOnlyLine) && !hActiveHook && !hBlankHook &&\n'
-                  '\t\t\t    chr.HasStandardAccessor() && nmt.HasStandardAccessors();')
+                  '\t\t\tconst auto canUseDirectTiles = [&] { return (!io.line || io.irqOnlyLine) &&\n'
+                  '\t\t\t    chr.HasStandardAccessor() && nmt.HasStandardAccessors(); };\n'
+                  '\t\t\tbool directTiles = canUseDirectTiles();')
+    # These hooks run between optimized fetch spans. Recheck the memory and
+    # address callbacks after each hook in case it changed the bus handlers.
+    for hook in ('hActiveHook', 'hBlankHook'):
+        anchor = f'if ({hook})\n\t\t\t\t\t\t\t{hook}.Execute();'
+        if ppu.count(anchor) != 2:
+            raise ValueError(f'{hook} dispatch anchors changed')
+        ppu = ppu.replace(anchor, f'''if ({hook}) {{
+                            {hook}.Execute();
+                            directTiles = canUseDirectTiles();
+                        }}''')
     ppu = replace(ppu, '\t\t\t\t\tHActive:\n\n\t\t\t\t\t\tLoadTiles();',
                   '\t\t\t\t\tHActive:\n\n'
                   '\t\t\t\t\t\tif (cycles.hClock < 248 && cycles.count >= cycles.hClock + 8)\n'
@@ -782,6 +794,26 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     # (N-1)*Hold PPU dots after the last synchronized CPU timestamp. The first
     # edge can occur immediately. CPU register handlers still call Update().
     timer = (source / 'NstTimer.hpp').read_text(encoding='utf-8')
+    timer = replace(timer, 'NES_DECL_HOOK( Signaled );', '''NES_DECL_HOOK( Signaled );
+
+                template<typename T>
+                static auto ClockActive(const T& u, int) -> decltype(u.IsClockActive())
+                {
+                    return u.IsClockActive();
+                }
+                template<typename T>
+                static bool ClockActive(const T&, long) { return true; }''')
+    timer = replace(timer, 'NST_COMPILE_ASSERT( Divider <= 8 );', '''NST_COMPILE_ASSERT( Divider <= 8 );
+
+                if (!connected || !ClockActive(unit,0))
+                {
+                    // The inactive unit cannot touch the CPU or assert IRQ.
+                    // Advance the cursor without dispatching each idle clock.
+                    const Cycle now = cpu.GetCycles();
+                    const Cycle step = cpu.GetClock(Divider);
+                    while (count <= now) count += step;
+                    return;
+                }''')
     timer = replace(timer, 'bool Clock(Cycle cycle)', 'Cycle GetBlockedUntil() const { return clock; }\n\n\t\t\t\t\tbool Clock(Cycle cycle)')
     timer = replace(timer, 'bool Clock(Cycle) const', 'Cycle GetBlockedUntil() const { return 0; }\n\n\t\t\t\t\tbool Clock(Cycle) const')
     anchor = '\t\t\t\tFilter<Hold> filter;'
@@ -820,7 +852,10 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                     // rise also moves the filter's deadline forward.
                     if (self.ppu.CanDeferA12Synchronization(now,self.filter.GetBlockedUntil(),Hold)) return;
                     const Cycle base = self.syncClock <= now ? self.syncClock : 0;
-                    if (!Hold || distance == 1 || now-base >= self.ppu.GetClock((distance-1)*Hold))
+                    // Unfiltered rises can still occur at most once per PPU
+                    // dot between CPU accesses. The first rise may be immediate.
+                    const uint spacing = Hold ? Hold : 1;
+                    if (distance == 1 || now-base >= self.ppu.GetClock((distance-1)*spacing))
                     {
                         self.ppu.SynchronizeCpu();
                         self.syncClock = now;
@@ -845,11 +880,66 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
 \t\t\t\t\tNST_FORCE_INLINE bool Clock()''')
     changes['board/NstBoardMmc3.hpp'] = mmc3
 
+    # JY boards can clock the IRQ on every PPU read. The scanline hooks used
+    # to step up to 128 prescaler ticks even after scheduling the first IRQ.
+    # Advance both counters together and keep the first IRQ at its exact dot.
+    jy = (source / 'board/NstBoardJyCompany.hpp').read_text(encoding='utf-8')
+    jy = replace(jy, 'bool IsEnabled(uint) const;\n\t\t\t\t\t\tbool Clock();',
+                 'bool IsEnabled(uint) const;\n\t\t\t\t\t\tbool Clock();\n\t\t\t\t\t\tuint ClockReads(uint);')
+    for unit, method in [('A12', '''uint GetSyncDistance() const
+                            {
+                                // PPU-read IRQs come from the scanline hooks.
+                                if (base.IsEnabled(MODE_PPU_READ)) return 1;
+                                if (!base.IsEnabled(MODE_PPU_A12)) return 0;
+                                const bool down = base.mode & MODE_COUNT_DOWN;
+                                const uint period = base.scale + 1;
+                                const uint low = base.prescaler & base.scale;
+                                const uint first = down ? low + 1 : period - low;
+                                const uint remaining = down ? base.count & 0xFF : 0xFF - (base.count & 0xFF);
+                                return first + remaining * period;
+                            }'''),
+                         ('M2', 'bool IsClockActive() const { return base.IsEnabled(MODE_M2); }')]:
+        anchor = f'explicit {unit}(Irq&);\n\n\t\t\t\t\t\t\tvoid Reset(bool);'
+        jy = replace(jy, anchor, anchor + '\n\t\t\t\t\t\t\t' + method)
+    changes['board/NstBoardJyCompany.hpp'] = jy
+    jy = (source / 'board/NstBoardJyCompany.cpp').read_text(encoding='utf-8')
+    anchor = 'bool Standard::Irq::A12::Clock()'
+    jy = replace(jy, anchor, '''uint Standard::Irq::ClockReads(uint reads)
+                {
+                    const bool down = mode & MODE_COUNT_DOWN;
+                    const uint shift = scale == 0x7 ? 3U : 8U;
+                    const uint period = 1U << shift;
+                    const uint low = prescaler & scale;
+                    const uint first = down ? low + 1 : period - low;
+                    if (down) prescaler -= reads; else prescaler += reads;
+                    if (reads < first) return reads;
+
+                    const uint clocks = 1 + ((reads - first) >> shift);
+                    const uint toIrq = down ? (count & 0xFF) + 1 : 0x100 - (count & 0xFF);
+                    if (down) count -= clocks; else count += clocks;
+                    return clocks >= toIrq ? first - 1 + ((toIrq - 1) << shift) : reads;
+                }
+
+                ''' + anchor)
+    for reads in ('32*4', '8*4+2*4+2'):
+        old = f'''for (uint i=0, hit=false; i < ({reads}) * 2; i += 2)
+\t\t\t\t\t\t{{
+\t\t\t\t\t\t\tif (irq.Clock() && !hit)
+\t\t\t\t\t\t\t{{
+\t\t\t\t\t\t\t\thit = true;
+\t\t\t\t\t\t\t\tcpu.DoIRQ( Cpu::IRQ_EXT, cpu.GetCycles() + ppu.GetClock() * i );
+\t\t\t\t\t\t\t}}
+\t\t\t\t\t\t}}'''
+        jy = replace(jy, old, f'''const uint reads = {reads};
+                        const uint firstIrq = irq.ClockReads(reads);
+                        if (firstIrq < reads)
+                            cpu.DoIRQ( Cpu::IRQ_EXT, cpu.GetCycles() + ppu.GetClock(firstIrq * 2) );''')
+    changes['board/NstBoardJyCompany.cpp'] = jy
+
     # Cartridge detection/factory switches run only during image loading.
     # Keep them compact so the second tile specialization fits older devices'
     # installed emulator partitions, without size-optimizing mapper hot paths.
-    board = (source / 'board/NstBoard.cpp').read_text(encoding='utf-8')
-    board = replace(board, '#include "NstBoard.hpp"', '''#include "NstBoard.hpp"
+    board_hot = '''
 #ifdef ESP_PLATFORM
 #include <esp_attr.h>
 #endif
@@ -857,7 +947,9 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
 #define RG_NES_BOARD_HOT IRAM_ATTR
 #else
 #define RG_NES_BOARD_HOT
-#endif
+#endif'''
+    board = (source / 'board/NstBoard.cpp').read_text(encoding='utf-8')
+    board = replace(board, '#include "NstBoard.hpp"', '#include "NstBoard.hpp"' + board_hot + '''
 #if defined(__GNUC__)
 #define RG_NES_COLD __attribute__((cold))
 #else
@@ -871,6 +963,18 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                       'Board* Board::Create(const Context& c)']:
         board = replace(board, signature, 'RG_NES_COLD ' + signature)
     changes['board/NstBoard.cpp'] = board
+
+    # MMC5 dispatches these custom reads on the PPU fetch bus and checks for
+    # scanline IRQs from the CPU instruction hook. Keep those callbacks near
+    # the P4 CPU/PPU loops, including when MMC5 selects extended attributes.
+    mmc5 = (source / 'board/NstBoardMmc5.cpp').read_text(encoding='utf-8')
+    mmc5 = replace(mmc5, '#include "NstBoardMmc5.hpp"', '#include "NstBoardMmc5.hpp"' + board_hot)
+    mmc5 = re.sub(r'NES_ACCESSOR\(\s*Mmc5,\s*(?:Nt\w+|CRom\w*)\s*\)',
+                  r'RG_NES_BOARD_HOT \g<0>', mmc5)
+    for hook in ('Cpu', 'HActive', 'HBlank'):
+        anchor = f'NES_HOOK(Mmc5,{hook})'
+        mmc5 = replace(mmc5, anchor, 'RG_NES_BOARD_HOT ' + anchor)
+    changes['board/NstBoardMmc5.cpp'] = mmc5
 
     # P4 rev1 has only a small executable SRAM region shared with static data.
     # An always-resident 8 KiB FDS BIOS in that region prevented the hot PPU

@@ -1,4 +1,4 @@
-"""Compare the actual bounded A12 hook with the original instruction hook."""
+"""Compare bounded A12 synchronization and batched JY IRQs with scalar timing."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -99,6 +99,61 @@ struct BoundIrq : LegacyIrq {
     BoundIrq(bool p):LegacyIrq(p) {}
     // DISTANCE_BODY
 };
+
+struct Standard {
+    struct Irq {
+        enum {
+            MODE_SOURCE=3, MODE_PPU_A12=1, MODE_PPU_READ=2,
+            MODE_COUNT_ENABLE=0xc0, MODE_COUNT_UP=0x40, MODE_COUNT_DOWN=0x80
+        };
+        uint mode, prescaler, scale, count;
+        bool enabled=true;
+        Irq(uint m,uint p,uint s,uint c):mode(m),prescaler(p),scale(s),count(c) {}
+        bool IsEnabled() const;
+        bool IsEnabled(uint) const;
+        bool Clock();
+        uint ClockReads(uint);
+        struct A12 {
+            const Irq& base;
+            // JY_DISTANCE_BODY
+        };
+    };
+};
+// JY_CLOCK_BODY
+
+static void checkJy() {
+    using Irq = Standard::Irq;
+    for (uint mode : {Irq::MODE_COUNT_UP,Irq::MODE_COUNT_DOWN}) {
+        for (uint scale : {7U,255U}) {
+            for (uint prescaler=0;prescaler<=scale;++prescaler) {
+                for (uint count=0;count<256;++count) {
+                    const Irq initial(mode|Irq::MODE_PPU_A12,prescaler,scale,0xffff0000U+count);
+                    const uint distance=Irq::A12{initial}.GetSyncDistance();
+                    Irq before=initial, at=initial;
+                    assert(distance>0 && before.ClockReads(distance-1)==distance-1);
+                    assert(at.ClockReads(distance)==distance-1);
+                    for (uint reads : {0U,1U,42U,128U,512U}) {
+                        Irq scalar=initial, batch=initial;
+                        uint first=reads;
+                        for (uint i=0;i<reads;++i)
+                            if (scalar.Clock() && first==reads)
+                                first=i;
+                        assert(batch.ClockReads(reads)==first);
+                        assert(batch.count==scalar.count && batch.prescaler==scalar.prescaler);
+                    }
+                }
+            }
+        }
+        Irq other(mode,0,7,0);
+        assert(Irq::A12{other}.GetSyncDistance()==0);
+        other.mode |= Irq::MODE_PPU_READ;
+        assert(Irq::A12{other}.GetSyncDistance()==1);
+        other.enabled=false;
+        assert(Irq::A12{other}.GetSyncDistance()==0);
+    }
+    printf("PASS: JY IRQ bounds, first interrupt, and final counters for both scales and directions\n");
+}
+
 static uint randomWord() {
     static uint32_t state=0x168a12;
     state^=state<<13; state^=state>>17; state^=state<<5;
@@ -160,6 +215,7 @@ int main() {
         check<0,0>(one,persistent,steps,original,bounded);
     }
     printf("PASS: %u CPU instruction boundaries, identical IRQ clocks and delivery boundaries; PPU syncs %u -> %u; NTSC/PAL, hold 0/8/16, delayed IRQ, reload/enable/disable, PPU writes and frame rebasing\n",steps,original,bounded);
+    checkJy();
 }
 '''
 
@@ -187,6 +243,12 @@ def main():
         mmc3 = (core / 'board/NstBoardMmc3.hpp').read_text()
         source = PRELUDE.replace('// CLOCK_BODY', method(mmc3, 'NST_FORCE_INLINE bool Clock()'))
         source = source.replace('// DISTANCE_BODY', method(mmc3, 'uint GetSyncDistance() const'))
+        jy_header = (core / 'board/NstBoardJyCompany.hpp').read_text()
+        jy_source = (core / 'board/NstBoardJyCompany.cpp').read_text()
+        source = source.replace('// JY_DISTANCE_BODY', method(jy_header, 'uint GetSyncDistance() const'))
+        source = source.replace('// JY_CLOCK_BODY', '\n'.join(method(jy_source, signature) for signature in (
+            'bool Standard::Irq::IsEnabled()', 'bool Standard::Irq::IsEnabled(uint',
+            'bool Standard::Irq::Clock()', 'uint Standard::Irq::ClockReads(uint')))
         path = temp / 'bounds.cpp'
         path.write_text(source)
         command = [args.cxx] + (['c++'] if Path(args.cxx).stem == 'zig' else [])

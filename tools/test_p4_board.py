@@ -270,6 +270,8 @@ def check_p4x_target(target, compiler):
     radio = [int(settings[f'CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_{signal}']) for signal in radio_signals]
     radio.append(int(settings['CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE']))
     assert radio == [18, 19, 14, 15, 16, 17, 13]
+    for signal, pin in {'I2S_BCK': 20, 'I2S_WS': 21, 'I2S_DATA': 22, 'AMP_ENABLE': 50}.items():
+        assert macros[f'RG_GPIO_SND_{signal}'] == f'GPIO_NUM_{pin}', (target, signal)
 
     gpio = {name: value for name, value in macros.items()
             if name.startswith('RG_GPIO_') or name == 'RG_BATTERY_ADC_GPIO'}

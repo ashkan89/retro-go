@@ -65,6 +65,7 @@ struct PpuProbe {
     Nes::Core::Ppu &ppu;
     uint64_t digest=14695981039346656037ULL;
     unsigned lines=0, names=0, patterns=0, active=0, blank=0;
+    bool changeAccessor=false;
     explicit PpuProbe(Nes::Core::Ppu &p): ppu(p) {}
     void event(unsigned kind, unsigned address, unsigned cycle=0) {
         for (unsigned value : {kind,address,cycle,ppu.GetPixelCycles()}) {
@@ -92,8 +93,15 @@ struct PpuProbe {
     }
     static void NST_REGCALL hblank(void *p) {
         auto &s=*static_cast<PpuProbe*>(p); ++s.blank; s.event(5,0);
+        // Change between standard and mapper-managed fetches inside one PPU
+        // run. Fast tiles must follow whichever accessor the hook installed.
+        if (s.changeAccessor && (s.blank & 31) == 1)
+            s.ppu.GetChrMem().SetAccessor(&s,&pattern);
+        if (s.changeAccessor && (s.blank & 31) == 17)
+            s.ppu.GetChrMem().ResetAccessor();
     }
     void install(unsigned mask) {
+        changeAccessor = mask == 8;
         if(mask&1) ppu.SetAddressLineHook(Nes::Core::Io::Line(this,&line));
         if(mask&2) ppu.GetChrMem().SetAccessor(this,&pattern);
         if(mask&4) ppu.GetNmtMem().SetAccessors(this,&name<0>,&name<1>,&name<2>,&name<3>);
