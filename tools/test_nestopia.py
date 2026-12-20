@@ -112,7 +112,7 @@ static void performance_regression() {
         while (size--) { digest ^= *bytes++; digest *= 1099511628211ULL; }
     };
     // Real callback boards, plus every combination of the four callback kinds.
-    for (unsigned scenario : {0U,2U,3U,4U,5U,9U,10U,64U,90U,96U,118U,119U,163U,165U,209U,
+    for (unsigned scenario : {0U,1U,2U,3U,4U,5U,9U,10U,64U,90U,96U,118U,119U,163U,165U,209U,
                               257U,258U,259U,260U,261U,262U,263U,264U,265U,266U,267U,268U,269U,270U,271U})
     for (bool pal : {false, true}) for (unsigned scene=0;scene<4;scene++) {
         const unsigned mapper=scenario<256?scenario:0, hooks=scenario<256?0:scenario-256;
@@ -172,6 +172,10 @@ static void performance_regression() {
             // changes, accumulating every returned latch value into RAM.
             absolute(0xad,0x2004); absolute(0x4d,0x6002); absolute(0x8d,0x6002);
         }
+        if(mapper==1) {
+            // Sample visible status and its open-bus bits across every frame.
+            absolute(0xad,0x2002); absolute(0x4d,0x6003); absolute(0x8d,0x6003);
+        }
         absolute(0x4c,loopAddress);
         unsigned nmi=0xc000+code.size();
         emit({0x48,0x8a,0x48,0xe6,0x00});
@@ -179,6 +183,12 @@ static void performance_regression() {
         emit({0xa5,0x00}); absolute(0x8d,0x2005); write(0x2005,0);
         emit({0xa5,0x00}); imm(0x29,0xe0); imm(0x09,0x1e); absolute(0x8d,0x2001);
         emit({0xa5,0x00}); absolute(0x8d,0x4002);
+        if(mapper==1) {
+            // Select alternating 8 KiB CHR banks through the serial register.
+            write(0xa000,0);
+            emit({0xa5,0x00}); imm(0x29,1); absolute(0x8d,0xa000);
+            for (unsigned bit=2; bit<5; ++bit) write(0xa000,0);
+        }
         if(mapper==2 || mapper==3 || mapper==4) {
             if(mapper==4) write(0x8000,6);
             emit({0xa5,0x00}); imm(0x29,1); absolute(0x8d,mapper==4?0x8001:0x8000);
@@ -223,7 +233,7 @@ static void performance_regression() {
         assert(Nes::Api::Sound(emulator).SetSampleRate(32000)>=0);
         assert(machine.Power(true)>=0);
 #ifdef RG_NESTOPIA_READ_BANK_SUPPORTED
-        if(mapper==0 || mapper==4)
+        if(mapper==0 || mapper==1 || mapper==4)
             assert(static_cast<Nes::Core::Machine&>(emulator).cpu.GetDirectReadPageCount()==128);
 #endif
         PpuProbe probe(static_cast<Nes::Core::Machine&>(emulator).ppu);
@@ -239,7 +249,7 @@ static void performance_regression() {
 #ifdef RG_TEST_DIRECT_RGB
             const auto rgbResult=video.PrepareRgbFrame();
             assert(rgbResult>=0);
-            if(mapper==4 || mapper==0) assert(rgbResult==Nes::RESULT_OK);
+            if(mapper==4 || mapper==1 || mapper==0) assert(rgbResult==Nes::RESULT_OK);
             assert(static_cast<Nes::Core::Machine&>(emulator).ppu.GetScreen().rgbPixels == (rgbResult==Nes::RESULT_OK));
 #endif
             Nes::Core::Sound::Output audio(pcm,641);
@@ -252,7 +262,7 @@ static void performance_regression() {
 #ifdef RG_TEST_DIRECT_RGB
             const auto rgbResult=video.PrepareRgbFrame();
             assert(rgbResult>=0);
-            if(mapper==4 || mapper==0) assert(rgbResult==Nes::RESULT_OK);
+            if(mapper==4 || mapper==1 || mapper==0) assert(rgbResult==Nes::RESULT_OK);
             assert(static_cast<Nes::Core::Machine&>(emulator).ppu.GetScreen().rgbPixels == (rgbResult==Nes::RESULT_OK));
             video.SetRgbFrameBuffer(frame % 2 ? alternate.data() : nullptr);
 #endif
@@ -421,11 +431,11 @@ static void rgb_output_contract() {
     assert(video.PrepareRgbFrame()==Nes::RESULT_OK && screen.rgbPixels);
     assert(video.PrepareRgbFrame(false)==Nes::RESULT_NOP && !screen.rgbPixels);
     assert(machine.Unload()>=0);
-    image=rom(false); image[6]=0x12; // MMC1 is deliberately outside the opt-in list.
+    image=rom(false); image[6]=0x12; // MMC1 cartridges use the same RGB path with ordinary pads.
     MemoryStreamBuffer otherBuffer(image.data(),image.size()); std::istream other(&otherBuffer);
     assert(machine.Load(other,Nes::Api::Machine::FAVORED_NES_NTSC)>=0);
     assert(machine.Power(true)>=0);
-    assert(video.PrepareRgbFrame()==Nes::RESULT_NOP && !screen.rgbPixels);
+    assert(video.PrepareRgbFrame()==Nes::RESULT_OK && screen.rgbPixels);
 }
 #endif
 int main() {
@@ -664,7 +674,7 @@ int main() {
             print('PASS: every rendered frame and audio sample, plus final save states, match upstream')
         if args.artifacts:
             (run_dir / 'fingerprints.txt').write_text(fingerprint)
-    print("PASS: production 16-bit wchar_t options, ZIP/PAL/NTSC ROMs, 2400 audio guard frames, 57600 video/audio stress frames (15 mapper IDs + 15 callback combinations), callback traces, states/battery IO, independent NES ports")
+    print("PASS: production 16-bit wchar_t options, ZIP/PAL/NTSC ROMs, 2400 audio guard frames, 59520 video/audio stress frames (16 mapper IDs + 15 callback combinations), callback traces, states/battery IO, independent NES ports")
 
 
 if __name__ == "__main__":

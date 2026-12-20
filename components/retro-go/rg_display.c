@@ -841,6 +841,12 @@ void rg_display_set_scaling(display_scaling_t scaling)
     display.changed = true;
 }
 
+void rg_display_set_default_scaling(display_scaling_t scaling)
+{
+    config.scaling = rg_settings_get_number(NS_APP, SETTING_SCALING, scaling);
+    display.changed = true;
+}
+
 display_scaling_t rg_display_get_scaling(void)
 {
     return config.scaling;

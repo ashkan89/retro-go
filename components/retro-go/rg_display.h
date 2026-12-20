@@ -133,6 +133,7 @@ int rg_display_get_width(void);
 int rg_display_get_height(void);
 
 void rg_display_set_scaling(display_scaling_t scaling);
+void rg_display_set_default_scaling(display_scaling_t scaling);
 display_scaling_t rg_display_get_scaling(void);
 void rg_display_set_filter(display_filter_t filter);
 display_filter_t rg_display_get_filter(void);

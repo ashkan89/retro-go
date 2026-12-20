@@ -350,21 +350,14 @@ def prepare_rgb_output(source, changes):
                   '\t\t\tResult Blit(Output& output) throw();')
     changes['api/NstApiVideo.hpp'] = api
     api = (source / 'api/NstApiVideo.cpp').read_text()
-    api = replace(api, '#include "NstApiVideo.hpp"', '#include "NstApiVideo.hpp"\n#include "NstApiInput.hpp"\n#include "NstApiCartridge.hpp"\n#include "NstApiMachine.hpp"')
+    api = replace(api, '#include "NstApiVideo.hpp"', '#include "NstApiVideo.hpp"\n#include "NstApiInput.hpp"\n#include "NstApiMachine.hpp"')
     anchor = 'Result Video::Blit(Output& output) throw()'
     api = replace(api, anchor, '''Result Video::PrepareRgbFrame(bool enable) throw()
         {
-            // Tested cartridge families, FDS and ordinary pads may opt in.
-            // Light sensors and auxiliary screen observers keep indexed pixels.
-            const Cartridge::Profile* profile = Cartridge(emulator).GetProfile();
-            bool supported = Machine(emulator).Is(Machine::DISK);
-            if (profile)
-                switch (profile->board.mapper)
-                {
-                    case 0: case 2: case 3: case 4: case 5: case 9: case 10:
-                    case 64: case 90: case 96: case 118: case 119: case 163:
-                    case 165: case 209: supported = true; break;
-                }
+            // The renderer and light-sensing controllers read the finished
+            // raster. Cartridge mappers observe the PPU bus and registers.
+            // Keep the indexed raster for controllers that may sample it.
+            bool supported = Machine(emulator).Is(Machine::GAME);
             Input input(emulator);
             for (uint p=0; p<Input::NUM_PORTS && supported; ++p)
             {
@@ -525,6 +518,7 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
                   '\t\t\t        now < (cycles.vClock + 256) * cycles.one;\n'
                   '\t\t\t}')
     ppu = replace(ppu, 'Core::Io::Line line;', 'Core::Io::Line line;\n\t\t\t\tbool irqOnlyLine;')
+    ppu = replace(ppu, 'qaword rd2007;', 'qaword rd2007;\n\t\t\t\tbool lowBitsRefreshedTogether;')
     ppu = replace(ppu, 'byte pixels[16];', 'alignas(dword) byte pixels[16];')
     ppu = replace(ppu, 'byte block[0x400][4];', 'alignas(dword) byte block[0x400][4];')
     tile_fetches = ['UpdateAddressLine', 'OpenName', 'FetchName', 'OpenAttribute',
@@ -541,6 +535,62 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
     changes['NstPpu.hpp'] = ppu
     ppu = (source / 'NstPpu.cpp').read_text(encoding='utf-8')
     ppu = replace(ppu, '#include <cstring>', '#include <cstring>\n#include "rg_nestopia_profile.hpp"')
+    # Polling titles can read $2002 thousands of times per frame. Its second
+    # sample only observes sprite flags clearing, which happens on the
+    # pre-render line. Defer that second PPU run inside the visible pixel
+    # span for standard memory with no mapper observers. Still poll DMC at
+    # both original times and synchronize the next access at its original dot.
+    ppu = replace(ppu, '''\t\t\t\tUpdate( cycles.one * 2 );
+\t\t\t\tstatus = (status & ~sprites) | (status & regs.status & sprites);''', '''                const Cycle readEnd = cpu.Update() + cycles.one * 2;
+                const Cycle endDot = GetLocalCycles(readEnd) - cycles.vClock;
+                if (cycles.count < readEnd &&
+                    (uint(scanline) >= 240 || endDot >= 256 || io.line || hActiveHook || hBlankHook ||
+                     !chr.HasStandardAccessor() || !nmt.HasStandardAccessors()))
+                {
+                    cycles.count = endDot;
+                    Run();
+                }
+                status = (status & ~sprites) | (status & regs.status & sprites);''')
+    # Cartridge states store individual open bus timestamps. Keep those for
+    # compatibility, even though normal I/O refreshes all five low bits together.
+    anchor = 'decay.rd2007 = 0;'
+    if ppu.count(anchor) != 2:
+        raise ValueError('PPU open bus initialization anchors changed')
+    ppu = ppu.replace(anchor, anchor + '\n\t\t\tdecay.lowBitsRefreshedTogether = false;')
+    anchor = 'NST_FORCE_INLINE void Ppu::UpdateDecay(byte mask)\n\t\t{'
+    ppu = replace(ppu, anchor, anchor + '''
+            if (mask & 0x1F)
+                decay.lowBitsRefreshedTogether = (mask & 0x1F) == 0x1F;''')
+    ppu = replace(ppu, '''\t\t\tio.latch = (io.latch & Regs::STATUS_LATCH) | status;
+\t\t\tUpdateDecay(mask);
+
+\t\t\tconst qaword curCyc = cpu.GetMonotonicCycles();
+\t\t\tconst qaword window = OpenBusDecayCycles();
+
+\t\t\tfor (uint i = 0; i < 5; ++i)
+\t\t\t{
+\t\t\t\tif ((curCyc - decay.timestamp[i]) < window)
+\t\t\t\t\tmask |= (1 << i);
+\t\t\t}
+
+\t\t\treturn io.latch & mask;''', '''            const uint low = io.latch & Regs::STATUS_LATCH;
+            io.latch = low | status;
+            const qaword now = cpu.GetMonotonicCycles();
+            decay.timestamp[5] = decay.timestamp[6] = decay.timestamp[7] = now;
+            if (!low)
+                return status;
+
+            const qaword window = OpenBusDecayCycles();
+            if (decay.lowBitsRefreshedTogether)
+                return status | (now - decay.timestamp[0] < window ? low : 0U);
+
+            uint value = status;
+            for (uint bit = 0; bit < 5; ++bit)
+                if ((low & (1U << bit)) && now - decay.timestamp[bit] < window)
+                    value |= 1U << bit;
+            return value;''')
+    ppu = replace(ppu, 'NES_PEEK_A(Ppu,2002)\n\t\t{\n\t\t\tUpdate( cycles.one, address );\n\n\t\t\tbyte mask = 0xE0;',
+                  'NES_PEEK_A(Ppu,2002)\n\t\t{\n\t\t\tUpdate( cycles.one, address );')
     # Keep the low/high fetches separate. Each pattern latch now holds the
     # two plane nibbles for four *adjacent* pixels, so reloads can copy words.
     ppu = replace(ppu, 'tiles.pattern[1] = pattern >> 0 & 0x55;\n\t\t\ttiles.pattern[0] = pattern >> 1 & 0x55;',
@@ -633,6 +683,9 @@ def prepare(source, destination, direct_prg=True, batch_fds_timer=True):
         anchor = f'NES_ACCESSOR(Ppu::{owner},{accessor})'
         ppu = replace(ppu, anchor, 'RG_NES_P4_MEMORY_HOT ' + anchor)
     ppu = replace(ppu, 'NES_HOOK(Ppu,Sync)', 'RG_NES_P4_MEMORY_HOT NES_HOOK(Ppu,Sync)')
+    ppu = replace(ppu, 'void Ppu::Update(Cycle dataSetup,const uint readAddress)',
+                  'RG_NES_P4_MEMORY_HOT void Ppu::Update(Cycle dataSetup,const uint readAddress)')
+    ppu = replace(ppu, 'NES_PEEK_A(Ppu,2002)', 'RG_NES_P4_MEMORY_HOT NES_PEEK_A(Ppu,2002)')
     for phase in range(10):
         anchor = f'void Ppu::EvaluateSpritesPhase{phase}()'
         ppu = replace(ppu, anchor, 'RG_NES_PPU_HOT ' + anchor)

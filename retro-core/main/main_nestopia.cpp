@@ -475,6 +475,11 @@ void nes_nestopia_main(void)
     handlers.options = &options_handler;
 
     app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
+#if CONFIG_IDF_TARGET_ESP32P4 && (RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1)
+    // Keep NES presentation within the SPI payload budget where possible.
+    // Existing Scaling choices still take precedence over the default.
+    rg_display_set_default_scaling(RG_DISPLAY_SCALING_OFF);
+#endif
     std::unique_ptr<NestopiaBenchmark> benchmark;
     if (!rg_extension_match(app->romPath, "nsf|nsfe") &&
         rg_storage_exists((std::string(app->romPath) + ".bench").c_str()))
@@ -627,6 +632,7 @@ void nes_nestopia_main(void)
 #endif
     int profileDisplayStart = rg_display_get_counters().totalFrames;
     int64_t profileDisplayBusyStart = rg_display_get_counters().busyTime;
+    auto profileTransferStart = rg_display_get_transfer_stats();
 #endif
     while (true)
     {
@@ -748,11 +754,15 @@ void nes_nestopia_main(void)
                    profileSamples / seconds, profileSamples, unsigned(!video.AreUnlimSpritesEnabled()));
             const rg_display_t *displayInfo = rg_display_get_info();
             const auto displayCounters = rg_display_get_counters();
-            printf("NES-DISPLAY scaling=%d filter=%d manual=%u skip=%d viewport=%dx%d busy_frames=%u render_us=%lld\n",
+            const auto transfers = rg_display_get_transfer_stats();
+            printf("NES-DISPLAY scaling=%d filter=%d manual=%u skip=%d viewport=%dx%d busy_frames=%u render_us=%lld lcd_fps=%.2f ppa_us=%lu\n",
                    int(rg_display_get_scaling()), int(rg_display_get_filter()), unsigned(app->frameskipManual),
                    rg_system_get_frameskip(), displayInfo->viewport.width, displayInfo->viewport.height,
-                   busyFrames, (long long)((displayCounters.busyTime - profileDisplayBusyStart) / profileFrames));
+                   busyFrames, (long long)((displayCounters.busyTime - profileDisplayBusyStart) / profileFrames),
+                   (transfers.changedFrames - profileTransferStart.changedFrames) / seconds,
+                   (unsigned long)((transfers.ppaTimeUs - profileTransferStart.ppaTimeUs) / profileFrames));
             profileDisplayBusyStart = displayCounters.busyTime;
+            profileTransferStart = transfers;
             profileSamples = 0;
             RetroGo::ppuCycles = RetroGo::apuWalkCycles = RetroGo::apuSampleCycles = 0;
             RetroGo::tileBatches = 0;
