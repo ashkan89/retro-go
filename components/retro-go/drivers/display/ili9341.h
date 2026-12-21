@@ -19,6 +19,9 @@ static bool spi_owns_bus;
 static DRAM_ATTR spi_transaction_ext_t spi_transactions[SPI_TRANSACTION_COUNT];
 static uint16_t *spi_buffers[SPI_BUFFER_COUNT];
 static unsigned spi_next_transaction, spi_pending, spi_free_buffers;
+#if CONFIG_IDF_TARGET_ESP32P4
+static uint32_t spi_reclaim_time_us;
+#endif
 static int lcd_left, lcd_right, lcd_top, lcd_bottom;
 
 #define ILI9341_CMD(cmd, data...) do {                  \
@@ -41,8 +44,14 @@ static inline void lcd_unlock(void)
 static void spi_reclaim_transaction(void)
 {
     spi_transaction_t *t;
+#if CONFIG_IDF_TARGET_ESP32P4
+    const int64_t start = rg_system_timer();
+#endif
     if (spi_device_get_trans_result(spi_dev, &t, pdMS_TO_TICKS(2500)) != ESP_OK)
         RG_PANIC("LCD SPI completion failed");
+#if CONFIG_IDF_TARGET_ESP32P4
+    spi_reclaim_time_us += rg_system_timer() - start;
+#endif
     if ((uintptr_t)t->user & 2)
         spi_buffers[spi_free_buffers++] = (uint16_t *)t->tx_buffer;
     --spi_pending;
@@ -107,6 +116,9 @@ static void spi_init(void)
     RG_ASSERT(lcd_mutex, "Unable to allocate LCD mutex");
     lcd_left = lcd_right = lcd_top = lcd_bottom = -1;
     spi_next_transaction = spi_pending = spi_free_buffers = 0;
+#if CONFIG_IDF_TARGET_ESP32P4
+    spi_reclaim_time_us = 0;
+#endif
 
     const spi_bus_config_t buscfg = {
         .miso_io_num = RG_GPIO_LCD_MISO,

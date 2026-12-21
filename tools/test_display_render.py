@@ -10,7 +10,7 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/rg_display.c').read_text()
-start = source.index('#if RG_SCREEN_DRIVER == 2\nstatic bool scan_source_matches(')
+start = source.index('#if CONFIG_IDF_TARGET_ESP32P4\nstatic bool p4_source_matches(')
 end = source.index('static void update_viewport_scaling(', start)
 i80_source = (root / 'components/retro-go/drivers/display/lcd_i80.h').read_text()
 pack_start = i80_source.index('static void lcd_pack_scan_order(')
@@ -22,7 +22,7 @@ code = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
 #define p4_copy_rgb565_be p4_uninstrumented_copy_rgb565_be
 #include "drivers/display/p4_pixels.h"
 #undef p4_copy_rgb565_be
@@ -46,6 +46,8 @@ code = r'''
 #define RG_DISPLAY_FILTER_BOTH 3
 #define RG_PIXEL_GET_SIZE(f) ((f)&RG_PIXEL_PALETTE ? 1 : 2)
 #define RG_SCREEN_PARTIAL_UPDATES partial_updates
+#define RG_SCREEN_WIDTH 480
+#define RG_SCREEN_HEIGHT 320
 #define LCD_BUFFER_LENGTH (480*4)
 static int lcd_buffer_pixels = LCD_BUFFER_LENGTH;
 #define LINE_IS_REPEATED(y) (map_viewport_to_source_y[y] == map_viewport_to_source_y[(y)-1])
@@ -55,6 +57,7 @@ static bool hardware_enabled;
 #if CONFIG_IDF_TARGET_ESP32P4
 static int source_releases;
 static size_t swapped_pixels;
+static unsigned scale_calls;
 static rg_surface_t *borrowed_source;
 static void release_display_source(void) {
     ++source_releases;
@@ -63,12 +66,42 @@ static void release_display_source(void) {
 }
 #endif
 #if CONFIG_IDF_TARGET_ESP32P4
+static struct {
+    int format, width, height;
+    bool valid;
+} p4_source_snapshot;
+static bool p4_scaler_input_supported(const rg_surface_t *s, bool indexed) {
+    return s->data && (indexed ? s->palette != NULL :
+        s->format == RG_PIXEL_565_BE || s->format == RG_PIXEL_565_LE);
+}
+static rg_surface_t ppa_surface;
+static size_t ppa_capacity;
+#if RG_SCREEN_DRIVER != 2
+static void *p4_snapshot_pixels, *p4_previous_pixels;
+static size_t p4_snapshot_capacity, p4_previous_capacity;
+static bool p4_track_source = true;
+static bool fail_previous_buffer;
+#endif
+static bool p4_scaler_buffer(void **buffer, size_t *capacity, size_t bytes) {
+#if RG_SCREEN_DRIVER != 2
+    if (buffer == &p4_previous_pixels && fail_previous_buffer)
+        return false;
+#endif
+    if (*capacity < bytes) {
+        free(*buffer);
+        *buffer = malloc(bytes);
+        assert(*buffer);
+        *capacity = bytes;
+    }
+    return true;
+}
 // PPA's real pixel math/endian handling is checked on the device. This stub
 // isolates the renderer's hardware-surface row selection and SPI byte order.
 static const rg_surface_t *p4_scale_frame(const rg_surface_t *s,int w,int h) {
     if (!hardware_enabled) return NULL;
-    static uint16_t pixels[480*320];
-    static rg_surface_t out;
+    ++scale_calls;
+    p4_scaler_buffer(&ppa_surface.data, &ppa_capacity, w*h*2);
+    uint16_t *pixels = ppa_surface.data;
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
         const uint8_t *p=(const uint8_t*)s->data+s->offset+(y*s->height/h)*s->stride;
         uint16_t v;
@@ -77,7 +110,8 @@ static const rg_surface_t *p4_scale_frame(const rg_surface_t *s,int w,int h) {
         if(s->format==RG_PIXEL_565_BE || s->format==(RG_PIXEL_PALETTE|RG_PIXEL_565_BE)) v=(v<<8)|(v>>8);
         pixels[y*w+x]=v;
     }
-    out=(rg_surface_t){.width=w,.height=h,.format=2,.stride=w*2,.data=pixels}; return &out;
+    ppa_surface=(rg_surface_t){.width=w,.height=h,.format=2,.stride=w*2,.data=pixels};
+    return &ppa_surface;
 }
 static void p4_copy_rgb565_be(uint16_t *d,const uint16_t *s,size_t n) {
     swapped_pixels += n;
@@ -92,14 +126,10 @@ static struct { int fullFrames, partFrames; long busyTime; } counters;
 static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
 static int16_t map_viewport_to_source_x[481], map_viewport_to_source_y[321];
 static uint32_t screen_line_checksum[321];
-#if RG_SCREEN_DRIVER == 2
-static int scan_source_format;
-static bool scan_source_valid;
-#endif
 static void invalidate_display_rows(int top, int count) {
     memset(screen_line_checksum + top, 0, count * sizeof(*screen_line_checksum));
-#if RG_SCREEN_DRIVER == 2
-    scan_source_valid = false;
+#if CONFIG_IDF_TARGET_ESP32P4
+    p4_source_snapshot.valid = false;
 #endif
 }
 static uint16_t horizontal_blend_columns[480];
@@ -129,8 +159,6 @@ static int draw_on_screen_display(int end, bool *wrote_to_panel) { return 0; }
 '''
 code += r'''
 #if RG_SCREEN_DRIVER == 2
-#define RG_SCREEN_WIDTH 480
-#define RG_SCREEN_HEIGHT 320
 #define I80_FRAME_PIXELS (RG_SCREEN_WIDTH * RG_SCREEN_HEIGHT)
 #define I80_BUFFER_COUNT 2
 #define I80_DMA_ALIGN 64
@@ -143,7 +171,6 @@ static uint16_t *lcd_buffers[] = {tail0, tail1};
 static unsigned lcd_next_buffer, lcd_next_scan_buffer;
 static int panel_left, panel_top, panel_width, panel_height;
 static int ppa_scans, writebacks;
-static bool ppa_unavailable;
 static int p4_scale_factor(int in, int out) { return in && out; }
 static bool p4_scale_into(const rg_surface_t *source, int width, int height, bool scan_order,
                           void *output, size_t capacity) {
@@ -295,14 +322,44 @@ int main(void) {
     invalidate_display_rows(0, 8);
     assert(write_update(&odd, NULL));
     swapped_pixels = 0;
+    hashed_bytes = 0;
     int requests_before = dma_buffer_requests;
     assert(!write_update(&odd, NULL));
-    assert(swapped_pixels == 0 && dma_buffer_requests == requests_before);
+    assert(swapped_pixels == 0 && hashed_bytes == 0 && dma_buffer_requests == requests_before);
+    assert(!write_update(&odd, NULL)); // Fill the source snapshot after motion.
+    unsigned calls_before = scale_calls;
+    bool replay_released = false;
+    borrowed_source = &odd;
+    assert(!write_update(&odd, &replay_released));
+    assert(scale_calls == calls_before && replay_released && !odd.data);
+    --source_releases;
+    odd.data = odd_pixels;
     invalidate_display_rows(3, 1);
     memset(result + 27, 0, 9 * sizeof(*result));
     assert(write_update(&odd, NULL) && swapped_pixels == 9);
+    assert(scale_calls == calls_before + 1);
     for (int x = 0; x < 9; ++x)
         assert(result[27 + x] == __builtin_bswap16(odd_pixels[7 + x*7/9]));
+
+    fail_previous_buffer = true;
+    invalidate_display_rows(0, 8);
+    hashed_bytes = 0;
+    assert(write_update(&odd, NULL) && hashed_bytes == 9 * 8 * 2);
+    assert(!write_update(&odd, NULL));
+    fail_previous_buffer = false;
+
+    // A one-pixel panel crop can round to zero source pixels. It must still
+    // use the viewport's software map instead of rescaling the whole source.
+    display.viewport.left = -1;
+    display.viewport.width = 11;
+    display.viewport.step_x = 7.0f / 11;
+    for (int x = 0; x < 9; ++x) map_viewport_to_source_x[x] = x * 7 / 11;
+    for (int y = 0; y < 8; ++y) map_viewport_to_source_y[y] = y / 2;
+    calls_before = scale_calls;
+    invalidate_display_rows(0, 8);
+    assert(write_update(&odd, NULL));
+    assert(scale_calls == calls_before && result[8] == __builtin_bswap16(odd_pixels[5]));
+    display.viewport.left = 0;
 #endif
     rg_surface_t surface = {.width=160,.height=120,.format=RG_PIXEL_565_LE,.stride=320,.data=data};
     borrowed_source = &surface;
