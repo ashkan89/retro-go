@@ -59,9 +59,9 @@ register_component()
 # and allow this safe conversion without changing the pinned submodule.
 rg_setup_compile_options(-O3 -fno-rtti -fexceptions -DNST_NO_ZLIB -Wno-error -Wno-narrowing)
 if(RG_NESTOPIA_PORT AND CONFIG_IDF_TARGET_ESP32P4 AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
-    # GCC defaults to the ISA of the original P4. Rev 3.x implements Zbb,
-    # including min/max, sign extension and bit-clear instructions.
-    target_compile_options(${COMPONENT_LIB} PRIVATE -march=rv32imafdc_zicsr_zifencei_zbb)
+    # Rev 3.x supports Zbb and has a single-precision FPU. Keep double
+    # arithmetic in software so the APU and renderer can initialize safely.
+    target_compile_options(${COMPONENT_LIB} PRIVATE -march=rv32imafc_zicsr_zifencei_zbb)
 endif()
 if(RG_NESTOPIA_PORT)
     # Cartridge parsing and database lookup run during loading, outside emulation. Leave
