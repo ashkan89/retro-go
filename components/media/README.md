@@ -558,12 +558,9 @@ cleared, preventing one task from overwriting another's registration. The launch
 20 slots for simultaneous playback, prefetch, artwork, scanning and lighting; other apps
 retain 16. Exhaustion returns a creation failure instead of panicking.
 
-**`CONFIG_I2S_SKIP_LEGACY_CONFLICT_CHECK=y`** on the six ESP32-S3 targets removes the
-`legacy i2s driver is deprecated` notice printed on every boot. Note this also disables
-IDF's abort when both I2S drivers are linked; if a component using `driver/i2s_std.h` is
-ever added, turn it back on to get that diagnostic. Actually migrating
-`drivers/audio/i2s.c` to `i2s_std` is the real fix, but that driver carries headphone-jack
-detection and dual-DAC routing that need hardware to validate.
+**External audio uses ESP-IDF's standard I2S driver** on ESP32-S3 and ESP32-P4.
+The build keeps ESP-IDF's conflict check active to catch components that link the
+legacy I2S driver.
 
 ---
 

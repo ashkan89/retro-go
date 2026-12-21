@@ -360,9 +360,15 @@ void rg_audio_set_sample_rate(int sampleRate)
     {
         if (ACQUIRE_DEVICE(1000))
         {
-            audio.driver->set_sample_rate(sampleRate);
-            audio.sampleRate = sampleRate;
-            RG_LOGI("Samplerate set to %d", audio.sampleRate);
+            if (audio.driver->set_sample_rate(sampleRate))
+            {
+                audio.sampleRate = sampleRate;
+                RG_LOGI("Samplerate set to %d", audio.sampleRate);
+            }
+            else
+            {
+                RG_LOGW("Unable to set samplerate to %d\n", sampleRate);
+            }
             RELEASE_DEVICE();
         }
     }
