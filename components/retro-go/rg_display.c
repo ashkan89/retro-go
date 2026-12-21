@@ -37,23 +37,16 @@ static int16_t map_viewport_to_source_y[RG_SCREEN_HEIGHT + 1];
 static uint16_t horizontal_blend_columns[RG_SCREEN_WIDTH];
 static int horizontal_blend_count;
 static uint32_t screen_line_checksum[RG_SCREEN_HEIGHT + 1];
-#if CONFIG_IDF_TARGET_ESP32P4
-static struct {
-    int format, width, height;
-    bool valid;
-} p4_source_snapshot;
-#if RG_SCREEN_DRIVER != 2
-static void *p4_snapshot_pixels, *p4_previous_pixels;
-static size_t p4_snapshot_capacity, p4_previous_capacity;
-static bool p4_track_source = true;
-#endif
+#if RG_SCREEN_DRIVER == 2
+static int scan_source_format;
+static bool scan_source_valid;
 #endif
 
 static void invalidate_display_rows(int top, int count)
 {
     memset(screen_line_checksum + top, 0, count * sizeof(*screen_line_checksum));
-#if CONFIG_IDF_TARGET_ESP32P4
-    p4_source_snapshot.valid = false;
+#if RG_SCREEN_DRIVER == 2
+    scan_source_valid = false;
 #endif
 }
 
@@ -183,25 +176,23 @@ static void release_display_source(void)
 #endif
 }
 
-#if CONFIG_IDF_TARGET_ESP32P4
-static bool p4_source_matches(const rg_surface_t *source, size_t row_bytes, const uint8_t *snapshot)
+#if RG_SCREEN_DRIVER == 2
+static bool scan_source_matches(const rg_surface_t *source, size_t row_bytes, const uint8_t *snapshot)
 {
     const uint8_t *data = (const uint8_t *)source->data + source->offset;
-    if (!p4_source_snapshot.valid || p4_source_snapshot.format != source->format ||
-        p4_source_snapshot.width != source->width || p4_source_snapshot.height != source->height)
+    if (!scan_source_valid || scan_source_format != source->format)
         return false;
-    if ((source->format & RG_PIXEL_PALETTE) &&
-        !p4_pixels_match(snapshot + row_bytes * source->height, source->palette, 512))
+    if ((source->format & RG_PIXEL_PALETTE) && memcmp(snapshot + row_bytes * source->height, source->palette, 512))
         return false;
     if (row_bytes == source->stride)
-        return p4_pixels_match(snapshot, data, row_bytes * source->height);
+        return !memcmp(snapshot, data, row_bytes * source->height);
     for (int y = 0; y < source->height; ++y)
-        if (!p4_pixels_match(snapshot + y * row_bytes, data + y * source->stride, row_bytes))
+        if (memcmp(snapshot + y * row_bytes, data + y * source->stride, row_bytes))
             return false;
     return true;
 }
 
-static void p4_save_source(const rg_surface_t *source, size_t row_bytes, uint8_t *snapshot)
+static void save_scan_source(const rg_surface_t *source, size_t row_bytes, uint8_t *snapshot)
 {
     const uint8_t *data = (const uint8_t *)source->data + source->offset;
     if (row_bytes == source->stride)
@@ -211,20 +202,19 @@ static void p4_save_source(const rg_surface_t *source, size_t row_bytes, uint8_t
             memcpy(snapshot + y * row_bytes, data + y * source->stride, row_bytes);
     if (source->format & RG_PIXEL_PALETTE)
         memcpy(snapshot + row_bytes * source->height, source->palette, 512);
-    p4_source_snapshot.format = source->format;
-    p4_source_snapshot.width = source->width;
-    p4_source_snapshot.height = source->height;
-    p4_source_snapshot.valid = true;
+    scan_source_format = source->format;
+    scan_source_valid = true;
 }
-#endif
 
-#if RG_SCREEN_DRIVER == 2
 static bool write_scan_frame(const rg_surface_t *source, int left, int top, int width, int height,
                              bool *source_released, int64_t start, bool *changed)
 {
     // Only inspect formats and geometry that the accelerator can consume.
     const bool indexed = source->format == RG_PIXEL_PAL565_BE || source->format == RG_PIXEL_PAL565_LE;
-    if (!p4_scaler_input_supported(source, indexed) ||
+    if (ppa_unavailable ||
+        (indexed ? !source->palette : source->format != RG_PIXEL_565_BE && source->format != RG_PIXEL_565_LE) ||
+        source->offset < 0 || source->stride < source->width * (indexed ? 1 : 2) ||
+        (!indexed && (source->stride % 2 || source->offset % 2)) ||
         !p4_scale_factor(source->width, width) || !p4_scale_factor(source->height, height))
         return false;
 
@@ -234,7 +224,7 @@ static bool write_scan_frame(const rg_surface_t *source, int left, int top, int 
     uint8_t *snapshot = (uint8_t *)lcd_render_pixels;
     const size_t source_bytes = row_bytes * source->height + (indexed ? 512 : 0);
     const bool track_changes = RG_SCREEN_PARTIAL_UPDATES && source_bytes <= I80_FRAME_PIXELS * sizeof(uint16_t);
-    *changed = !track_changes || !p4_source_matches(source, row_bytes, snapshot);
+    *changed = !track_changes || !scan_source_matches(source, row_bytes, snapshot);
     if (*changed)
     {
         const int64_t scale_start = rg_system_timer();
@@ -242,12 +232,12 @@ static bool write_scan_frame(const rg_surface_t *source, int left, int top, int 
                            I80_FRAME_PIXELS * sizeof(uint16_t)))
             return false;
         __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - scale_start, __ATOMIC_RELAXED);
-        if (!p4_source_snapshot.valid)
+        if (!scan_source_valid)
             invalidate_display_rows(top, height);
         if (track_changes)
-            p4_save_source(source, row_bytes, snapshot);
+            save_scan_source(source, row_bytes, snapshot);
         else
-            p4_source_snapshot.valid = false;
+            scan_source_valid = false;
     }
     if (source_released)
     {
@@ -305,59 +295,28 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     if (draw_width <= 0 || draw_height <= 0)
         return false;
 
-#if CONFIG_IDF_TARGET_ESP32P4
-    const bool uncropped = draw_width == display.viewport.width && draw_height == display.viewport.height;
-#endif
 #if RG_SCREEN_DRIVER == 2
     bool changed;
-    if (uncropped &&
+    if (!crop_left && !crop_top &&
         (config.filter == RG_DISPLAY_FILTER_BOTH || (draw_width == update->width && draw_height == update->height))
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
 #endif
         && write_scan_frame(update, draw_left, draw_top, draw_width, draw_height, source_released, time_start, &changed))
         return changed;
-    p4_source_snapshot.valid = false;
+    scan_source_valid = false;
 #elif CONFIG_IDF_TARGET_ESP32P4
-    const uint8_t *previous_pixels = NULL;
-    if (uncropped && config.filter == RG_DISPLAY_FILTER_BOTH &&
-        (draw_width != update->width || draw_height != update->height)
+    if (!crop_left && !crop_top && config.filter == RG_DISPLAY_FILTER_BOTH
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
 #endif
        )
     {
-        const bool indexed = update->format == RG_PIXEL_PAL565_BE || update->format == RG_PIXEL_PAL565_LE;
-        const size_t row_bytes = update->width * (indexed ? 1 : 2);
-        const size_t source_bytes = row_bytes * update->height + (indexed ? 512 : 0);
-        const bool track_source = RG_SCREEN_PARTIAL_UPDATES && p4_track_source &&
-            source_bytes <= (size_t)RG_SCREEN_WIDTH * RG_SCREEN_HEIGHT * sizeof(uint16_t);
-        if (track_source && p4_scaler_input_supported(update, indexed) &&
-            p4_source_matches(update, row_bytes, p4_snapshot_pixels))
-        {
-            if (source_released)
-            {
-                *source_released = true;
-                release_display_source();
-            }
-            bool wrote_to_panel = false;
-            draw_on_screen_display(draw_top + draw_height, &wrote_to_panel);
-            counters.partFrames++;
-            counters.busyTime += rg_system_timer() - time_start;
-            return false;
-        }
-
         const int64_t scale_start = rg_system_timer();
         const rg_surface_t *scaled = p4_scale_frame(update, draw_width, draw_height);
         __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - scale_start, __ATOMIC_RELAXED);
         if (scaled)
         {
-            p4_source_snapshot.valid = false;
-            if (track_source && p4_scaler_buffer(&p4_snapshot_pixels, &p4_snapshot_capacity, source_bytes))
-                p4_save_source(update, row_bytes, p4_snapshot_pixels);
-            if (RG_SCREEN_PARTIAL_UPDATES &&
-                p4_scaler_buffer(&p4_previous_pixels, &p4_previous_capacity, (size_t)scaled->stride * scaled->height))
-                previous_pixels = p4_previous_pixels;
             update = scaled;
             hardware_scaled = unscaled_x = true;
             filter_x = filter_y = false;
@@ -371,8 +330,6 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             }
         }
     }
-    if (!hardware_scaled)
-        p4_source_snapshot.valid = false;
 #endif
     const int format = update->format;
     const int stride = update->stride;
@@ -388,30 +345,17 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     }
 
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
-    // Check PPA output before converting dirty stripes for SPI. For software
-    // scaling, check the shorter RGB source row instead.
+    // Check PPA output in native RGB565 before converting dirty stripes for
+    // SPI. For software scaling, check the shorter RGB source row instead.
     const bool check_source = partial_update && !crop_left &&
         (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT) &&
         update->width <= draw_width && !(((uintptr_t)data | stride) & 1);
-    const int source_format = check_source ? format : 0;
     static int checksum_format;
-    static bool checksum_hardware;
-#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-    static bool checksum_compares_pixels;
-    const bool compares_pixels = previous_pixels != NULL;
-#endif
-    if (checksum_format != source_format || checksum_hardware != hardware_scaled
-#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-        || checksum_compares_pixels != compares_pixels
-#endif
-       )
+    const int source_format = check_source ? (hardware_scaled ? -format : format) : 0;
+    if (checksum_format != source_format)
     {
-        memset(screen_line_checksum + draw_top, 0, draw_height * sizeof(*screen_line_checksum));
+        invalidate_display_rows(draw_top, draw_height);
         checksum_format = source_format;
-        checksum_hardware = hardware_scaled;
-#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-        checksum_compares_pixels = compares_pixels;
-#endif
     }
 
 #if RG_SCREEN_DRIVER == 2
@@ -453,26 +397,15 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
             for (int i = 0; i < lines_to_copy; ++i)
             {
                 const int row = y + i;
-                uint32_t *line_state = &screen_line_checksum[draw_top + row];
-#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-                if (previous_pixels)
+                if (hardware_scaled || !i || !LINE_IS_REPEATED(row))
+                    checksum = rg_hash(data + (hardware_scaled ? row : map_viewport_to_source_y[row]) * stride,
+                                       update->width * 2);
+                if (screen_line_checksum[draw_top + row] != checksum)
                 {
-                    if (*line_state && p4_pixels_match(data + row * stride, previous_pixels + row * stride, stride))
-                        continue;
-                    checksum = 1;
+                    screen_line_checksum[draw_top + row] = checksum;
+                    first_dirty = RG_MIN(first_dirty, i);
+                    last_dirty = i;
                 }
-                else
-#endif
-                {
-                    if (hardware_scaled || !i || !LINE_IS_REPEATED(row))
-                        checksum = rg_hash(data + (hardware_scaled ? row : map_viewport_to_source_y[row]) * stride,
-                                           update->width * 2);
-                    if (*line_state == checksum)
-                        continue;
-                }
-                *line_state = checksum;
-                first_dirty = RG_MIN(first_dirty, i);
-                last_dirty = i;
             }
             // Vertical interpolation reads both neighbors in this stripe.
             if (filter_y && last_dirty >= first_dirty)
@@ -670,24 +603,6 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         lines_remaining -= lines_to_copy;
     }
 
-#if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-    if (hardware_scaled)
-    {
-        if (previous_pixels)
-        {
-            // The SPI queue owns its DMA stripes. Keep the completed SRM
-            // output as the reference and give SRM the other buffer next time.
-            p4_previous_pixels = ppa_surface.data;
-            ppa_surface.data = (void *)previous_pixels;
-            const size_t capacity = p4_previous_capacity;
-            p4_previous_capacity = ppa_capacity;
-            ppa_capacity = capacity;
-        }
-        // A moving scene rarely repeats a complete frame. Avoid another
-        // source copy until the dirty span shrinks again.
-        p4_track_source = lines_updated <= draw_height / 2;
-    }
-#endif
     if (lines_updated > draw_height * 0.80f)
         counters.fullFrames++;
     else
@@ -748,9 +663,9 @@ static void update_viewport_scaling(void)
     display.viewport.step_y = (float)src_height / display.viewport.height;
 
     display.viewport.filter_x = (config.filter == RG_DISPLAY_FILTER_HORIZ || config.filter == RG_DISPLAY_FILTER_BOTH) &&
-                                config.scaling && new_width > src_width && (new_width % src_width) != 0;
+                                (config.scaling && (display.viewport.width % src_width) != 0);
     display.viewport.filter_y = (config.filter == RG_DISPLAY_FILTER_VERT || config.filter == RG_DISPLAY_FILTER_BOTH) &&
-                                config.scaling && new_height > src_height && (new_height % src_height) != 0;
+                                (config.scaling && (display.viewport.height % src_height) != 0);
 
     invalidate_display_rows(0, RG_SCREEN_HEIGHT);
 
@@ -868,19 +783,13 @@ static void display_task(void *arg)
         }
 
         bool source_released = false;
-#if CONFIG_IDF_TARGET_ESP32P4 && (RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1)
-        const uint32_t reclaim_start = spi_reclaim_time_us;
-#endif
         const bool changed = write_update(msg.dataPtr,
             (msg.type & RG_DISPLAY_SUBMIT_HOLD_SOURCE) ? NULL : &source_released);
-#if CONFIG_IDF_TARGET_ESP32P4 && (RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1)
-        __atomic_fetch_add(&transfer_stats.drainTimeUs, spi_reclaim_time_us - reclaim_start, __ATOMIC_RELAXED);
-#endif
         lcd_unlock();
         if (!source_released)
             release_display_source();
 
-#if RG_SCREEN_DRIVER != 2 && !(CONFIG_IDF_TARGET_ESP32P4 && (RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1))
+#if RG_SCREEN_DRIVER != 2
         const int64_t drain_start = rg_system_timer();
         lcd_sync();
         __atomic_fetch_add(&transfer_stats.drainTimeUs, rg_system_timer() - drain_start, __ATOMIC_RELAXED);
@@ -1255,14 +1164,9 @@ void rg_display_deinit(void)
     frame_copy_lock = NULL;
 #if CONFIG_IDF_TARGET_ESP32P4
     p4_scaler_deinit();
-    p4_source_snapshot.valid = false;
-#if RG_SCREEN_DRIVER != 2
-    free(p4_snapshot_pixels);
-    free(p4_previous_pixels);
-    p4_snapshot_pixels = p4_previous_pixels = NULL;
-    p4_snapshot_capacity = p4_previous_capacity = 0;
-    p4_track_source = true;
 #endif
+#if RG_SCREEN_DRIVER == 2
+    scan_source_valid = false;
 #endif
     // lcd_set_backlight(0);
     lcd_deinit();

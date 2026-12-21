@@ -29,22 +29,17 @@ static bool p4_scaler_buffer(void **buffer, size_t *capacity, size_t size)
     return *buffer != NULL;
 }
 
-static inline bool p4_scaler_input_supported(const rg_surface_t *source, bool indexed)
-{
-    return !ppa_unavailable && source->data && source->offset >= 0 &&
-        (indexed ? source->palette != NULL : source->format == RG_PIXEL_565_LE || source->format == RG_PIXEL_565_BE) &&
-        source->stride >= source->width * (indexed ? 1 : 2) &&
-        (indexed || !(((uintptr_t)source->data | source->stride | source->offset) & 1));
-}
-
 static bool p4_scale_into(const rg_surface_t *source, int width, int height, bool scan_order,
                           void *output, size_t capacity)
 {
     int scale_x = p4_scale_factor(source->width, width);
     int scale_y = p4_scale_factor(source->height, height);
     bool indexed = source->format == RG_PIXEL_PAL565_BE || source->format == RG_PIXEL_PAL565_LE;
-    if (!scale_x || !scale_y || !p4_scaler_input_supported(source, indexed) ||
-        (!scan_order && width == source->width && height == source->height))
+    if (ppa_unavailable || !source->data || !scale_x || !scale_y || source->offset < 0 ||
+        (!indexed && source->format != RG_PIXEL_565_LE && source->format != RG_PIXEL_565_BE) ||
+        source->stride < source->width * (indexed ? 1 : 2) ||
+        (!indexed && (source->stride % 2 || source->offset % 2)) ||
+        (indexed && !source->palette) || (!scan_order && width == source->width && height == source->height))
         return false;
     if (!output)
     {

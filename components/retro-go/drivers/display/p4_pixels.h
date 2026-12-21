@@ -1,38 +1,9 @@
 #pragma once
-#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 
 void p4_swap_pixels(uint16_t *dest, const uint16_t *source, size_t pixels);
-
-static inline bool p4_pixels_match(const void *first, const void *second, size_t bytes)
-{
-    const uint8_t *a = first, *b = second;
-    if (((uintptr_t)a ^ (uintptr_t)b) & 3)
-        return memcmp(a, b, bytes) == 0;
-    while (bytes && ((uintptr_t)a & 3))
-    {
-        if (*a++ != *b++)
-            return false;
-        --bytes;
-    }
-    a = __builtin_assume_aligned(a, 4);
-    b = __builtin_assume_aligned(b, 4);
-    // IDF's RV32 memcmp is byte-at-a-time. Stop at the first dirty word.
-    while (bytes >= 4)
-    {
-        uint32_t left, right;
-        memcpy(&left, a, sizeof(left));
-        memcpy(&right, b, sizeof(right));
-        if (left != right)
-            return false;
-        a += 4;
-        b += 4;
-        bytes -= 4;
-    }
-    return bytes == 0 || memcmp(a, b, bytes) == 0;
-}
 
 #if CONFIG_ESP32P4_REV_MIN_FULL >= 300
 static inline uint32_t p4_swap_pixel_pair(uint32_t pair)
@@ -89,23 +60,6 @@ static inline void p4_copy_rgb565_be(uint16_t *dest, const uint16_t *source, siz
             uint32_t pair;
             memcpy(&pair, source, sizeof(pair));
             pair = p4_swap_pixel_pair(pair);
-            memcpy(dest, &pair, sizeof(pair));
-        }
-    }
-    else
-    {
-        // Odd-width dirty spans can start at a halfword on the PPA output
-        // even though the SPI buffer is word-aligned.
-        if (pixels && ((uintptr_t)dest & 2))
-        {
-            *dest++ = (uint16_t)p4_swap_pixel_pair(*source++);
-            --pixels;
-        }
-        dest = __builtin_assume_aligned(dest, 4);
-        for (; pixels >= 2; pixels -= 2, source += 2, dest += 2)
-        {
-            const uint32_t first = source[0], second = source[1];
-            const uint32_t pair = p4_swap_pixel_pair(first | (second << 16));
             memcpy(dest, &pair, sizeof(pair));
         }
     }

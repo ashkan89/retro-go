@@ -125,17 +125,6 @@ int main(void) {
     // Exercise every 16-byte alignment pair and short/tail lengths.
     _Alignas(16) uint16_t src[512],dst[512];
     for(int i=0;i<512;++i) src[i]=(i*317)^0x1234;
-    for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) for (int n = 0; n < 19; ++n) {
-        const uint8_t *left = (const uint8_t *)src + a;
-        uint8_t *right = (uint8_t *)dst + b;
-        memcpy(right, left, n);
-        assert(p4_pixels_match(left, right, n));
-        for (int i = 0; i < n; ++i) {
-            right[i] ^= 1;
-            assert(!p4_pixels_match(left, right, n));
-            right[i] ^= 1;
-        }
-    }
     for(int a=0;a<8;++a) for(int b=0;b<8;++b) for(int n=0;n<481;n+=7) {
         memset(dst,0xa5,sizeof(dst)); p4_copy_rgb565_be(dst+b,src+a,n);
         for(int i=0;i<n;++i) assert(dst[b+i]==(uint16_t)((src[a+i]<<8)|(src[a+i]>>8)));
