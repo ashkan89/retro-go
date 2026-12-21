@@ -274,6 +274,9 @@ static void lcd_init(void)
         .data_gpio_nums = RG_GPIO_LCD_DATA,
         .bus_width = 16,
         .max_transfer_bytes = I80_FRAME_PIXELS * sizeof(uint16_t),
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+        .dma_burst_size = I80_DMA_ALIGN,
+#endif
     };
     ESP_ERROR_CHECK(esp_lcd_new_i80_bus(&bus_config, &lcd_bus));
 

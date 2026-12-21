@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/rg_display.c').read_text()
 start = source.index('#if RG_SCREEN_DRIVER == 2\nstatic bool scan_source_matches(')
 end = source.index('static void update_viewport_scaling(', start)
+viewport_end = source.index('#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_P4_SELFTEST)', end)
 i80_source = (root / 'components/retro-go/drivers/display/lcd_i80.h').read_text()
 pack_start = i80_source.index('static void lcd_pack_scan_order(')
 present_end = i80_source.index('static void lcd_init(', pack_start)
@@ -28,7 +29,10 @@ code = r'''
 #undef p4_copy_rgb565_be
 #endif
 #define IRAM_ATTR
+#define RG_LOGI(...) ((void)0)
 #define RG_MIN(a,b) ((a)<(b)?(a):(b))
+#define RG_SCREEN_WIDTH 480
+#define RG_SCREEN_HEIGHT 320
 #define RG_PIXEL_PALETTE 0x80
 #define RG_PIXEL_565_BE 1
 #define RG_PIXEL_565_LE 2
@@ -44,13 +48,19 @@ code = r'''
 #define LCD_SWAP_PALETTE_FORMAT RG_PIXEL_PAL565_LE
 #endif
 #define RG_DISPLAY_FILTER_BOTH 3
+#define RG_DISPLAY_FILTER_HORIZ 1
+#define RG_DISPLAY_FILTER_VERT 2
+#define RG_DISPLAY_SCALING_FIT 1
+#define RG_DISPLAY_SCALING_FULL 2
+#define RG_DISPLAY_SCALING_ZOOM 3
+#define FLOAT_TO_INT(x) ((int)((x) + 0.1f))
 #define RG_PIXEL_GET_SIZE(f) ((f)&RG_PIXEL_PALETTE ? 1 : 2)
 #define RG_SCREEN_PARTIAL_UPDATES partial_updates
 #define LCD_BUFFER_LENGTH (480*4)
 static int lcd_buffer_pixels = LCD_BUFFER_LENGTH;
 #define LINE_IS_REPEATED(y) (map_viewport_to_source_y[y] == map_viewport_to_source_y[(y)-1])
 typedef struct { int width,height,format,stride,offset; void *data; uint16_t *palette; } rg_surface_t;
-static struct { int filter; } config = {3};
+static struct { int filter, scaling; double custom_zoom; } config = {3};
 static bool hardware_enabled;
 #if CONFIG_IDF_TARGET_ESP32P4
 static int source_releases;
@@ -86,7 +96,8 @@ static void p4_copy_rgb565_be(uint16_t *d,const uint16_t *s,size_t n) {
 #endif
 static struct {
     struct { bool filter_x, filter_y; int left, top, width, height; float step_x, step_y; } viewport;
-    struct { struct { int left, top; } margins; } screen;
+    struct { int width, height; struct { int left, top; } margins; } screen;
+    struct { int width, height; } source;
 } display;
 static struct { int fullFrames, partFrames; long busyTime; } counters;
 static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
@@ -129,8 +140,6 @@ static int draw_on_screen_display(int end, bool *wrote_to_panel) { return 0; }
 '''
 code += r'''
 #if RG_SCREEN_DRIVER == 2
-#define RG_SCREEN_WIDTH 480
-#define RG_SCREEN_HEIGHT 320
 #define I80_FRAME_PIXELS (RG_SCREEN_WIDTH * RG_SCREEN_HEIGHT)
 #define I80_BUFFER_COUNT 2
 #define I80_DMA_ALIGN 64
@@ -191,6 +200,7 @@ static void lcd_send_buffer(uint16_t *data, size_t count) {
 '''
 code += i80_source[pack_start:present_end] + '#endif\n'
 code += source[start:end]
+code += source[end:viewport_end]
 code += r'''
 int main(void) {
     static uint8_t data[480*324*2];
@@ -284,6 +294,27 @@ int main(void) {
     display.viewport.filter_y = false;
 #if CONFIG_IDF_TARGET_ESP32P4
 #if RG_SCREEN_DRIVER != 2
+    // At 2x scale a clean indexed frame needs only one hash of each
+    // 160-byte source row on rev 3.x. It never takes a SPI staging buffer.
+    static uint16_t indexed_pixels[120][80];
+    memset(indexed_pixels, 42, sizeof(indexed_pixels));
+    rg_surface_t indexed = {.width=160,.height=120,.format=LCD_SWAP_PALETTE_FORMAT,
+        .stride=160,.data=indexed_pixels,.palette=palette};
+    display.viewport.width = 320; display.viewport.height = 240;
+    display.viewport.step_x = display.viewport.step_y = 0.5f;
+    for (int x = 0; x <= 320; ++x) map_viewport_to_source_x[x] = x/2;
+    for (int y = 0; y <= 240; ++y) map_viewport_to_source_y[y] = y/2;
+    invalidate_display_rows(0, 240);
+    assert(write_update(&indexed, NULL));
+    int buffers_before = dma_buffer_requests;
+    hashed_bytes = 0;
+    assert(!write_update(&indexed, NULL));
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    assert(hashed_bytes == sizeof(indexed_pixels) && dma_buffer_requests == buffers_before);
+#else
+    assert(hashed_bytes == sizeof(indexed_pixels) * 4 && dma_buffer_requests > buffers_before);
+#endif
+
     // PPA outputs an odd-width viewport. Redraw a row starting at an odd
     // pixel offset and send only that row from the aligned SPI buffer base.
     uint16_t odd_pixels[7*4];
@@ -343,6 +374,38 @@ int main(void) {
     invalidate_display_rows(2, 1);
     assert(write_update(&nearest, NULL));
 #endif
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    // Exercise the production crop map and renderer together. A crop of 3
+    // output pixels at 2x zoom starts at a fractional source coordinate.
+    uint16_t crop_pixels[8][12];
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 12; ++x)
+            crop_pixels[y][x] = 1 + y * 12 + x;
+    display.screen.width = 8;
+    display.screen.height = 4;
+    hardware_enabled = true;
+    partial_updates = false;
+    config.filter = 0;
+    for (int zoom = 0; zoom <= 1; ++zoom) {
+        rg_surface_t cropped = {.width=zoom ? 7 : 12, .height=zoom ? 5 : 8,
+            .format=LCD_PIXEL_FORMAT, .stride=sizeof(crop_pixels[0]), .data=crop_pixels};
+        display.source.width = cropped.width;
+        display.source.height = cropped.height;
+        config.scaling = zoom ? RG_DISPLAY_SCALING_ZOOM : 0;
+        config.custom_zoom = 2;
+        update_viewport_scaling();
+        assert(write_update(&cropped, NULL));
+        const int pitch = RG_SCREEN_DRIVER == 2 ? display.viewport.width : 8;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 8; ++x)
+                assert(result[y * pitch + x] == crop_pixels[zoom ? (y + 3) / 2 : y + 2]
+                                                          [zoom ? (x + 3) / 2 : x + 2]);
+    }
+    config.filter = RG_DISPLAY_FILTER_BOTH;
+    config.scaling = RG_DISPLAY_SCALING_FIT;
+    update_viewport_scaling();
+    assert(!display.viewport.filter_x && !display.viewport.filter_y);
+#endif
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -355,7 +418,7 @@ with tempfile.TemporaryDirectory() as tmp:
                         '-I' + str(root / 'components/retro-go'),
                         str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: SPI and i80 RGB565/palette rendering, PPA and software paths, native scan order, padded stride, and dirty rows')
+print('PASS: SPI and i80 RGB565/palette rendering, PPA and software paths, native scan order, cropped viewports, and dirty rows')
 
 # Run the production SPI ring and window serializer with a FIFO that leaves
 # descriptors and buffers in flight until a producer reclaims them.

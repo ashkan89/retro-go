@@ -27,6 +27,7 @@ static int lcd_buffer_pixels = LCD_BUFFER_LENGTH;
 // static rg_display_driver_t driver;
 static rg_task_t *display_task_queue;
 static rg_display_counters_t counters;
+static rg_display_transfer_stats_t transfer_stats;
 static rg_display_config_t config;
 static rg_surface_t *border;
 static rg_surface_t *frame_copy;
@@ -165,8 +166,6 @@ static inline unsigned blend_pixels(unsigned a, unsigned b)
     return v;
 }
 
-static rg_display_transfer_stats_t transfer_stats;
-
 static void release_display_source(void)
 {
     rg_task_msg_t consumed;
@@ -278,26 +277,41 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
     int crop_left = 0;
     int crop_top = 0;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    const bool uncropped = draw_left >= 0 && draw_top >= 0;
+#endif
 
     if (draw_left < 0)
     {
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+        // The 1:1 copy bypasses the column map. Scaled rows use the
+        // crop-aware map and keep their source pointer at the row start.
+        if (unscaled_x)
+            crop_left = -draw_left;
+#else
         crop_left += -draw_left * display.viewport.step_x;
+#endif
         draw_width += draw_left * 2;
         draw_left = 0;
     }
 
     if (draw_top < 0)
     {
+#if CONFIG_ESP32P4_REV_MIN_FULL < 300
         crop_top += -draw_top * display.viewport.step_y;
+#endif
         draw_height += draw_top * 2;
         draw_top = 0;
     }
     if (draw_width <= 0 || draw_height <= 0)
         return false;
 
+#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_ESP32P4_REV_MIN_FULL < 300
+    const bool uncropped = !crop_left && !crop_top;
+#endif
 #if RG_SCREEN_DRIVER == 2
     bool changed;
-    if (!crop_left && !crop_top &&
+    if (uncropped &&
         (config.filter == RG_DISPLAY_FILTER_BOTH || (draw_width == update->width && draw_height == update->height))
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
@@ -306,7 +320,10 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         return changed;
     scan_source_valid = false;
 #elif CONFIG_IDF_TARGET_ESP32P4
-    if (!crop_left && !crop_top && config.filter == RG_DISPLAY_FILTER_BOTH
+    if (uncropped && config.filter == RG_DISPLAY_FILTER_BOTH
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+        && (draw_width != update->width || draw_height != update->height)
+#endif
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
 #endif
@@ -335,6 +352,11 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     const int stride = update->stride;
     const void *data = update->data + update->offset + (crop_top * stride) + (crop_left * RG_PIXEL_GET_SIZE(format));
     const uint16_t *palette = update->palette;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    const bool indexed = format == RG_PIXEL_PAL565_BE || format == RG_PIXEL_PAL565_LE;
+#else
+    const bool indexed = false;
+#endif
     uint16_t wire_palette[256];
     if (format == LCD_SWAP_PALETTE_FORMAT && palette)
     {
@@ -346,13 +368,22 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
     // Check PPA output in native RGB565 before converting dirty stripes for
-    // SPI. For software scaling, check the shorter RGB source row instead.
+    // SPI. For software scaling, check the shorter source row instead.
     const bool check_source = partial_update && !crop_left &&
-        (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT) &&
+        (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT || (indexed && palette)) &&
         update->width <= draw_width && !(((uintptr_t)data | stride) & 1);
+    const size_t source_row_bytes = update->width * (indexed ? 1 : 2);
     static int checksum_format;
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    static uint16_t checksum_palette[256];
+    const bool palette_changed = indexed && check_source && memcmp(checksum_palette, palette, sizeof(checksum_palette));
+    if (palette_changed)
+        memcpy(checksum_palette, palette, sizeof(checksum_palette));
+#else
+    const bool palette_changed = false;
+#endif
     const int source_format = check_source ? (hardware_scaled ? -format : format) : 0;
-    if (checksum_format != source_format)
+    if (checksum_format != source_format || palette_changed)
     {
         invalidate_display_rows(draw_top, draw_height);
         checksum_format = source_format;
@@ -399,7 +430,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 const int row = y + i;
                 if (hardware_scaled || !i || !LINE_IS_REPEATED(row))
                     checksum = rg_hash(data + (hardware_scaled ? row : map_viewport_to_source_y[row]) * stride,
-                                       update->width * 2);
+                                       source_row_bytes);
                 if (screen_line_checksum[draw_top + row] != checksum)
                 {
                     screen_line_checksum[draw_top + row] = checksum;
@@ -667,10 +698,19 @@ static void update_viewport_scaling(void)
     display.viewport.filter_y = (config.filter == RG_DISPLAY_FILTER_VERT || config.filter == RG_DISPLAY_FILTER_BOTH) &&
                                 (config.scaling && (display.viewport.height % src_height) != 0);
 
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    // Only expanded axes have duplicate samples for the software filter.
+    display.viewport.filter_x &= new_width > src_width;
+    display.viewport.filter_y &= new_height > src_height;
+    const int viewport_x = -RG_MIN(display.viewport.left, 0);
+    const int viewport_y = -RG_MIN(display.viewport.top, 0);
+#else
+    const int viewport_x = 0, viewport_y = 0;
+#endif
     invalidate_display_rows(0, RG_SCREEN_HEIGHT);
 
     for (int x = 0; x < screen_width; ++x)
-        map_viewport_to_source_x[x] = FLOAT_TO_INT(x * display.viewport.step_x);
+        map_viewport_to_source_x[x] = FLOAT_TO_INT((x + viewport_x) * display.viewport.step_x);
     int draw_width = new_width + 2 * RG_MIN(display.viewport.left, 0);
     horizontal_blend_count = 0;
     if (display.viewport.filter_x)
@@ -680,7 +720,7 @@ static void update_viewport_scaling(void)
                 horizontal_blend_columns[horizontal_blend_count++] = x;
     }
     for (int y = 0; y <= screen_height; ++y)
-        map_viewport_to_source_y[y] = FLOAT_TO_INT(y * display.viewport.step_y);
+        map_viewport_to_source_y[y] = FLOAT_TO_INT((y + viewport_y) * display.viewport.step_y);
 
     RG_LOGI("%dx%d@%.3f => %dx%d@%.3f left:%d top:%d step_x:%.2f step_y:%.2f", src_width, src_height,
             (float)src_width / src_height, new_width, new_height, (float)new_width / new_height,
@@ -789,7 +829,7 @@ static void display_task(void *arg)
         if (!source_released)
             release_display_source();
 
-#if RG_SCREEN_DRIVER != 2
+#if RG_SCREEN_DRIVER != 2 && CONFIG_ESP32P4_REV_MIN_FULL < 300
         const int64_t drain_start = rg_system_timer();
         lcd_sync();
         __atomic_fetch_add(&transfer_stats.drainTimeUs, rg_system_timer() - drain_start, __ATOMIC_RELAXED);
@@ -997,6 +1037,13 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
     if (display.source.width != update->width || display.source.height != update->height)
     {
         rg_display_sync(true);
+#if RG_SCREEN_PREFER_NATIVE_SCALING
+        const rg_app_t *app = rg_system_get_app();
+        if (!display.source.width && app->romPath && *app->romPath &&
+            update->width <= display.screen.width &&
+            update->height <= display.screen.height)
+            rg_display_set_default_scaling(RG_DISPLAY_SCALING_OFF);
+#endif
         display.source.width = update->width;
         display.source.height = update->height;
         display.changed = true;

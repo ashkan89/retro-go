@@ -50,6 +50,12 @@ static void consume(bool all) {
         if (!all) break;
     }
 }
+static void *copy_samples(void *dest, const void *src, size_t bytes) {
+    assert(!locked);
+    if (scheduling==3) consume(true);
+    return memcpy(dest, src, bytes);
+}
+#define memcpy copy_samples
 static void critical_exit(void) {
     assert(locked); locked=0;
     // The consumer may be running on the other core and drain the block
@@ -103,6 +109,10 @@ int main(void) {
     reset(0,1);
     assert(driver_submit(input,DMA_BUFFER_LEN-1) && notifications==0);
     assert(driver_submit(input+DMA_BUFFER_LEN-1,1) && notifications==1);
+    scheduling=3;
+    assert(driver_submit(input+DMA_BUFFER_LEN,DMA_BUFFER_LEN) && notifications==2);
+    assert(output_count==DMA_BUFFER_LEN && state.queue_count==DMA_BUFFER_LEN);
+    consume(true);
     reset(0,1); stop_on_wait=true;
     assert(!driver_submit(input,RG_AUDIO_QUEUE_LENGTH+1) && waits==1);
     reset(RG_AUDIO_QUEUE_LENGTH-1,1);

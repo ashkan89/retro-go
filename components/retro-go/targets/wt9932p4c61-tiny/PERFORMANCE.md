@@ -19,13 +19,25 @@ The v3.0-only MSPI errata include stale data on overlapping unaligned PSRAM DMA 
 
 Smooth filtering uses SRM bilinear scaling in steps of 1/16. Indexed frames are expanded at emulator resolution so the PPA can interpolate the resulting colors. For cropped RGB565 input the driver is given the horizontal block offset so its cache writeback covers the original rows. SPI compares the scaled RGB565 rows before staging a dirty stripe, converts each dirty span in bulk, and skips DMA buffer acquisition for clean stripes. The 8080 targets let SRM write directly into a scan-order buffer and retain the TE-synchronized transfer. Nearest-neighbour resizes and unsupported geometries continue through software. [ESP-IDF PPA guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/ppa.html)
 
+P4X software scaling also checks aligned indexed source rows before expanding them and invalidates the affected display rows when the palette changes. Cropped viewports retain the fractional phase of the original source map. The 8080 targets use 64-byte DMA bursts for aligned pixel transfers. P4X ILI9341 and SPI ST7796 start at native size for games whose first raster fits the screen. Saved Scaling choices retain priority.
+
 An earlier rev 3.2 board trace found that the original PIE routine differed from the RGB565 reference in 521,224 of 524,288 comparisons. The subsequent scalar path matched all comparisons and took 1.928 ms for 320 conversions of a 480-pixel aligned row. P4X now uses the documented Zbb byte-reversal and rotate instructions. gpSP also submits its existing double-buffered raster on SPI, removing the additional 76,800-byte snapshot for each accepted GBA frame when the second buffer is available. The NES and SNES frontends retain their asynchronous presentation policies. [ESP32-P4 bit manipulation support](https://documentation.espressif.com/esp32-p4_technical_reference_manual_en.pdf#page=116)
 
 In an RV32 QEMU test built with the ESP-IDF compiler, the new and previous scalar implementations agreed on all 65,536 RGB565 values at each tested alignment. The aligned conversion retired 47.5% fewer instructions. Inputs with matching halfword offsets retired 67.2% fewer, and buffers with different word alignment retired 12.5% fewer. The test measures retired instructions for conversion alone.
 
-## Transfer budget and board checks
+## Transfer budget
 
 At 480×320, a full RGB565 frame needs 30.72 ms over 80 MHz SPI, 7.68 ms over a 20 MHz 16-bit bus, or 11.52 ms over a 13⅓ MHz 16-bit bus. At 320×240, it takes 30.72 ms at the ILI9341's 40 MHz or 15.36 ms at the ST7789's 80 MHz, close to the 16.67 ms frame period at 60 FPS. These times cover the pixel payload. Commands, DMA gaps and TE can increase elapsed time. Measure emulated FPS separately from presented FPS, especially during scrolling. [ESP-IDF SPI guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/spi_master.html)
+
+P4X SPI builds measure `lcd_drain_us` while reclaiming DMA transactions. The corresponding time on the 8080 profiles is the wait for the previous LCD transfer to complete.
+
+## I²S under load
+
+ESP-IDF 5.5.5 already defaults to the 160 MHz I²S source on rev 3.x. Retro-Go explicitly selects it for those builds and enables the I²S DMA interrupt during cache-disabled intervals on P4X. The PCM producer copies frames outside the cross-core critical section. Twelve DMA descriptors hold up to 72 ms of PCM at 32 kHz or 48 ms at 48 kHz. This adds 3 KiB of internal DMA storage and up to 24 ms of buffering at 32 kHz. The extra capacity covers transient stalls while the producer catches up. Sustained emulation below the game's sample-production rate still runs the audio pipeline dry. [ESP-IDF I²S guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/i2s.html)
+
+On P4X, the `i2s_dma_gap_events` benchmark column counts episodes in which the driver's completed-buffer queue overflows after a PCM write. Intentional pauses can also produce a gap event. Compare it with frame times, producer waits and write errors during a continuous replay. Earlier board captures used a time-between-writes estimate for this column.
+
+## Hardware validation
 
 For board measurements, build the launcher with `-DRG_P4_SELFTEST=ON`. It logs the configured clocks, RGB565 conversion timing, JPEG and SRM readback, and timings for forced software and PPA rendering with completed LCD transfers. Compare matching panels, games, filter and viewport settings. Capture a scrolling scene and a static screen at the same settings. A 200 MHz P4X comparison build isolates the PSRAM setting. The latest CPU and display changes still need physical-board timing at 250 MHz.
 

@@ -171,8 +171,14 @@ void rg_audio_deinit(void)
     if (!audio.sink)
         return;
 
-    // We'll go ahead even if we can't acquire the lock...
-    ACQUIRE_DEVICE(1000);
+    if (!ACQUIRE_DEVICE(-1))
+        return;
+
+    if (!audio.sink)
+    {
+        RELEASE_DEVICE();
+        return;
+    }
 
     audio.driver->deinit();
 
@@ -200,8 +206,11 @@ void rg_audio_submit(const rg_audio_frame_t *frames, size_t count)
     bool submitted = false;
     if (ACQUIRE_DEVICE(10))
     {
-        sync_route();
-        submitted = audio.driver->submit(frames, count);
+        if (audio.driver)
+        {
+            sync_route();
+            submitted = audio.driver->submit(frames, count);
+        }
         RELEASE_DEVICE();
     }
 

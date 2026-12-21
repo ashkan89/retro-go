@@ -153,8 +153,12 @@ static struct {
     volatile bool running;
     uint32_t write_errors;
     uint32_t producer_waits, dma_gap_events, dma_write_us;
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+    uint32_t dma_gap_armed;
+#else
     uint32_t dma_capacity_us;
     int64_t last_dma_write;
+#endif
     int sample_rate;
 #if RG_AUDIO_VOLUME_RAMP_MS
     int ramp_gain, ramp_target, ramp_step, ramp_remaining;
@@ -170,11 +174,24 @@ static portMUX_TYPE queue_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool write_frames(const rg_audio_frame_t *frames, size_t count);
 
 #if RG_AUDIO_USE_EXT_DAC && !RG_I2S_LEGACY
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+static bool IRAM_ATTR i2s_dma_queue_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *context)
+{
+    // The driver's completed-buffer queue filled before the writer reclaimed
+    // it. Count one gap until a PCM write arms the monitor again.
+    if (__atomic_exchange_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED))
+        __atomic_fetch_add(&state.dma_gap_events, 1, __ATOMIC_RELAXED);
+    return false;
+}
+#endif
+
 static i2s_std_clk_config_t i2s_clock_config(int sample_rate)
 {
     i2s_std_clk_config_t clock = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
 #if CONFIG_IDF_TARGET_ESP32
     clock.clk_src = I2S_CLK_SRC_APLL;
+#elif CONFIG_IDF_TARGET_ESP32P4 && CONFIG_ESP32P4_REV_MIN_FULL >= 300
+    clock.clk_src = I2S_CLK_SRC_PLL_160M;
 #endif
     return clock;
 }
@@ -205,6 +222,13 @@ static esp_err_t open_i2s(int sample_rate)
         },
     };
     result = i2s_channel_init_std_mode(tx, &config);
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+    if (result == ESP_OK)
+    {
+        const i2s_event_callbacks_t callbacks = {.on_send_q_ovf = i2s_dma_queue_overflow};
+        result = i2s_channel_register_event_callback(tx, &callbacks, NULL);
+    }
+#endif
     if (result == ESP_OK)
         result = i2s_channel_enable(tx);
     if (result == ESP_OK)
@@ -377,8 +401,10 @@ static void stop_output(void)
 
 static void set_timing_rate(int sampleRate)
 {
+#if !RG_AUDIO_I2S_DMA_GAP_EVENTS
     const unsigned capacity = sampleRate > 0 ? DMA_BUFFER_LEN * DMA_BUFFER_COUNT * 1000000ULL / sampleRate : 0;
     __atomic_store_n(&state.dma_capacity_us, capacity, __ATOMIC_RELAXED);
+#endif
     __atomic_store_n(&state.sample_rate, sampleRate, __ATOMIC_RELAXED);
 }
 
@@ -538,7 +564,11 @@ static bool start_audio_task(void)
     state.queue_count = 0;
     state.write_errors = 0;
     state.producer_waits = state.dma_gap_events = state.dma_write_us = 0;
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+    __atomic_store_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED);
+#else
     state.last_dma_write = 0;
+#endif
     state.running = true;
 
     BaseType_t result = xTaskCreatePinnedToCore(
@@ -701,6 +731,9 @@ static bool driver_set_sample_rates(int sampleRate)
         result = i2s_channel_disable(state.i2s_tx);
         if (result == ESP_OK)
         {
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+            __atomic_store_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED);
+#endif
             result = i2s_channel_reconfig_std_clock(state.i2s_tx, &clock);
             esp_err_t enable_result = i2s_channel_enable(state.i2s_tx);
             if (result == ESP_OK)
@@ -846,15 +879,21 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
     if (state.i2s_tx)
         result = i2s_channel_write(state.i2s_tx, frames, requested, &written, RG_AUDIO_I2S_WRITE_TIMEOUT_MS);
     #endif
+#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+    if (result == ESP_OK && written == requested)
+        __atomic_store_n(&state.dma_gap_armed, 1, __ATOMIC_RELAXED);
+#endif
     xSemaphoreGive(state.dma_lock);
 #endif
     const int64_t end = rg_system_timer();
+#if !RG_AUDIO_I2S_DMA_GAP_EVENTS
     // A gap beyond the entire DMA capacity implies that some PCM was missing.
     // Shorter gaps can go undetected by the write interface.
     const unsigned capacity = __atomic_load_n(&state.dma_capacity_us, __ATOMIC_RELAXED);
     if (capacity && state.last_dma_write && start - state.last_dma_write > capacity)
         __atomic_fetch_add(&state.dma_gap_events, 1, __ATOMIC_RELAXED);
     state.last_dma_write = end;
+#endif
     __atomic_fetch_add(&state.dma_write_us, end - start, __ATOMIC_RELAXED);
     if (result != ESP_OK || written != requested)
     {
@@ -963,33 +1002,34 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 
     while (submitted < count)
     {
-        size_t copied = 0;
-        bool notify = false;
-        TaskHandle_t task;
-
         portENTER_CRITICAL(&queue_lock);
-        task = state.task;
-        if (state.running && state.queue_count < RG_AUDIO_QUEUE_LENGTH)
-        {
-            copied = RG_MIN(count - submitted, RG_AUDIO_QUEUE_LENGTH - state.queue_count);
-            copied = RG_MIN(copied, RG_AUDIO_QUEUE_LENGTH - state.queue_write);
-            // The consumer only writes complete DMA blocks. Wake it when
-            // this append makes one available; it drains any further blocks
-            // itself. Tiny scanline submissions otherwise cause needless
-            // cross-core interrupts and high-priority task switches.
-            notify = state.queue_count < DMA_BUFFER_LEN &&
-                     state.queue_count + copied >= DMA_BUFFER_LEN;
-            memcpy(&state.queue[state.queue_write], &frames[submitted], copied * sizeof(*frames));
-            state.queue_write = (state.queue_write + copied) % RG_AUDIO_QUEUE_LENGTH;
-            state.queue_count += copied;
-        }
+        TaskHandle_t task = state.task;
+        const bool running = state.running;
+        const size_t write = state.queue_write;
+        const size_t copied = RG_MIN(count - submitted, RG_AUDIO_QUEUE_LENGTH - state.queue_count);
         portEXIT_CRITICAL(&queue_lock);
 
-        if (!task || !state.running)
+        if (!task || !running)
             return false;
 
         if (copied)
         {
+            // rg_audio_submit serializes producers and holds the device open.
+            // The consumer cannot read this region until the count is published.
+            const size_t first = RG_MIN(copied, RG_AUDIO_QUEUE_LENGTH - write);
+            memcpy(state.queue + write, frames + submitted, first * sizeof(*frames));
+            if (first < copied)
+                memcpy(state.queue, frames + submitted + first, (copied - first) * sizeof(*frames));
+
+            portENTER_CRITICAL(&queue_lock);
+            // The reader can drain old data during the copy. Check its current
+            // count so a newly completed block always wakes a sleeping writer.
+            const bool notify = state.queue_count < DMA_BUFFER_LEN &&
+                                state.queue_count + copied >= DMA_BUFFER_LEN;
+            state.queue_write = (write + copied) % RG_AUDIO_QUEUE_LENGTH;
+            state.queue_count += copied;
+            portEXIT_CRITICAL(&queue_lock);
+
             submitted += copied;
             if (notify)
                 xTaskNotifyGive(task);

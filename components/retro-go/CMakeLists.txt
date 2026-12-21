@@ -24,6 +24,9 @@ if(IDF_TARGET STREQUAL "esp32p4")
        (RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4_N16R32_" AND NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3))
         message(FATAL_ERROR "${RG_BUILD_TARGET} and sdkconfig select different ESP32-P4 revisions. Use a fresh sdkconfig for this board.")
     endif()
+    if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_" AND CONFIG_ESP32P4_REV_MIN_FULL LESS 301)
+        message(FATAL_ERROR "${RG_BUILD_TARGET} requires ESP32-P4 revision 3.1 or later. Use a fresh sdkconfig for this board.")
+    endif()
     list(APPEND COMPONENT_REQUIRES esp_driver_ppa esp_wifi_remote esp_hosted esp_lcd esp_mm)
 endif()
 register_component()
@@ -106,6 +109,9 @@ set_source_files_properties(
     PROPERTIES COMPILE_FLAGS
     -O2
 )
+if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_")
+    set_source_files_properties(drivers/audio/i2s.c PROPERTIES COMPILE_OPTIONS -O2)
+endif()
 
 # N8R2 launchers have a 0x170000 app budget. PNG artwork runs in the low-priority
 # artwork task. The separate display core also lets the small-flash launcher favour
