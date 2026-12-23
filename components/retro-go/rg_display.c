@@ -793,11 +793,28 @@ static bool load_border_file(const char *filename)
     return false;
 }
 
+static void start_panel(void)
+{
+    lcd_init();
+    rg_display_clear(C_BLACK);
+#if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1
+    spi_drain(); // Wait until the initial black frame has reached the panel.
+#else
+    lcd_sync();
+#endif
+    lcd_set_backlight(config.backlight);
+}
+
 IRAM_ATTR
 static void display_task(void *arg)
 {
     rg_task_msg_t msg;
 
+#if RG_LCD_INIT_ON_DISPLAY_CORE
+    // LCD_CAM and the GPIO TE handler allocate their interrupts on the
+    // calling core. Keep those interrupts with the renderer and SPI ISR.
+    start_panel();
+#endif
 #ifdef ESP_PLATFORM
     xEventGroupSetBits(display_events, DISPLAY_TASK_READY);
 #endif
@@ -1248,15 +1265,13 @@ void rg_display_init(void)
     RG_ASSERT(display_events, "Unable to allocate display completion event");
     xEventGroupClearBits(display_events, DISPLAY_FRAME_RELEASED | DISPLAY_TASK_STOPPED | DISPLAY_TASK_READY);
 #endif
-    lcd_init();
-    rg_display_clear(C_BLACK);
-#if RG_SCREEN_DRIVER == 0 || RG_SCREEN_DRIVER == 1
-    spi_drain(); // Wait until the initial black frame has reached the panel.
+#if RG_LCD_INIT_ON_DISPLAY_CORE
+    const size_t stack_size = 6 * 1024;
 #else
-    lcd_sync();
+    const size_t stack_size = 4 * 1024;
+    start_panel();
 #endif
-    lcd_set_backlight(config.backlight);
-    display_task_queue = rg_task_create("rg_display", &display_task, NULL, 4 * 1024, RG_TASK_PRIORITY_6, RG_TASK_AFFINITY_DISPLAY);
+    display_task_queue = rg_task_create("rg_display", &display_task, NULL, stack_size, RG_TASK_PRIORITY_6, RG_TASK_AFFINITY_DISPLAY);
     RG_ASSERT(display_task_queue, "Unable to start display task");
 #ifdef ESP_PLATFORM
     xEventGroupWaitBits(display_events, DISPLAY_TASK_READY, pdTRUE, pdFALSE, portMAX_DELAY);

@@ -1,0 +1,194 @@
+"""Run the production P4X DMA refill callback with a simulated I2S clock."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--cc', default='cc')
+args = parser.parse_args()
+driver = Path(__file__).resolve().parents[1] / 'components/retro-go/drivers/audio'
+source = (driver / 'i2s.c').read_text()
+start = source.index('static bool IRAM_ATTR i2s_refill_on_sent(')
+callback = source[start:source.index('\n#endif', start)]
+start = source.index('static void reset_dma_stream(')
+reset_stream = source[start:source.index('\nstatic void stop_dma_stream(', start)]
+start = source.index('static void reconfigure_dma_stream(')
+reconfigure = source[start:source.index('\n#endif', start)]
+harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define IRAM_ATTR
+#define RG_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define RG_AUDIO_QUEUE_LENGTH 2048
+#define BUFFER_FRAMES 192
+#define DMA_BUFFER_LEN BUFFER_FRAMES
+#define DMA_BUFFER_COUNT 6
+#define pdFALSE 0
+#define pdTRUE 1
+#define ESP_OK 0
+#define ESP_ERR_INVALID_SIZE 1
+#define ESP_ERR_INVALID_ARG 2
+typedef int BaseType_t;
+typedef int esp_err_t;
+typedef struct { int16_t left, right; } rg_audio_frame_t;
+typedef void *i2s_chan_handle_t;
+typedef struct { void *dma_buf; size_t size; } i2s_event_data_t;
+typedef struct { int sample_rate; } i2s_std_clk_config_t;
+typedef struct { int sample_rate; esp_err_t result; } i2s_open_request_t;
+#include "i2s_dma_stream.h"
+static struct {
+    i2s_dma_stream_t stream;
+    uint32_t dma_interval_us, last_dma_eof, dma_late_events, dma_silence_frames;
+    uint32_t dma_gap_events, dma_write_us;
+    void *queue_space;
+    i2s_chan_handle_t i2s_tx;
+    bool i2s_started;
+} state;
+static uint32_t time_us, wakes, clock_stage;
+static int64_t esp_timer_get_time(void) { return time_us; }
+static void xSemaphoreGiveFromISR(void *sem, BaseType_t *wake) {
+    assert(sem == state.queue_space);
+    ++wakes;
+    *wake = pdTRUE;
+}
+static esp_err_t i2s_channel_disable(i2s_chan_handle_t tx) {
+    assert(tx == state.i2s_tx && clock_stage++ == 0 && state.i2s_started);
+    return ESP_OK;
+}
+static i2s_std_clk_config_t i2s_clock_config(int rate) {
+    return (i2s_std_clk_config_t){rate};
+}
+static esp_err_t i2s_channel_reconfig_std_clock(i2s_chan_handle_t tx, const i2s_std_clk_config_t *clock) {
+    assert(tx == state.i2s_tx && clock_stage++ == 1 && !state.i2s_started);
+    return clock->sample_rate < 8000 ? ESP_ERR_INVALID_ARG : ESP_OK;
+}
+static void set_timing_rate(int rate) {
+    state.dma_interval_us = BUFFER_FRAMES * 1000000U / rate;
+}
+static esp_err_t i2s_channel_preload_data(i2s_chan_handle_t tx, const void *pcm, size_t count, size_t *loaded) {
+    assert(tx == state.i2s_tx && clock_stage++ == 2);
+    assert(state.stream.read == 0 && state.stream.write == 0 && state.last_dma_eof == 0);
+    assert(state.stream.buffering && !state.stream.played && !state.stream.buffer_wait);
+    assert(count == DMA_BUFFER_COUNT * DMA_BUFFER_LEN * sizeof(rg_audio_frame_t));
+    for (size_t i = 0; i < count; ++i)
+        assert(((const unsigned char *)pcm)[i] == 0);
+    *loaded = count;
+    return ESP_OK;
+}
+static esp_err_t i2s_channel_enable(i2s_chan_handle_t tx) {
+    assert(tx == state.i2s_tx && clock_stage++ == 3 && !state.i2s_started);
+    return ESP_OK;
+}
+'''
+harness += '\n'.join((callback, reset_stream, reconfigure)) + r'''
+static rg_audio_frame_t ring[RG_AUDIO_QUEUE_LENGTH], dma[BUFFER_FRAMES];
+static uint32_t produced, consumed;
+
+static void reset(uint32_t cursor) {
+    memset(&state, 0, sizeof(state));
+    state.stream = (i2s_dma_stream_t){.frames=ring, .read=cursor, .write=cursor, .buffering=true};
+    state.dma_interval_us = 6000;
+    state.queue_space = &wakes;
+    time_us = wakes = produced = consumed = 0;
+}
+
+static rg_audio_frame_t sample(uint32_t frame) {
+    int16_t positive = frame % 30000 + 1;
+    return (rg_audio_frame_t){positive, -positive};
+}
+
+static void submit(size_t count, size_t expected) {
+    rg_audio_frame_t input[RG_AUDIO_QUEUE_LENGTH];
+    assert(count <= RG_AUDIO_QUEUE_LENGTH);
+    for (size_t i = 0; i < count; ++i)
+        input[i] = sample(produced + i);
+    assert(stream_enqueue(&state.stream, input, count) == expected);
+    produced += expected;
+}
+
+static void eof(size_t expected) {
+    time_us += state.dma_interval_us;
+    memset(dma, 0x55, sizeof(dma));
+    i2s_event_data_t event = {dma, sizeof(dma)};
+    assert(i2s_refill_on_sent(NULL, &event, NULL) == (expected != 0));
+    for (size_t i = 0; i < BUFFER_FRAMES; ++i) {
+        rg_audio_frame_t want = i < expected ? sample(consumed++) : (rg_audio_frame_t){0};
+        assert(dma[i].left == want.left && dma[i].right == want.right);
+    }
+}
+
+int main(void) {
+    reset(UINT32_MAX - 99);
+    eof(0);
+    submit(200, 200);
+    eof(0);
+    submit(300, 300);
+    eof(192);
+    eof(192);
+    eof(116);
+    eof(0);
+    assert(state.dma_gap_events == 1 && state.dma_late_events == 0);
+    assert(state.dma_silence_frames == 268);
+    submit(190, 190);
+    eof(0);
+    submit(194, 194);
+    time_us += 7000;
+    eof(192);
+    eof(192);
+    assert(consumed == produced && wakes == 5 && state.dma_late_events == 1);
+
+    reset(0);
+    submit(240, 240);
+    eof(0);
+    eof(192);
+    eof(48);
+    assert(consumed == produced);
+
+    // A healthy producer delivers 60 PCM batches per second, with alternate
+    // batches delayed by up to 12 ms. EOF continues at fixed 6 ms intervals.
+    // Start with one buffer of queue headroom plus the initial frame batches.
+    reset(UINT32_MAX - 255);
+    submit(1024, 1024);
+    unsigned game_frame = 1;
+    for (unsigned block = 1; block <= 500; ++block) {
+        while (game_frame * 1000000 / 60 + (game_frame % 2 ? 12000 : 0) <= block * 6000) {
+            unsigned samples = game_frame * 32000 / 60 - (game_frame - 1) * 32000 / 60;
+            submit(samples, samples);
+            ++game_frame;
+        }
+        eof(192);
+    }
+    assert(state.dma_gap_events == 0 && state.dma_silence_frames == 0 && state.dma_late_events == 0);
+
+    reset(2016);
+    submit(RG_AUDIO_QUEUE_LENGTH, RG_AUDIO_QUEUE_LENGTH);
+    submit(1, 0);
+    eof(192);
+    submit(300, 192);
+    eof(192);
+    assert(state.stream.write - state.stream.read == RG_AUDIO_QUEUE_LENGTH - 192);
+
+    state.i2s_tx = &state;
+    state.i2s_started = true;
+    i2s_open_request_t request = {.sample_rate=44100};
+    reconfigure_dma_stream(&request);
+    assert(request.result == ESP_OK && state.i2s_started && state.dma_interval_us == 4353 && clock_stage == 4);
+    request.sample_rate = 1000;
+    clock_stage = 0;
+    reconfigure_dma_stream(&request);
+    assert(request.result == ESP_ERR_INVALID_ARG && state.i2s_started && state.dma_interval_us == 4353 && clock_stage == 4);
+    puts("PASS: P4X DMA refill timing, FIFO order, starvation, short sounds, backpressure and sample-rate restart");
+}
+'''
+
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    src, exe = path / 'p4x-audio.c', path / 'p4x-audio.exe'
+    src.write_text(harness)
+    compiler = [args.cc, 'cc'] if Path(args.cc).stem.lower() == 'zig' else [args.cc]
+    subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', '-I', str(driver), str(src), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

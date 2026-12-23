@@ -36,6 +36,9 @@ static int rendered_width;
 static int rendered_height;
 static int rendered_pitch;
 static rg_audio_frame_t samples[256];
+#if RG_AUDIO_I2S_DMA_REFILL
+static int frame_audio_submit_us;
+#endif
 
 static const struct
 {
@@ -90,6 +93,9 @@ static void submit_audio(void *)
         int count = std::min(available, static_cast<int>(RG_COUNT(samples)));
         if (!S9xMixSamples(reinterpret_cast<uint8 *>(samples), count * 2))
             break;
+#if RG_AUDIO_I2S_DMA_REFILL
+        const int64_t submit_start = rg_system_timer();
+#endif
 #ifdef RG_SNES_PROFILE
         {
             SnesProfileScope profile(audio_submit_cycles);
@@ -97,6 +103,9 @@ static void submit_audio(void *)
         }
 #else
         rg_audio_submit(samples, count);
+#endif
+#if RG_AUDIO_I2S_DMA_REFILL
+        frame_audio_submit_us += rg_system_timer() - submit_start;
 #endif
         available -= count;
     }
@@ -275,6 +284,9 @@ void snes_main()
         profile_budget_skips += !manual && !IPPU.RenderThisFrame;
 #endif
         update_controls();
+#if RG_AUDIO_I2S_DMA_REFILL
+        frame_audio_submit_us = 0;
+#endif
         S9xMainLoop();
 #ifdef RG_SNES_PROFILE
         const unsigned present_start = esp_cpu_get_cycle_count();
@@ -302,12 +314,15 @@ void snes_main()
                    present_cycles / profile_frames, profile_budget_skips, profile_lcd_skips, render_debt);
             printf("SNES output: lcd_changed=%" PRIu32 " lcd_unchanged=%" PRIu32 " ppa_us=%" PRIu32
                    " lcd_drain_us=%" PRIu32 " audio_queued=%" PRIu32 "/%" PRIu32 " audio_waits=%" PRIu32
-                   " audio_gaps=%" PRIu32 " audio_errors=%" PRIu32 "\n",
+                   " audio_gaps=%" PRIu32 " audio_errors=%" PRIu32
+                   " audio_late_irqs=%" PRIu32 " audio_silence_frames=%" PRIu32 "\n",
                    display.changedFrames - profile_display.changedFrames,
                    display.unchangedUpdates - profile_display.unchangedUpdates,
                    display.ppaTimeUs - profile_display.ppaTimeUs, display.drainTimeUs - profile_display.drainTimeUs,
                    audio.queuedFrames, audio.capacityFrames, audio.producerWaits - profile_audio.producerWaits,
-                   audio.dmaGapEvents - profile_audio.dmaGapEvents, audio.writeErrors - profile_audio.writeErrors);
+                   audio.dmaGapEvents - profile_audio.dmaGapEvents, audio.writeErrors - profile_audio.writeErrors,
+                   audio.dmaLateEvents - profile_audio.dmaLateEvents,
+                   audio.dmaSilenceFrames - profile_audio.dmaSilenceFrames);
             profile_display = display;
             profile_audio = audio;
             profile_frames = profile_draws = profile_presents = 0;
@@ -323,7 +338,11 @@ void snes_main()
         int frame_time = app->frameTime;
         // Leave a little tolerance for the audio clock and FreeRTOS wake-up
         // jitter. Keep a bounded credit so an idle screen can't bank a burst.
-        render_debt = std::clamp(render_debt + elapsed - frame_time - 300,
+        int work = elapsed;
+#if RG_AUDIO_I2S_DMA_REFILL
+        work -= frame_audio_submit_us;
+#endif
+        render_debt = std::clamp(render_debt + work - frame_time - 300,
                                  -frame_time / 3, frame_time);
     }
 }

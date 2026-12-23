@@ -254,8 +254,11 @@ def check_p4x_target(target, compiler):
     ).stdout
     macros = dict(re.findall(r'^#define (\w+) (.+)$', config, re.M))
     assert macros['RG_TARGET_NAME'] == f'"{target.upper()}"'
-    assert macros['RG_AUDIO_DMA_BUFFER_COUNT'] == '12'
-    assert macros['RG_AUDIO_I2S_DMA_GAP_EVENTS'] == '1'
+    assert macros['RG_AUDIO_DMA_BUFFER_COUNT'] == '6'
+    assert macros['RG_AUDIO_I2S_DMA_REFILL'] == '1'
+    assert macros['RG_TASK_AFFINITY_AUDIO_IRQ'] == macros['RG_TASK_AFFINITY_MAIN'] == '0'
+    assert macros['RG_TASK_AFFINITY_DISPLAY'] == 'RG_TASK_AFFINITY_IO' and macros['RG_TASK_AFFINITY_IO'] == '1'
+    assert ('RG_LCD_INIT_ON_DISPLAY_CORE' in macros) == target.endswith(('-ili9488', '-st7796s'))
     assert ('RG_SCREEN_PREFER_NATIVE_SCALING' in macros) == target.endswith(('-ili9341', '-st7796'))
     assert macros['RG_STORAGE_SDMMC_HOST'] == 'SDMMC_HOST_SLOT_0'
     assert macros['RG_STORAGE_SDMMC_WIDTH'] == '4'

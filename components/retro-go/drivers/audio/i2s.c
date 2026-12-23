@@ -9,9 +9,15 @@
 #ifndef RG_AUDIO_USE_EXT_DAC
 #define RG_AUDIO_USE_EXT_DAC 0
 #endif
+#ifndef RG_AUDIO_I2S_DMA_REFILL
+#define RG_AUDIO_I2S_DMA_REFILL 0
+#endif
 
 #include <stdlib.h>
 #include <string.h>
+#if RG_AUDIO_I2S_DMA_REFILL
+#include <esp_timer.h>
+#endif
 
 #ifndef ESP_PLATFORM
 #error "I2S support can only be built inside esp-idf!"
@@ -53,6 +59,9 @@
 #if (CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S3) && !CONFIG_FREERTOS_UNICORE
 #include <esp_ipc.h>
 #define RG_I2S_PIN_IRQ 1
+#endif
+#ifndef RG_TASK_AFFINITY_AUDIO_IRQ
+#define RG_TASK_AFFINITY_AUDIO_IRQ RG_TASK_AFFINITY_AUDIO
 #endif
 
 // Speaker amplifier shutdown pin (MAX98357A SD_MODE and friends). Active high unless inverted.
@@ -125,6 +134,15 @@
 #error "The audio queue must hold at least one complete DMA buffer."
 #endif
 
+#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_I2S_LEGACY || !RG_I2S_PIN_IRQ || !RG_AUDIO_USE_EXT_DAC || RG_AUDIO_USE_INT_DAC || !CONFIG_I2S_ISR_IRAM_SAFE
+#error "DMA refill requires the dual-core cache-safe standard I2S transmitter"
+#endif
+_Static_assert(RG_AUDIO_QUEUE_LENGTH >= DMA_BUFFER_LEN * DMA_BUFFER_COUNT &&
+               RG_AUDIO_QUEUE_LENGTH >= 2 * DMA_BUFFER_LEN, "I2S DMA queue is too small");
+#include "i2s_dma_stream.h"
+#endif
+
 static struct {
     const char *last_error;
     int device;
@@ -134,15 +152,30 @@ static struct {
     bool jack_present;
     bool jack_candidate;
     int64_t jack_changed_at;
+    SemaphoreHandle_t queue_space;
+#if RG_AUDIO_I2S_DMA_REFILL
+    i2s_dma_stream_t stream;
+    bool i2s_started;
+    uint32_t dma_interval_us, last_dma_eof, dma_late_events, dma_silence_frames;
+#if RG_AUDIO_USE_HEADPHONE_JACK && defined(RG_GPIO_SND_HP_DETECT)
+    TaskHandle_t task;
+    SemaphoreHandle_t task_stopped;
+#endif
+#else
     rg_audio_frame_t *queue;
     size_t queue_read;
     size_t queue_write;
     size_t queue_count;
     TaskHandle_t task;
-    SemaphoreHandle_t queue_space;
     SemaphoreHandle_t task_stopped;
+    volatile bool running;
+    uint32_t dma_capacity_us;
+    int64_t last_dma_write;
+#endif
 #if !RG_I2S_LEGACY
+    #if !RG_AUDIO_I2S_DMA_REFILL
     SemaphoreHandle_t dma_lock;
+    #endif
     #if RG_AUDIO_USE_EXT_DAC
     i2s_chan_handle_t i2s_tx;
     #endif
@@ -150,38 +183,48 @@ static struct {
     dac_continuous_handle_t dac;
     #endif
 #endif
-    volatile bool running;
     uint32_t write_errors;
     uint32_t producer_waits, dma_gap_events, dma_write_us;
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
-    uint32_t dma_gap_armed;
-#else
-    uint32_t dma_capacity_us;
-    int64_t last_dma_write;
-#endif
     int sample_rate;
 #if RG_AUDIO_VOLUME_RAMP_MS
     int ramp_gain, ramp_target, ramp_step, ramp_remaining;
     volatile bool output_enabled;
 #endif
-#if CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
+#if !RG_AUDIO_I2S_DMA_REFILL && CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
     int64_t dma_deadline, diagnostic_time, maximum_gap;
     uint32_t late_writes;
 #endif
 } state;
+#if !RG_AUDIO_I2S_DMA_REFILL
 static portMUX_TYPE queue_lock = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 static bool write_frames(const rg_audio_frame_t *frames, size_t count);
 
 #if RG_AUDIO_USE_EXT_DAC && !RG_I2S_LEGACY
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
-static bool IRAM_ATTR i2s_dma_queue_overflow(i2s_chan_handle_t handle, i2s_event_data_t *event, void *context)
+#if RG_AUDIO_I2S_DMA_REFILL
+static bool IRAM_ATTR i2s_refill_on_sent(i2s_chan_handle_t handle, i2s_event_data_t *event, void *context)
 {
-    // The driver's completed-buffer queue filled before the writer reclaimed
-    // it. Count one gap until a PCM write arms the monitor again.
-    if (__atomic_exchange_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED))
+    const uint32_t now = esp_timer_get_time();
+    const size_t frames = event->size / sizeof(rg_audio_frame_t);
+    // The application owns refill on EOF. ESP-IDF cleans the cache after
+    // this callback and the DMA engine can reuse the completed buffer.
+    const size_t copied = stream_refill(&state.stream, event->dma_buf, frames);
+    if (state.stream.played && copied < frames)
+        __atomic_fetch_add(&state.dma_silence_frames, frames - copied, __ATOMIC_RELAXED);
+    if (copied < frames && !state.stream.buffering)
         __atomic_fetch_add(&state.dma_gap_events, 1, __ATOMIC_RELAXED);
-    return false;
+    state.stream.played |= copied != 0;
+    state.stream.buffering = copied < frames;
+    if (state.last_dma_eof && now - state.last_dma_eof > state.dma_interval_us + state.dma_interval_us / 2)
+        __atomic_fetch_add(&state.dma_late_events, 1, __ATOMIC_RELAXED);
+    state.last_dma_eof = now;
+    __atomic_fetch_add(&state.dma_write_us, (uint32_t)esp_timer_get_time() - now, __ATOMIC_RELAXED);
+
+    BaseType_t wake = pdFALSE;
+    if (copied)
+        xSemaphoreGiveFromISR(state.queue_space, &wake);
+    return wake == pdTRUE;
 }
 #endif
 
@@ -201,7 +244,7 @@ static esp_err_t open_i2s(int sample_rate)
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     channel.dma_desc_num = DMA_BUFFER_COUNT;
     channel.dma_frame_num = DMA_BUFFER_LEN;
-    channel.auto_clear = true;
+    channel.auto_clear = !RG_AUDIO_I2S_DMA_REFILL;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
     channel.intr_priority = __builtin_ffs((RG_AUDIO_I2S_INTR_FLAGS & ESP_INTR_FLAG_LEVELMASK) >> 1);
 #endif
@@ -222,15 +265,16 @@ static esp_err_t open_i2s(int sample_rate)
         },
     };
     result = i2s_channel_init_std_mode(tx, &config);
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
+#if RG_AUDIO_I2S_DMA_REFILL
     if (result == ESP_OK)
     {
-        const i2s_event_callbacks_t callbacks = {.on_send_q_ovf = i2s_dma_queue_overflow};
+        const i2s_event_callbacks_t callbacks = {.on_sent = i2s_refill_on_sent};
         result = i2s_channel_register_event_callback(tx, &callbacks, NULL);
     }
-#endif
+#else
     if (result == ESP_OK)
         result = i2s_channel_enable(tx);
+#endif
     if (result == ESP_OK)
         state.i2s_tx = tx;
     else
@@ -346,7 +390,13 @@ static void close_output_on_core(void *arg)
     #if RG_AUDIO_USE_EXT_DAC
     if (state.i2s_tx)
     {
+#if RG_AUDIO_I2S_DMA_REFILL
+        if (state.i2s_started)
+            i2s_channel_disable(state.i2s_tx);
+        state.i2s_started = false;
+#else
         i2s_channel_disable(state.i2s_tx);
+#endif
         i2s_del_channel(state.i2s_tx);
         state.i2s_tx = NULL;
     }
@@ -379,8 +429,8 @@ static esp_err_t start_output(int sample_rate)
 
 #if RG_I2S_PIN_IRQ
     i2s_open_request_t request = {.sample_rate = sample_rate};
-    if (RG_TASK_AFFINITY_AUDIO != tskNO_AFFINITY && RG_TASK_AFFINITY_AUDIO != xPortGetCoreID() &&
-        esp_ipc_call_blocking(RG_TASK_AFFINITY_AUDIO, open_output_on_core, &request) == ESP_OK)
+    if (RG_TASK_AFFINITY_AUDIO_IRQ != tskNO_AFFINITY && RG_TASK_AFFINITY_AUDIO_IRQ != xPortGetCoreID() &&
+        esp_ipc_call_blocking(RG_TASK_AFFINITY_AUDIO_IRQ, open_output_on_core, &request) == ESP_OK)
         return request.result;
 
     open_output_on_core(&request);
@@ -401,7 +451,9 @@ static void stop_output(void)
 
 static void set_timing_rate(int sampleRate)
 {
-#if !RG_AUDIO_I2S_DMA_GAP_EVENTS
+#if RG_AUDIO_I2S_DMA_REFILL
+    state.dma_interval_us = sampleRate > 0 ? DMA_BUFFER_LEN * 1000000U / sampleRate : 0;
+#else
     const unsigned capacity = sampleRate > 0 ? DMA_BUFFER_LEN * DMA_BUFFER_COUNT * 1000000ULL / sampleRate : 0;
     __atomic_store_n(&state.dma_capacity_us, capacity, __ATOMIC_RELAXED);
 #endif
@@ -483,6 +535,7 @@ static void poll_jack(void)
 }
 #endif
 
+#if !RG_AUDIO_I2S_DMA_REFILL
 static void audio_task(void *arg)
 {
     rg_audio_frame_t frames[DMA_BUFFER_LEN];
@@ -564,11 +617,7 @@ static bool start_audio_task(void)
     state.queue_count = 0;
     state.write_errors = 0;
     state.producer_waits = state.dma_gap_events = state.dma_write_us = 0;
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
-    __atomic_store_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED);
-#else
     state.last_dma_write = 0;
-#endif
     state.running = true;
 
     BaseType_t result = xTaskCreatePinnedToCore(
@@ -624,6 +673,81 @@ static void stop_audio_task(void)
     state.queue_space = NULL;
     state.task_stopped = NULL;
 }
+#else
+#if RG_AUDIO_USE_HEADPHONE_JACK && defined(RG_GPIO_SND_HP_DETECT)
+static void jack_task(void *arg)
+{
+    while (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(RG_AUDIO_HP_POLL_INTERVAL_MS)))
+        poll_jack();
+    xSemaphoreGive(state.task_stopped);
+    vTaskDelete(NULL);
+}
+#endif
+
+static void reset_dma_stream(void)
+{
+    // Called before enable or with the channel stopped on its interrupt core.
+    __atomic_store_n(&state.stream.read, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&state.stream.write, 0, __ATOMIC_RELAXED);
+    state.stream.buffering = true;
+    state.stream.played = false;
+    state.stream.buffer_wait = 0;
+    state.last_dma_eof = 0;
+}
+
+static void stop_dma_stream(void)
+{
+#if RG_AUDIO_USE_HEADPHONE_JACK && defined(RG_GPIO_SND_HP_DETECT)
+    if (state.task)
+    {
+        xTaskNotifyGive(state.task);
+        xSemaphoreTake(state.task_stopped, portMAX_DELAY);
+        state.task = NULL;
+    }
+    if (state.task_stopped)
+        vSemaphoreDelete(state.task_stopped);
+    state.task_stopped = NULL;
+#endif
+    if (state.queue_space)
+        vSemaphoreDelete(state.queue_space);
+    free(state.stream.frames);
+    state.queue_space = NULL;
+    state.stream.frames = NULL;
+}
+
+static bool start_dma_stream(void)
+{
+    state.stream.frames = heap_caps_malloc(RG_AUDIO_QUEUE_LENGTH * sizeof(rg_audio_frame_t),
+                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    state.queue_space = xSemaphoreCreateBinary();
+    if (!state.stream.frames || !state.queue_space)
+    {
+        state.last_error = "Unable to allocate the I2S DMA stream queue";
+        return false;
+    }
+#if RG_AUDIO_USE_HEADPHONE_JACK && defined(RG_GPIO_SND_HP_DETECT)
+    state.task_stopped = xSemaphoreCreateBinary();
+    if (!state.task_stopped || xTaskCreatePinnedToCore(jack_task, "rg_audio_jack", 3072, NULL,
+        RG_TASK_PRIORITY_5, &state.task, RG_TASK_AFFINITY_AUDIO) != pdPASS)
+    {
+        state.last_error = "Unable to start headphone detection";
+        return false;
+    }
+#endif
+
+    reset_dma_stream();
+    state.write_errors = state.producer_waits = state.dma_gap_events = state.dma_write_us = 0;
+    state.dma_late_events = state.dma_silence_frames = 0;
+    const esp_err_t result = i2s_channel_enable(state.i2s_tx);
+    state.i2s_started = result == ESP_OK;
+    if (!state.i2s_started)
+        state.last_error = esp_err_to_name(result);
+    else
+        RG_LOGI("I2S DMA refill on core %d, %d x %d frames, %d queued frames\n",
+                i2s_irq_core, DMA_BUFFER_COUNT, DMA_BUFFER_LEN, RG_AUDIO_QUEUE_LENGTH);
+    return state.i2s_started;
+}
+#endif
 
 static bool driver_init(int device, int sample_rate)
 {
@@ -634,13 +758,12 @@ static bool driver_init(int device, int sample_rate)
     state.ramp_gain = state.ramp_target = state.ramp_step = state.ramp_remaining = 0;
     state.output_enabled = true;
 #endif
-#if CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
+#if !RG_AUDIO_I2S_DMA_REFILL && CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
     state.dma_deadline = state.diagnostic_time = state.maximum_gap = 0;
     state.late_writes = 0;
 #endif
 
-    // Bring the outputs up shut down: the I2S bus is silent until the writer task runs, and an
-    // enabled amplifier would turn that undefined state into a pop.
+    // Hold the output stages in shutdown until the I2S bus is initialized.
     #ifdef RG_GPIO_SND_AMP_ENABLE
     gpio_reset_pin(RG_GPIO_SND_AMP_ENABLE);
     gpio_set_level(RG_GPIO_SND_AMP_ENABLE, AMP_OFF);
@@ -680,6 +803,13 @@ static bool driver_init(int device, int sample_rate)
         state.last_error = esp_err_to_name(result);
         return false;
     }
+#if RG_AUDIO_I2S_DMA_REFILL
+    if (!start_dma_stream())
+    {
+        stop_output();
+        stop_dma_stream();
+    }
+#else
 #if !RG_I2S_LEGACY
     state.dma_lock = xSemaphoreCreateMutex();
     if (!state.dma_lock)
@@ -697,17 +827,57 @@ static bool driver_init(int device, int sample_rate)
         state.dma_lock = NULL;
     #endif
     }
+#endif
 
-    // The outputs stay shut down until rg_audio_init() applies the unmute, which happens once
-    // the writer task is up and the DMA buffers hold real samples.
+    // rg_audio_init() applies the route and mute state after startup succeeds.
     return state.last_error == NULL;
 }
+
+#if RG_AUDIO_I2S_DMA_REFILL
+static void reconfigure_dma_stream(void *arg)
+{
+    i2s_open_request_t *request = arg;
+    if (state.i2s_started)
+    {
+        request->result = i2s_channel_disable(state.i2s_tx);
+        if (request->result != ESP_OK)
+            return;
+        state.i2s_started = false;
+    }
+
+    const i2s_std_clk_config_t clock = i2s_clock_config(request->sample_rate);
+    request->result = i2s_channel_reconfig_std_clock(state.i2s_tx, &clock);
+    if (request->result == ESP_OK)
+        set_timing_rate(request->sample_rate);
+
+    // Flush samples prepared for the previous clock and clear descriptors
+    // before restart. The public audio mutex excludes the sole producer.
+    reset_dma_stream();
+    const size_t bytes = DMA_BUFFER_COUNT * DMA_BUFFER_LEN * sizeof(rg_audio_frame_t);
+    memset(state.stream.frames, 0, bytes);
+    size_t loaded = 0;
+    esp_err_t restart = i2s_channel_preload_data(state.i2s_tx, state.stream.frames, bytes, &loaded);
+    if (restart == ESP_OK)
+        restart = loaded == bytes ? i2s_channel_enable(state.i2s_tx) : ESP_ERR_INVALID_SIZE;
+    state.i2s_started = restart == ESP_OK;
+    if (request->result == ESP_OK)
+        request->result = restart;
+}
+#endif
 
 static bool driver_set_sample_rates(int sampleRate)
 {
     if (sampleRate <= 0)
         return false;
 
+#if RG_AUDIO_I2S_DMA_REFILL
+    i2s_open_request_t request = {.sample_rate = sampleRate};
+    if (i2s_irq_core == xPortGetCoreID())
+        reconfigure_dma_stream(&request);
+    else if (esp_ipc_call_blocking(i2s_irq_core, reconfigure_dma_stream, &request) != ESP_OK)
+        return false;
+    return request.result == ESP_OK;
+#else
 #if RG_I2S_LEGACY
     esp_err_t result = i2s_set_sample_rates(I2S_NUM_0, sampleRate);
 #else
@@ -731,9 +901,6 @@ static bool driver_set_sample_rates(int sampleRate)
         result = i2s_channel_disable(state.i2s_tx);
         if (result == ESP_OK)
         {
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
-            __atomic_store_n(&state.dma_gap_armed, 0, __ATOMIC_RELAXED);
-#endif
             result = i2s_channel_reconfig_std_clock(state.i2s_tx, &clock);
             esp_err_t enable_result = i2s_channel_enable(state.i2s_tx);
             if (result == ESP_OK)
@@ -748,6 +915,7 @@ static bool driver_set_sample_rates(int sampleRate)
     xSemaphoreGive(state.dma_lock);
 #endif
     return result == ESP_OK;
+#endif
 }
 
 static bool driver_deinit(void)
@@ -756,11 +924,16 @@ static bool driver_deinit(void)
     state.output_enabled = false;
     apply_route();
 #endif
+#if RG_AUDIO_I2S_DMA_REFILL
+    stop_output();
+    stop_dma_stream();
+#else
     stop_audio_task();
     stop_output();
 #if !RG_I2S_LEGACY
     vSemaphoreDelete(state.dma_lock);
     state.dma_lock = NULL;
+#endif
 #endif
 #if RG_AUDIO_USE_EXT_DAC
     if (DEVICE_IS_EXTERNAL(state.device))
@@ -840,6 +1013,22 @@ static esp_err_t write_dac(const rg_audio_frame_t *frames, size_t count, size_t 
 
 static bool write_dma(const rg_audio_frame_t *frames, size_t count)
 {
+#if RG_AUDIO_I2S_DMA_REFILL
+    if (!state.i2s_started)
+        return false;
+    for (size_t submitted = 0; submitted < count;)
+    {
+        const size_t copied = stream_enqueue(&state.stream, frames + submitted, count - submitted);
+        submitted += copied;
+        if (!copied)
+        {
+            __atomic_fetch_add(&state.producer_waits, 1, __ATOMIC_RELAXED);
+            if (xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) != pdTRUE)
+                return false;
+        }
+    }
+    return true;
+#else
     const int64_t start = rg_system_timer();
 #if CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
     int64_t now = rg_system_timer();
@@ -879,21 +1068,15 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
     if (state.i2s_tx)
         result = i2s_channel_write(state.i2s_tx, frames, requested, &written, RG_AUDIO_I2S_WRITE_TIMEOUT_MS);
     #endif
-#if RG_AUDIO_I2S_DMA_GAP_EVENTS
-    if (result == ESP_OK && written == requested)
-        __atomic_store_n(&state.dma_gap_armed, 1, __ATOMIC_RELAXED);
-#endif
     xSemaphoreGive(state.dma_lock);
 #endif
     const int64_t end = rg_system_timer();
-#if !RG_AUDIO_I2S_DMA_GAP_EVENTS
     // A gap beyond the entire DMA capacity implies that some PCM was missing.
     // Shorter gaps can go undetected by the write interface.
     const unsigned capacity = __atomic_load_n(&state.dma_capacity_us, __ATOMIC_RELAXED);
     if (capacity && state.last_dma_write && start - state.last_dma_write > capacity)
         __atomic_fetch_add(&state.dma_gap_events, 1, __ATOMIC_RELAXED);
     state.last_dma_write = end;
-#endif
     __atomic_fetch_add(&state.dma_write_us, end - start, __ATOMIC_RELAXED);
     if (result != ESP_OK || written != requested)
     {
@@ -902,6 +1085,7 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
         return false;
     }
     return true;
+#endif
 }
 
 static bool write_frames(const rg_audio_frame_t *frames, size_t count)
@@ -998,6 +1182,14 @@ static bool write_frames(const rg_audio_frame_t *frames, size_t count)
 
 static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 {
+#if RG_AUDIO_I2S_DMA_REFILL
+    // Prepare gain and channel samples in task context. The EOF handler only
+    // moves already mixed PCM between internal SRAM buffers.
+    if (write_frames(frames, count))
+        return true;
+    __atomic_fetch_add(&state.write_errors, 1, __ATOMIC_RELAXED);
+    return false;
+#else
     size_t submitted = 0;
 
     while (submitted < count)
@@ -1046,13 +1238,20 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
     }
 
     return true;
+#endif
 }
 
 static rg_audio_queue_stats_t driver_get_queue_stats(void)
 {
+#if RG_AUDIO_I2S_DMA_REFILL
+    const uint32_t read = __atomic_load_n(&state.stream.read, __ATOMIC_ACQUIRE);
+    const uint32_t write = __atomic_load_n(&state.stream.write, __ATOMIC_ACQUIRE);
+    const unsigned queued = RG_MIN(write - read, RG_AUDIO_QUEUE_LENGTH);
+#else
     portENTER_CRITICAL(&queue_lock);
     unsigned queued = state.queue_count;
     portEXIT_CRITICAL(&queue_lock);
+#endif
     return (rg_audio_queue_stats_t){
         .queuedFrames = queued,
         .capacityFrames = RG_AUDIO_QUEUE_LENGTH,
@@ -1060,6 +1259,10 @@ static rg_audio_queue_stats_t driver_get_queue_stats(void)
         .writeErrors = __atomic_load_n(&state.write_errors, __ATOMIC_RELAXED),
         .dmaGapEvents = __atomic_load_n(&state.dma_gap_events, __ATOMIC_RELAXED),
         .dmaWriteUs = __atomic_load_n(&state.dma_write_us, __ATOMIC_RELAXED),
+#if RG_AUDIO_I2S_DMA_REFILL
+        .dmaLateEvents = __atomic_load_n(&state.dma_late_events, __ATOMIC_RELAXED),
+        .dmaSilenceFrames = __atomic_load_n(&state.dma_silence_frames, __ATOMIC_RELAXED),
+#endif
     };
 }
 

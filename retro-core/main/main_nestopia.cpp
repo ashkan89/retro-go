@@ -625,6 +625,10 @@ void nes_nestopia_main(void)
         rg_emu_load_state(app->saveSlot);
 
     int skipFrames = 0;
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+    int64_t renderDebt = 0;
+    bool skipLateRaster = false;
+#endif
     unsigned nsfOverlayFrames = 0;
 #ifdef RG_NESTOPIA_PROFILE
     int64_t profileStart = rg_system_timer(), executeTime = 0, audioTime = 0, videoTime = 0;
@@ -659,7 +663,11 @@ void nes_nestopia_main(void)
             handle_nsf_input(nsf, joystick & ~RG_KEY_TURBO);
 
         int64_t startTime = rg_system_timer();
-        const bool wantFrame = !skipFrames && !nsfPlayer && (!benchmark || benchmark->lcd());
+        bool wantFrame = !skipFrames && !nsfPlayer && (!benchmark || benchmark->lcd());
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        const bool budgetRaster = !app->frameskipManual && !nsfPlayer && (!benchmark || benchmark->lcd());
+        wantFrame &= !budgetRaster || !skipLateRaster;
+#endif
         const bool measure = benchmark && benchmark->profile();
 
         Nes::Core::Input::Controllers input;
@@ -706,8 +714,14 @@ void nes_nestopia_main(void)
             audioStereo[i].left = audioMono[i];
             audioStereo[i].right = audioMono[i];
         }
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        const int64_t submitStart = rg_system_timer();
+#endif
         if (samples && (!benchmark || benchmark->audio()))
             rg_audio_submit(audioStereo, samples);
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        const int64_t submitEnd = rg_system_timer();
+#endif
         const int64_t measuredAudio = measure ? rg_system_timer() : 0;
 #ifdef RG_NESTOPIA_PROFILE
         int64_t audioEnd = rg_system_timer();
@@ -736,6 +750,9 @@ void nes_nestopia_main(void)
         }
         if (nsfPlayer && (++nsfOverlayFrames % 10 == 0))
             draw_nsf_overlay();
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        const int64_t workFinished = rg_system_timer();
+#endif
 #ifdef RG_NESTOPIA_PROFILE
         videoTime += rg_system_timer() - audioEnd;
         drawnFrames += drawFrame || directUpdate;
@@ -777,7 +794,24 @@ void nes_nestopia_main(void)
         }
 #endif
 
-        rg_system_tick(rg_system_timer() - startTime);
+        const int64_t finished = rg_system_timer();
+#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        if (budgetRaster)
+        {
+            // Audio queue backpressure paces a healthy core. Only charge
+            // actual frame work and keep one raster opportunity in two.
+            const int64_t period = nativeFrameUs / app->speed;
+            const int64_t work = workFinished - startTime - (submitEnd - submitStart);
+            renderDebt = RG_MAX(0, RG_MIN(period, renderDebt + work - period - 500));
+            skipLateRaster = wantFrame && renderDebt > period / 6;
+        }
+        else
+        {
+            renderDebt = 0;
+            skipLateRaster = false;
+        }
+#endif
+        rg_system_tick(finished - startTime);
 
         if (benchmark)
         {

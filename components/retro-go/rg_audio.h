@@ -28,6 +28,8 @@ typedef struct
     uint32_t writeErrors;
     uint32_t dmaGapEvents;
     uint32_t dmaWriteUs;
+    uint32_t dmaLateEvents;
+    uint32_t dmaSilenceFrames;
 } rg_audio_queue_stats_t;
 
 typedef struct

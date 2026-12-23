@@ -140,7 +140,7 @@ struct NestopiaBenchmark
         const auto saveStart = rg_system_timer();
         const auto powerResult = machine.Power(false);
         const auto saveUs = rg_system_timer() - saveStart;
-        std::string output = manifest + ".v2.csv";
+        std::string output = manifest + ".v3.csv";
         const bool header = !rg_storage_exists(output.c_str());
         FILE *csv = std::fopen(output.c_str(), "a");
         if (!csv)
@@ -153,7 +153,8 @@ struct NestopiaBenchmark
                        "i2s_queue_capacity,i2s_queue_max_sampled,i2s_full_waits,i2s_write_errors,i2s_dma_gap_events,failed_audio_submissions,"
                        "free_internal_bytes,free_psram_bytes,init_us,bios_file_us,image_load_us,warmup_us,disk_changes,disk_action_us,"
                        "boot_to_first_drive_read_us,boot_to_first_drive_idle_us,last_side_to_drive_read_us,"
-                       "power_off_us,power_off_result,source_acquire_us,rgb_blit_us,borrowed_rgb_frames,skipped_raster_frames\n", csv);
+                       "power_off_us,power_off_result,source_acquire_us,rgb_blit_us,borrowed_rgb_frames,skipped_raster_frames,"
+                       "i2s_dma_late_events,i2s_dma_silence_frames\n", csv);
         std::fprintf(csv, "%d,%d,%.6f,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%.6f,%.3f,%u,%lu,%lu,%.3f,"
                      "%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lld,%lld,%lld,%lld,%u,%llu,%lld,%lld,%lld,",
                      replay.mode, rg_system_get_cpu_speed(), fps, coreSampleRate, rg_audio_get_sample_rate(), sink ? sink : "",
@@ -175,9 +176,11 @@ struct NestopiaBenchmark
                      (long long)(bootDone - loadStart), (long long)biosUs, (long long)imageUs,
                      (long long)(timedStart - bootDone), sideChanges, (unsigned long long)sideUs,
                      (long long)firstRead, (long long)firstIdle, (long long)sideRead);
-        std::fprintf(csv, "%lld,%d,%llu,%llu,%u,%u\n", (long long)saveUs, int(powerResult),
+        std::fprintf(csv, "%lld,%d,%llu,%llu,%u,%u,%lu,%lu\n", (long long)saveUs, int(powerResult),
                      (unsigned long long)acquireUs, (unsigned long long)blitUs,
-                     borrowedRgbFrames, skippedRasterFrames);
+                     borrowedRgbFrames, skippedRasterFrames,
+                     (unsigned long)(sound.dmaLateEvents - audioStart.dmaLateEvents),
+                     (unsigned long)(sound.dmaSilenceFrames - audioStart.dmaSilenceFrames));
         const bool writeFailed = std::ferror(csv);
         if (std::fclose(csv) || writeFailed)
             RG_PANIC("Nestopia benchmark could not close the result file.");
