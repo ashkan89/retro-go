@@ -22,6 +22,7 @@ def section(path, start, end):
 
 PRELUDE = r'''
 #include <stddef.h>
+#include <stdint.h>
 typedef unsigned char uint8;
 typedef unsigned short uint16;
 typedef unsigned int uint32;
@@ -241,13 +242,17 @@ int check_display(void) {
 '''
 
 POLICY_STUB = r'''
+#define RG_AUDIO_FRAME_PACING 1
 static int policy_elapsed;
+static uint32_t policy_audio_wait;
 static int rg_system_timer(void) { return policy_elapsed; }
+static uint32_t rg_system_get_audio_wait_time(void) { return policy_audio_wait; }
+static void rg_system_tick(int work) { (void)work; }
 static void nsf_draw_overlay(void) {}
 POLICY_HELPERS
 static int frame_policy(int skipFrames, bool nsfPlayer) {
-    int startTime = 0;
-    bool drawFrame = !skipFrames && !nsfPlayer;
+    const int startTime = 0;
+    const uint32_t audioWaitStart = 0;
 '''
 
 POLICY_RUNNER = r'''
@@ -269,6 +274,12 @@ int check_frame_policy(void) {
     policy_elapsed = 18167;
     if (frame_policy(0, false) != 1) return 72;
     if (frame_policy(2, false) != 1) return 73;
+    policy_audio_wait = 2000;
+    policy_elapsed = 20166;
+    if (frame_policy(0, false) != 0) return 77;
+    policy_elapsed++;
+    if (frame_policy(0, false) != 1) return 78;
+    policy_audio_wait = 0;
     test_app.frameskip = 2; policy_elapsed = 1000;
     if (frame_policy(0, false) != 2) return 74;
     if (frame_policy(0, true) != 10) return 75;
@@ -490,12 +501,14 @@ def main():
     blit = section(adapter, "static void blit_screen", "static void submit_audio")
     draw_expression = adapter.read_text().split("bool drawFrame = ", 1)[1].split(";", 1)[0]
     # Execute the adapter's actual end-of-frame policy, excluding the outer loop's closing brace.
-    policy = section(adapter, "        if (skipFrames == 0)", "    RG_PANIC(").rstrip().rsplit("}", 1)[0]
+    policy = section(adapter, "        const int work = ", "    RG_PANIC(").rstrip().rsplit("}", 1)[0]
+    frame_work = section(ROOT / "components/retro-go/rg_system.h",
+                         "static inline int rg_system_get_frame_work", "uint32_t rg_system_filter_screen_timeout_input")
     source = (PRELUDE + apu_source + loop + RUNNER + DISPLAY_STUB
               + "\n#define nes nes_getptr()\n" + blit + "\n#undef nes\n"
               + DISPLAY_RUNNER.replace("DRAW_EXPRESSION", draw_expression)
               + "\n#define nes nes_getptr()\n" + POLICY_STUB.replace("POLICY_HELPERS",
-                  "#define app test_app\n" + section(ROOT / "components/retro-go/rg_system.c",
+                  frame_work + "#define app test_app\n" + section(ROOT / "components/retro-go/rg_system.c",
                       "int rg_system_get_frameskip", "void rg_system_set_app_speed") + "\n#undef app\n")
               + policy + POLICY_RUNNER
               + "\n#undef nes\n"

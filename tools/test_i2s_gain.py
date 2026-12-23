@@ -9,8 +9,11 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/drivers/audio/i2s.c').read_text()
-start = source.index('#if RG_AUDIO_USE_INT_DAC && !RG_I2S_LEGACY\nstatic esp_err_t write_dac(')
-end = source.index('static bool driver_submit(', start)
+dac_start = source.index('#if RG_AUDIO_USE_INT_DAC && !RG_I2S_LEGACY\nstatic esp_err_t write_dac(')
+dac_close = '\n}\n#endif\n'
+dac_end = source.index(dac_close, dac_start) + len(dac_close)
+write_start = source.index('static bool write_dma(', dac_end)
+write_end = source.index('\n}', source.index('static bool write_frames(', write_start)) + 2
 code = r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -79,7 +82,7 @@ static esp_err_t dac_continuous_write(int channel, uint8_t *data, size_t size, s
 #endif
 #endif
 '''
-code += source[start:end]
+code += source[dac_start:dac_end] + source[write_start:write_end]
 code += r'''
 int main(void) {
     state.sample_rate = 32000;
