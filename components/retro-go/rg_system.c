@@ -1315,7 +1315,7 @@ int rg_system_get_tick_rate(void)
     return app.tickRate;
 }
 
-#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_AUDIO_FRAME_PACING
 static uint32_t main_audio_wait_us;
 
 uint32_t rg_system_get_audio_wait_time(void)

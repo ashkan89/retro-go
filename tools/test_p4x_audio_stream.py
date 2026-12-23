@@ -91,7 +91,7 @@ static esp_err_t i2s_channel_enable(i2s_chan_handle_t tx) {
 }
 '''
 harness += r'''
-#define RG_AUDIO_I2S_DMA_REFILL 1
+#define RG_AUDIO_FRAME_PACING 1
 static struct { void *handle; } tasks[] = {{(void *)1}};
 static void *current_task;
 static void *xTaskGetCurrentTaskHandle(void) { return current_task; }

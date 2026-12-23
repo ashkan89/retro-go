@@ -152,7 +152,7 @@ bool I_StartDisplay(void)
         skipFrames--;
         return false;
     }
-#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_AUDIO_FRAME_PACING
     if (!rg_system_get_app()->frameskipManual && rg_display_uses_frame_copy() && !rg_display_sync(false))
         return false;
 #endif

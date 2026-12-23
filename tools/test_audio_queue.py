@@ -9,6 +9,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 source = (ROOT / 'components/retro-go/drivers/audio/i2s.c').read_text()
+wait_for_space = source[source.index('static bool wait_for_queue_space('):source.index('static bool write_dma(')]
 producer = source[source.index('static bool driver_submit('):source.index('static rg_audio_queue_stats_t driver_get_queue_stats(')]
 stubs = r'''
 #include <assert.h>
@@ -34,8 +35,14 @@ static struct {
 } state;
 static rg_audio_frame_t ring[RG_AUDIO_QUEUE_LENGTH], input[8192];
 static size_t output_count, notifications, waits;
+static uint32_t clock_us, recorded_us;
+static const uint32_t queue_wait_us = 5000;
 static int scheduling, locked;
 static bool pending, stop_on_wait, timeout_on_wait;
+#if RG_AUDIO_FRAME_PACING
+static uint32_t rg_system_timer(void) { return clock_us; }
+static void rg_system_record_audio_wait(uint32_t elapsed) { recorded_us += elapsed; }
+#endif
 static void consume(bool all) {
     assert(!locked);
     while (state.queue_count >= DMA_BUFFER_LEN) {
@@ -74,6 +81,7 @@ static int xSemaphoreTake(void *semaphore, int timeout) {
     assert(!locked && state.queue_count==RG_AUDIO_QUEUE_LENGTH);
     assert(timeout==pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS));
     waits++;
+    clock_us += queue_wait_us;
     if (stop_on_wait) { state.running=false; return pdTRUE; }
     if (timeout_on_wait) return pdFALSE;
     consume(false);
@@ -85,6 +93,7 @@ static void reset(unsigned position,int mode) {
     state.task=(void*)1; state.running=true; state.queue=ring;
     state.queue_read=state.queue_write=position; state.queue_count=0;
     output_count=notifications=waits=state.producer_waits=0;
+    clock_us=UINT32_MAX-2000; recorded_us=0;
     pending=stop_on_wait=timeout_on_wait=false; scheduling=mode;
 }
 int main(void) {
@@ -104,6 +113,7 @@ int main(void) {
         assert(output_count==8192/DMA_BUFFER_LEN*DMA_BUFFER_LEN);
         assert(state.queue_count==8192%DMA_BUFFER_LEN);
         assert(notifications && notifications<=8192/DMA_BUFFER_LEN);
+        assert(recorded_us==(RG_AUDIO_FRAME_PACING ? waits*queue_wait_us : 0));
         if (mode==0 && bursts[b]==1) assert(notifications==8192/DMA_BUFFER_LEN);
     }
     reset(0,1);
@@ -117,8 +127,10 @@ int main(void) {
     assert(!driver_submit(input,RG_AUDIO_QUEUE_LENGTH+1) && waits==1);
     reset(RG_AUDIO_QUEUE_LENGTH-1,1);
     assert(driver_submit(input,RG_AUDIO_QUEUE_LENGTH));
+    assert(waits==0 && recorded_us==0);
     timeout_on_wait=true;
     assert(!driver_submit(input+RG_AUDIO_QUEUE_LENGTH,1) && waits==1 && state.producer_waits==1);
+    assert(recorded_us==(RG_AUDIO_FRAME_PACING ? queue_wait_us : 0));
     assert(state.running && state.queue_count==RG_AUDIO_QUEUE_LENGTH && output_count==0);
     consume(false);
     assert(driver_submit(input+RG_AUDIO_QUEUE_LENGTH,1) && waits==1);
@@ -128,16 +140,18 @@ int main(void) {
     assert(!driver_submit(input,1));
     reset(0,0); state.task=NULL;
     assert(!driver_submit(input,1));
-    puts("PASS: producer FIFO, coalesced notifications, full-queue waits, timeout recovery, cross-core drain, wrap and stop (63 schedules)");
+    printf("PASS: producer FIFO, full-queue waits, time accounting, timeout recovery, cross-core drain, wrap and stop (63 schedules, frame pacing %d)\n",
+           RG_AUDIO_FRAME_PACING);
 }
 '''
 with tempfile.TemporaryDirectory() as directory:
     folder = Path(directory)
     harness, executable = folder / 'audio_queue.c', folder / 'audio_queue.exe'
-    harness.write_text(stubs + producer + runner)
+    harness.write_text(stubs + wait_for_space + producer + runner)
     compiler = [args.cc, 'cc'] if Path(args.cc).stem.lower() == 'zig' else [args.cc]
     for block, capacity in ((8, 19), (192, 1536)):
-        subprocess.run([*compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', '-O2', '-UNDEBUG',
-                        f'-DDMA_BUFFER_LEN={block}', f'-DRG_AUDIO_QUEUE_LENGTH={capacity}',
-                        str(harness), '-o', str(executable)], check=True)
-        subprocess.run([str(executable)], check=True)
+        for frame_pacing in (0, 1):
+            subprocess.run([*compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', '-O2', '-UNDEBUG',
+                            f'-DDMA_BUFFER_LEN={block}', f'-DRG_AUDIO_QUEUE_LENGTH={capacity}',
+                            f'-DRG_AUDIO_FRAME_PACING={frame_pacing}', str(harness), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)

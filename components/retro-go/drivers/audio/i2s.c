@@ -1011,6 +1011,19 @@ static esp_err_t write_dac(const rg_audio_frame_t *frames, size_t count, size_t 
 }
 #endif
 
+static bool wait_for_queue_space(void)
+{
+    __atomic_fetch_add(&state.producer_waits, 1, __ATOMIC_RELAXED);
+#if RG_AUDIO_FRAME_PACING
+    const uint32_t start = rg_system_timer();
+#endif
+    const bool ready = xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) == pdTRUE;
+#if RG_AUDIO_FRAME_PACING
+    rg_system_record_audio_wait((uint32_t)rg_system_timer() - start);
+#endif
+    return ready;
+}
+
 static bool write_dma(const rg_audio_frame_t *frames, size_t count)
 {
 #if RG_AUDIO_I2S_DMA_REFILL
@@ -1020,15 +1033,8 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
     {
         const size_t copied = stream_enqueue(&state.stream, frames + submitted, count - submitted);
         submitted += copied;
-        if (!copied)
-        {
-            __atomic_fetch_add(&state.producer_waits, 1, __ATOMIC_RELAXED);
-            const uint32_t start = rg_system_timer();
-            const bool ready = xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) == pdTRUE;
-            rg_system_record_audio_wait((uint32_t)rg_system_timer() - start);
-            if (!ready)
-                return false;
-        }
+        if (!copied && !wait_for_queue_space())
+            return false;
     }
     return true;
 #else
@@ -1234,8 +1240,7 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
             // The hardware sample clock is the ultimate pacing source. This
             // wait only happens when software is already a full queue ahead;
             // it prevents sample loss while normal submissions stay async.
-            __atomic_fetch_add(&state.producer_waits, 1, __ATOMIC_RELAXED);
-            if (xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) != pdTRUE)
+            if (!wait_for_queue_space())
                 return false;
         }
     }

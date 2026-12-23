@@ -37,16 +37,16 @@ Both board families originally ran emulation on CPU0 and display and I²S writes
 
 P4X fills each completed I²S descriptor from an internal SRAM ring in the cache-safe EOF callback. Mixing and gain run in task context. The callback on CPU0 reads prepared PCM and returns the descriptor to the hardware. CPU1 runs the display worker and SPI or LCD_CAM interrupts. LCD_CAM and its TE handler are initialized from the display worker. The DMA refill has no application task wakeup or LCD lock on its path. Six 192-frame DMA descriptors and a 2,048-frame software ring provide a combined capacity of 100 ms at 32 kHz. On starvation, the callback pads the transfer with silence and buffers up to two blocks for recovery. A shorter burst plays after two callbacks. [ESP-IDF I²S guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/i2s.html)
 
-P4X records time spent blocked on the DMA stream queue by the emulator's main task. Frame budgets exclude that time and include PCM mixing, gain and rendering. The producer can use queue backpressure to pace emulation without counting that wait as a slow raster. Sustained emulation below the game's sample production rate can still exhaust buffered PCM.
+ESP32-S3 and both P4 revisions record time spent blocked on the I²S PCM queue by the emulator's main task. S3 and P4 rev 1.x measure the wait in the existing task-fed I²S path. P4X measures it in the EOF-fed path. Frame budgets exclude that wait and include PCM mixing, gain and rendering. The producer can use queue backpressure to pace emulation without counting that wait as a slow raster. Sustained emulation below the game's sample production rate can still exhaust buffered PCM.
 
-| Frontend | P4X scheduling |
+| Frontend | Scheduling on S3 and P4 I²S targets |
 | --- | --- |
-| Nestopia, full and legacy Snes9x, Gnuboy, SMS Plus, Handy, Gwenesis | Use frame work after subtracting audio queue waits in their existing automatic frameskip decisions. Nestopia can omit one raster after accumulated deadline misses. |
+| Nestopia, full and legacy Snes9x, Gnuboy, SMS Plus, Handy, Gwenesis | Use frame work after subtracting audio queue waits in their existing automatic frameskip decisions. On targets with asynchronous display copies, Nestopia can omit one raster after accumulated deadline misses. |
 | gpSP | Can omit one raster on the next frame in Auto when actual frame work misses its deadline. The emulator and PCM generation still advance. Manual frameskip retains its configured interval. |
 | Nofrendo | Reports frame work with audio pacing removed. Auto continues running the raster for PPU sprite status and mapper callbacks and drops presentations when the display is busy. |
 | Game & Watch and Retro Legacy (Stella, ProSystem, Spectrum) | Report frame work with audio pacing removed. Their presentation paths already skip work when the display is busy. |
 | fMSX and PC Engine | Generate audio on separate tasks. fMSX already subtracts the time waiting to hand off audio work. PC Engine paces video independently. |
-| PrBoom | Mixes audio on a separate task. Auto checks display availability before drawing, so an occupied display slot does not consume another full software raster. |
+| PrBoom | Mixes audio on a separate task. On targets with asynchronous display copies, Auto checks for an available display slot before rasterizing. |
 
 P4X `i2s_dma_gap_events` counts transitions into PCM starvation. `i2s_dma_silence_frames` counts samples padded after playback begins, including deliberate pauses. `i2s_dma_late_events` counts EOF callbacks separated by more than 1.5 descriptor periods. A rising silence count with timely EOF callbacks points to late PCM production. Late EOF callbacks point to interrupt service latency. `i2s_write_us` measures callback time on P4X. Compare the `.v3.csv` results for the same continuous replay in `normal` and `no-lcd` modes. The `core` mode measures emulation without audio pacing.
 

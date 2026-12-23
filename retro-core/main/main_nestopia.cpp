@@ -625,7 +625,7 @@ void nes_nestopia_main(void)
         rg_emu_load_state(app->saveSlot);
 
     int skipFrames = 0;
-#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+#if RG_AUDIO_FRAME_PACING && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
     int64_t renderDebt = 0;
     bool skipLateRaster = false;
 #endif
@@ -665,8 +665,9 @@ void nes_nestopia_main(void)
         int64_t startTime = rg_system_timer();
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool wantFrame = !skipFrames && !nsfPlayer && (!benchmark || benchmark->lcd());
-#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
-        const bool budgetRaster = !app->frameskipManual && !nsfPlayer && (!benchmark || benchmark->lcd());
+#if RG_AUDIO_FRAME_PACING && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+        const bool budgetRaster = app->frameskipDisplayOnly && !app->frameskipManual &&
+                                  !nsfPlayer && (!benchmark || benchmark->lcd());
         wantFrame &= !budgetRaster || !skipLateRaster;
 #endif
         const bool measure = benchmark && benchmark->profile();
@@ -787,7 +788,7 @@ void nes_nestopia_main(void)
         }
 #endif
 
-#if RG_AUDIO_I2S_DMA_REFILL && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
+#if RG_AUDIO_FRAME_PACING && defined(RG_NESTOPIA_RGB_OUTPUT_SUPPORTED)
         if (budgetRaster)
         {
             // Audio queue backpressure paces a healthy core. Only charge

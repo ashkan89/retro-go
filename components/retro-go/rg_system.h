@@ -13,6 +13,7 @@ extern "C" {
 #include "config.h"
 
 #ifdef ESP_PLATFORM
+#include <sdkconfig.h>
 #include <esp_idf_version.h>
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
@@ -22,6 +23,13 @@ extern "C" {
 #else
 #define IRAM_ATTR
 #define RTC_NOINIT_ATTR
+#endif
+
+// Both I2S backends pace the producer when their PCM queue is full.
+#if defined(ESP_PLATFORM) && (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4) && RG_AUDIO_USE_EXT_DAC
+#define RG_AUDIO_FRAME_PACING 1
+#else
+#define RG_AUDIO_FRAME_PACING 0
 #endif
 
 // Pre-v3 P4 executable SRAM is limited to the low SRAM region. Emulator hot
@@ -268,7 +276,7 @@ int rg_system_get_tick_rate(void);
 void rg_system_set_log_level(rg_log_level_t level);
 int  rg_system_get_log_level(void);
 void rg_system_tick(int busyTime);
-#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_AUDIO_FRAME_PACING
 uint32_t rg_system_get_audio_wait_time(void);
 void rg_system_record_audio_wait(uint32_t microseconds);
 #else
@@ -279,7 +287,7 @@ static inline uint32_t rg_system_get_audio_wait_time(void) { return 0; }
 // task and CPU work such as mixing are outside this counter's scope.
 static inline int rg_system_get_frame_work(int elapsed, uint32_t audio_wait_start)
 {
-#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_AUDIO_FRAME_PACING
     const uint32_t waited = rg_system_get_audio_wait_time() - audio_wait_start;
     return elapsed > 0 && (uint32_t)elapsed > waited ? elapsed - (int)waited : 0;
 #else

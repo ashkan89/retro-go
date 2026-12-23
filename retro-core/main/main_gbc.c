@@ -380,7 +380,7 @@ void gbc_main(void)
 
         const int elapsed = rg_system_timer() - startTime;
         const int work = rg_system_get_frame_work(elapsed, audioWaitStart);
-#if RG_AUDIO_I2S_DMA_REFILL
+#if RG_AUDIO_FRAME_PACING
         rg_system_tick(work);
 #else
         rg_system_tick(elapsed - audio_time);
