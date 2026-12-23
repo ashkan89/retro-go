@@ -27,6 +27,9 @@ extern "C" {
  */
 uint16_t *gpsp_screen_set_buffer(uint16_t *pixels);
 
+/* Omit the next retro_run() raster while advancing the emulated frame. */
+void gpsp_screen_skip_frame(void);
+
 #ifdef __cplusplus
 }
 #endif

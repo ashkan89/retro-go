@@ -59,6 +59,7 @@ void app_main(void)
         if (keys & RG_KEY_MENU) rg_gui_game_menu();
         else if (keys & RG_KEY_OPTION) rg_gui_options_menu();
         int64_t start = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         unsigned skip = rg_system_get_frameskip();
         RenderFlag = frame++ % (skip + 1) == 0;
         rg_surface_t *next = current == surfaces[0] ? surfaces[1] : surfaces[0];
@@ -70,6 +71,6 @@ void app_main(void)
             current = next;
             rg_display_submit(current, 0);
         }
-        rg_system_tick(rg_system_timer() - start);
+        rg_system_tick(rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart));
     }
 }

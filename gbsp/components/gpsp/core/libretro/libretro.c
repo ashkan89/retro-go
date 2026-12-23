@@ -7,6 +7,7 @@
 #include <streams/file_stream.h>
 #include <compat/strl.h>
 #include <libretro.h>
+#include "gpsp_screen.h"
 
 #include "../common.h"
 #include "../memmap.h"
@@ -348,6 +349,12 @@ static void gpsp_apply_sound_rate(const char *value, retro_environment_t reinit_
 #define FRAMESKIP_MAX 30
 
 u32 skip_next_frame                          = 0;
+static bool frontend_skip_frame;
+
+void gpsp_screen_skip_frame(void)
+{
+   frontend_skip_frame = true;
+}
 static frameskip_type current_frameskip_type = no_frameskip;
 static u32 frameskip_threshold               = 0;
 static u32 frameskip_interval                = 0;
@@ -1714,6 +1721,12 @@ void retro_run(void)
             skip_next_frame = 0;
             break;
       }
+   }
+
+   if (frontend_skip_frame)
+   {
+      skip_next_frame = 1;
+      frontend_skip_frame = false;
    }
 
    /* If frameskip settings have changed, update

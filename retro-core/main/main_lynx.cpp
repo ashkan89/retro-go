@@ -243,6 +243,7 @@ extern "C" void lynx_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = !skipFrames;
         ULONG buttons = 0;
 
@@ -275,14 +276,14 @@ extern "C" void lynx_main(void)
         // The Lynx has a variable tick rate, I don't know of a better way to guess than from audio stream
         if (audioFrames)
             rg_system_set_tick_rate(AUDIO_SAMPLE_RATE / audioFrames);
-        rg_system_tick(rg_system_timer() - startTime);
+        const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
+        rg_system_tick(work);
 
         // See if we need to skip a frame to keep up
         if (skipFrames == 0)
         {
-            int elapsed = rg_system_timer() - startTime;
             skipFrames = rg_system_get_next_frameskip(
-                elapsed > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (drawFrame && slowFrame));
         }
         else if (skipFrames > 0)
         {

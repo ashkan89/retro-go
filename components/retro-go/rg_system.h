@@ -268,6 +268,25 @@ int rg_system_get_tick_rate(void);
 void rg_system_set_log_level(rg_log_level_t level);
 int  rg_system_get_log_level(void);
 void rg_system_tick(int busyTime);
+#if RG_AUDIO_I2S_DMA_REFILL
+uint32_t rg_system_get_audio_wait_time(void);
+void rg_system_record_audio_wait(uint32_t microseconds);
+#else
+static inline uint32_t rg_system_get_audio_wait_time(void) { return 0; }
+#endif
+
+// Snapshot the wait counter at frame start. Audio generated on another
+// task and CPU work such as mixing are outside this counter's scope.
+static inline int rg_system_get_frame_work(int elapsed, uint32_t audio_wait_start)
+{
+#if RG_AUDIO_I2S_DMA_REFILL
+    const uint32_t waited = rg_system_get_audio_wait_time() - audio_wait_start;
+    return elapsed > 0 && (uint32_t)elapsed > waited ? elapsed - (int)waited : 0;
+#else
+    (void)audio_wait_start;
+    return elapsed;
+#endif
+}
 uint32_t rg_system_filter_screen_timeout_input(uint32_t joystick);
 // True while the inactivity timeout has dimmed or switched off the backlight. Long-running
 // full-screen apps can use this to stop rendering into a display nobody can see.

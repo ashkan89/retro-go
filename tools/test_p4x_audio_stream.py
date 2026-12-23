@@ -9,6 +9,12 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 driver = Path(__file__).resolve().parents[1] / 'components/retro-go/drivers/audio'
 source = (driver / 'i2s.c').read_text()
+system = (driver.parents[1] / 'rg_system.c').read_text()
+system_header = (driver.parents[1] / 'rg_system.h').read_text()
+start = system.index('static uint32_t main_audio_wait_us;')
+pace_counter = system[start:system.index('\n#endif', start)]
+start = system_header.index('static inline int rg_system_get_frame_work(')
+frame_work = system_header[start:system_header.index('\n}', start) + 2]
 start = source.index('static bool IRAM_ATTR i2s_refill_on_sent(')
 callback = source[start:source.index('\n#endif', start)]
 start = source.index('static void reset_dma_stream(')
@@ -84,7 +90,13 @@ static esp_err_t i2s_channel_enable(i2s_chan_handle_t tx) {
     return ESP_OK;
 }
 '''
-harness += '\n'.join((callback, reset_stream, reconfigure)) + r'''
+harness += r'''
+#define RG_AUDIO_I2S_DMA_REFILL 1
+static struct { void *handle; } tasks[] = {{(void *)1}};
+static void *current_task;
+static void *xTaskGetCurrentTaskHandle(void) { return current_task; }
+'''
+harness += '\n'.join((pace_counter, frame_work, callback, reset_stream, reconfigure)) + r'''
 static rg_audio_frame_t ring[RG_AUDIO_QUEUE_LENGTH], dma[BUFFER_FRAMES];
 static uint32_t produced, consumed;
 
@@ -181,7 +193,18 @@ int main(void) {
     clock_stage = 0;
     reconfigure_dma_stream(&request);
     assert(request.result == ESP_ERR_INVALID_ARG && state.i2s_started && state.dma_interval_us == 4353 && clock_stage == 4);
-    puts("PASS: P4X DMA refill timing, FIFO order, starvation, short sounds, backpressure and sample-rate restart");
+
+    main_audio_wait_us = UINT32_MAX - 7999;
+    const uint32_t frame_start = rg_system_get_audio_wait_time();
+    current_task = (void *)2;
+    rg_system_record_audio_wait(4000);
+    assert(rg_system_get_frame_work(18000, frame_start) == 18000);
+    current_task = tasks[0].handle;
+    rg_system_record_audio_wait(13000);
+    assert(rg_system_get_audio_wait_time() == 5000);
+    assert(rg_system_get_frame_work(18000, frame_start) == 5000);
+    assert(rg_system_get_frame_work(1000, frame_start) == 0);
+    puts("PASS: P4X DMA refill timing, FIFO order, starvation, short sounds, sample-rate restart and frame pacing");
 }
 '''
 

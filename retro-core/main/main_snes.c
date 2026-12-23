@@ -485,6 +485,7 @@ void snes_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = (skipFrames == 0);
         bool slowFrame = false;
 
@@ -525,7 +526,8 @@ void snes_main(void)
         }
 
         const int64_t frame_end = rg_system_timer();
-        rg_system_tick(frame_end - startTime);
+        const int work = rg_system_get_frame_work(frame_end - startTime, audioWaitStart);
+        rg_system_tick(work);
 #ifdef RG_SNES_PROFILE
         profile_present_us += frame_end - present_start;
         const int64_t elapsed_us = frame_end - profile_start;
@@ -542,9 +544,8 @@ void snes_main(void)
 #endif
         if (skipFrames == 0)
         {
-            int elapsed = rg_system_timer() - startTime;
             skipFrames = rg_system_get_next_frameskip(
-                elapsed > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (drawFrame && slowFrame));
         }
         else if (skipFrames > 0)
         {

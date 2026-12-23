@@ -197,6 +197,7 @@ void sms_main(void)
     while (true)
     {
         const int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         uint32_t joystick = rg_input_read_gamepad_gameplay(RG_PLAYER_1);
         bool drawFrame = !skipFrames;
         bool slowFrame = false;
@@ -294,14 +295,14 @@ void sms_main(void)
         }
 
         // Tick after both real-time audio handoff and display submission.
-        rg_system_tick(rg_system_timer() - startTime);
+        const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
+        rg_system_tick(work);
 
         // See if we need to skip a frame to keep up
         if (skipFrames == 0)
         {
-            int elapsed = rg_system_timer() - startTime;
             skipFrames = rg_system_get_next_frameskip(
-                elapsed > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (drawFrame && slowFrame));
         }
         else if (skipFrames > 0)
         {

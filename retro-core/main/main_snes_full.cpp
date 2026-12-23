@@ -36,9 +36,6 @@ static int rendered_width;
 static int rendered_height;
 static int rendered_pitch;
 static rg_audio_frame_t samples[256];
-#if RG_AUDIO_I2S_DMA_REFILL
-static int frame_audio_submit_us;
-#endif
 
 static const struct
 {
@@ -93,9 +90,6 @@ static void submit_audio(void *)
         int count = std::min(available, static_cast<int>(RG_COUNT(samples)));
         if (!S9xMixSamples(reinterpret_cast<uint8 *>(samples), count * 2))
             break;
-#if RG_AUDIO_I2S_DMA_REFILL
-        const int64_t submit_start = rg_system_timer();
-#endif
 #ifdef RG_SNES_PROFILE
         {
             SnesProfileScope profile(audio_submit_cycles);
@@ -103,9 +97,6 @@ static void submit_audio(void *)
         }
 #else
         rg_audio_submit(samples, count);
-#endif
-#if RG_AUDIO_I2S_DMA_REFILL
-        frame_audio_submit_us += rg_system_timer() - submit_start;
 #endif
         available -= count;
     }
@@ -274,6 +265,7 @@ void snes_main()
         }
 
         int64_t start = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
 #ifdef RG_SNES_PROFILE
         unsigned profile_frame_start = esp_cpu_get_cycle_count();
 #endif
@@ -284,9 +276,6 @@ void snes_main()
         profile_budget_skips += !manual && !IPPU.RenderThisFrame;
 #endif
         update_controls();
-#if RG_AUDIO_I2S_DMA_REFILL
-        frame_audio_submit_us = 0;
-#endif
         S9xMainLoop();
 #ifdef RG_SNES_PROFILE
         const unsigned present_start = esp_cpu_get_cycle_count();
@@ -332,16 +321,13 @@ void snes_main()
             profile_start = now;
         }
 #endif
-        rg_system_tick(elapsed);
+        const int work = rg_system_get_frame_work(elapsed, audioWaitStart);
+        rg_system_tick(work);
         skip = manual ? (skip ? skip - 1 : rg_system_get_frameskip()) : 0;
         unpresented = presented ? 0 : std::min(unpresented + 1, 5);
         int frame_time = app->frameTime;
         // Leave a little tolerance for the audio clock and FreeRTOS wake-up
         // jitter. Keep a bounded credit so an idle screen can't bank a burst.
-        int work = elapsed;
-#if RG_AUDIO_I2S_DMA_REFILL
-        work -= frame_audio_submit_us;
-#endif
         render_debt = std::clamp(render_debt + work - frame_time - 300,
                                  -frame_time / 3, frame_time);
     }

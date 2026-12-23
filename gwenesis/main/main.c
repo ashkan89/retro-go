@@ -312,6 +312,7 @@ void app_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = skipFrames == 0;
         bool slowFrame = false;
 
@@ -447,13 +448,13 @@ void app_main(void)
             rg_display_submit(currentUpdate, 0);
         }
 
-        rg_system_tick(rg_system_timer() - startTime);
+        const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
+        rg_system_tick(work);
 
         if (skipFrames == 0)
         {
-            int elapsed = rg_system_timer() - startTime;
             skipFrames = rg_system_get_next_frameskip(
-                elapsed > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (drawFrame && slowFrame));
         }
         else if (skipFrames > 0)
         {

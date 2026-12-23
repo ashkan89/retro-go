@@ -1315,6 +1315,21 @@ int rg_system_get_tick_rate(void)
     return app.tickRate;
 }
 
+#if RG_AUDIO_I2S_DMA_REFILL
+static uint32_t main_audio_wait_us;
+
+uint32_t rg_system_get_audio_wait_time(void)
+{
+    return __atomic_load_n(&main_audio_wait_us, __ATOMIC_RELAXED);
+}
+
+void rg_system_record_audio_wait(uint32_t microseconds)
+{
+    if (xTaskGetCurrentTaskHandle() == tasks[0].handle)
+        __atomic_fetch_add(&main_audio_wait_us, microseconds, __ATOMIC_RELAXED);
+}
+#endif
+
 void rg_system_tick(int busyTime)
 {
     statistics.lastTick = rg_system_timer();

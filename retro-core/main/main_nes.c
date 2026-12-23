@@ -290,6 +290,7 @@ void nes_nofrendo_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = !skipFrames && !nsfPlayer;
         int buttons = 0;
 
@@ -330,17 +331,16 @@ void nes_nofrendo_main(void)
         input_update(1, buttons2);
         nes_emulate(drawFrame);
 
-        // Tick before submitting audio/syncing
-        rg_system_tick(rg_system_timer() - startTime);
+        const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
+        rg_system_tick(work);
 
         if (skipFrames == 0)
         {
             int frameTime = 1000000 / (nes->refresh_rate * app->speed);
-            int elapsed = rg_system_timer() - startTime;
             if (nsfPlayer)
                 skipFrames = 10, nsf_draw_overlay();
             else
-                skipFrames = rg_system_get_next_frameskip(elapsed > frameTime + 1500);
+                skipFrames = rg_system_get_next_frameskip(work > frameTime + 1500);
         }
         else if (skipFrames > 0)
         {

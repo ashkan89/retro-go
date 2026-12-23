@@ -351,6 +351,7 @@ void gbc_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = !skipFrames;
 
         video_time = audio_time = 0;
@@ -377,14 +378,18 @@ void gbc_main(void)
             }
         }
 
-        // Tick before submitting audio/syncing
-        rg_system_tick(rg_system_timer() - startTime - audio_time);
+        const int elapsed = rg_system_timer() - startTime;
+        const int work = rg_system_get_frame_work(elapsed, audioWaitStart);
+#if RG_AUDIO_I2S_DMA_REFILL
+        rg_system_tick(work);
+#else
+        rg_system_tick(elapsed - audio_time);
+#endif
 
         if (skipFrames == 0)
         {
-            int elapsed = rg_system_timer() - startTime;
             skipFrames = rg_system_get_next_frameskip(
-                elapsed > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (drawFrame && slowFrame));
         }
         else if (skipFrames > 0)
         {

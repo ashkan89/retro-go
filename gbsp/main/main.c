@@ -341,6 +341,9 @@ void app_main(void)
     }
     finish_selftest();
 #endif
+#if RG_AUDIO_I2S_DMA_REFILL
+    bool lateFrame = false;
+#endif
     while (true)
     {
         keys = rg_input_read_gamepad_player(RG_PLAYER_1);
@@ -350,10 +353,23 @@ void app_main(void)
             if (keys & RG_KEY_MENU) rg_gui_game_menu();
             else rg_gui_options_menu();
             keys = 0;
+#if RG_AUDIO_I2S_DMA_REFILL
+            lateFrame = false;
+#endif
         }
         int64_t start = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
+#if RG_AUDIO_I2S_DMA_REFILL
+        const bool skipRaster = lateFrame && !app->frameskipManual && rg_system_get_frameskip() == 0;
+        if (skipRaster)
+            gpsp_screen_skip_frame();
+#endif
         retro_run();
-        rg_system_tick(rg_system_timer() - start);
+        const int work = rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart);
+        rg_system_tick(work);
+#if RG_AUDIO_I2S_DMA_REFILL
+        lateFrame = !skipRaster && work > app->frameTime + 1500;
+#endif
         if (rg_system_timer() - last_save > 10000000)
         {
             save_sram();

@@ -261,6 +261,7 @@ void gw_main(void)
         }
 
         int64_t startTime = rg_system_timer();
+        const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = skipFrames == 0;
         if (drawFrame)
             skipFrames = rg_system_get_frameskip();
@@ -292,6 +293,6 @@ void gw_main(void)
         /****************************************************************************/
 
         // Tick after real-time audio handoff and optional display work.
-        rg_system_tick(rg_system_timer() - startTime);
+        rg_system_tick(rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart));
     } // end of loop
 }

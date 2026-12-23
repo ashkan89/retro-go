@@ -1023,7 +1023,10 @@ static bool write_dma(const rg_audio_frame_t *frames, size_t count)
         if (!copied)
         {
             __atomic_fetch_add(&state.producer_waits, 1, __ATOMIC_RELAXED);
-            if (xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) != pdTRUE)
+            const uint32_t start = rg_system_timer();
+            const bool ready = xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) == pdTRUE;
+            rg_system_record_audio_wait((uint32_t)rg_system_timer() - start);
+            if (!ready)
                 return false;
         }
     }

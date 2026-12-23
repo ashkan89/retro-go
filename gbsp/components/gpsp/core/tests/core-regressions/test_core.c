@@ -17,6 +17,8 @@ static u8 before[GBA_STATE_MEM_SIZE];
 static u8 after[GBA_STATE_MEM_SIZE];
 static u16 buffers[2][GPSP_SCREEN_BUFFER_BYTES / sizeof(u16)];
 static unsigned buffer_index, frames;
+static unsigned skipped_frames;
+static size_t audio_frames;
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -35,8 +37,13 @@ static bool environment(unsigned cmd, void *data)
 
 static void video(const void *data, unsigned width, unsigned height, size_t pitch)
 {
-    assert(data == buffers[buffer_index]);
     assert(width == 240 && height == 160 && pitch == 480);
+    if (!data)
+    {
+        skipped_frames++;
+        return;
+    }
+    assert(data == buffers[buffer_index]);
     assert(((const u16 *)data)[0] == convert_palette(0x001f));
     assert(((const u16 *)data)[1] == convert_palette(0x7c00));
     unsigned next = buffer_index ^ 1;
@@ -48,6 +55,7 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
 static size_t audio(const int16_t *data, size_t count)
 {
     (void)data;
+    audio_frames += count;
     return count;
 }
 
@@ -297,8 +305,14 @@ int main(void)
     for (unsigned i = 0; i < 4; i++)
         retro_run();
     assert(frames == 4);
+    const size_t audio_before_skip = audio_frames;
+    gpsp_screen_skip_frame();
+    retro_run();
+    assert(frames == 4 && skipped_frames == 1 && audio_frames > audio_before_skip);
+    retro_run();
+    assert(frames == 5 && skipped_frames == 1);
     assert(gpsp_screen_set_buffer(owned) == buffers[buffer_index]);
-    puts("screen: PASS (query, alternating buffers, pixels, restore)");
+    puts("screen: PASS (alternating buffers, one-frame raster skip with audio, restore)");
 
     test_state();
     test_irq();
