@@ -1,4 +1,5 @@
 #include "rg_system.h"
+#include "rg_usb_host.h"
 #include "rg_usb_msc.h"
 
 #if defined(ESP_PLATFORM) && defined(RG_ENABLE_USB_MSC) && (defined(RG_STORAGE_SDSPI_HOST) || defined(RG_STORAGE_SDMMC_HOST))
@@ -76,6 +77,9 @@ void rg_usb_msc_request(void)
     usb_msc_boot.screen_dim_timeout = rg_settings_get_number(NS_APP, "ScreenDimTimeout", 30);
     usb_msc_boot.screen_off_timeout = rg_settings_get_number(NS_APP, "ScreenOffTimeout", 10);
     usb_msc_boot.magic = USB_MSC_BOOT_MAGIC;
+#if defined(RG_ENABLE_USB_HID_HOST) || defined(RG_ENABLE_USB_XINPUT)
+    rg_usb_host_stop();
+#endif
     esp_restart();
 }
 

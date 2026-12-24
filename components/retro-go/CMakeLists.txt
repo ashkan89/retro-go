@@ -31,6 +31,10 @@ if(IDF_TARGET STREQUAL "esp32p4")
 endif()
 register_component()
 
+if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_host_device_open")
+endif()
+
 if(IDF_TARGET STREQUAL "esp32p4")
     # Apply P4 UTMI host detection and speed policy at initialization and
     # after recovery, before the hub driver powers the root port.

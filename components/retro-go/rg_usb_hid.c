@@ -1,6 +1,5 @@
 #include "rg_system.h"
 #include "rg_usb_hid.h"
-#include "rg_usb_host.h"
 
 #if defined(ESP_PLATFORM) && defined(RG_ENABLE_USB_HID_HOST)
 
@@ -363,7 +362,7 @@ static void driver_callback(hid_host_device_handle_t handle, hid_host_driver_eve
 {
     (void)arg;
     hid_event_t queued = {.handle = handle, .event = event};
-    if (hid_event_queue)
+    if (hid_running && hid_event_queue)
         xQueueSend(hid_event_queue, &queued, 0);
 }
 
@@ -375,6 +374,8 @@ static void hid_device_task(void *arg)
     {
         if (xQueueReceive(hid_event_queue, &event, pdMS_TO_TICKS(100)) != pdTRUE)
             continue;
+        if (!hid_running)
+            break;
         if (event.event == USB_HID_EVENT_RECOVER)
         {
             hid_host_dev_params_t params;
@@ -450,23 +451,15 @@ static void hid_device_task(void *arg)
     vTaskDelete(NULL);
 }
 
-void rg_usb_hid_init(void)
+bool rg_usb_hid_init(void)
 {
     if (hid_running)
-        return;
+        return true;
     hid_event_queue = xQueueCreate(8, sizeof(hid_event_t));
     if (!hid_event_queue)
     {
         RG_LOGE("Unable to allocate USB HID event queue");
-        return;
-    }
-
-    if (!rg_usb_host_acquire())
-    {
-        RG_LOGE("USB host library unavailable");
-        vQueueDelete(hid_event_queue);
-        hid_event_queue = NULL;
-        return;
+        return false;
     }
 
     const hid_host_driver_config_t config = {
@@ -481,20 +474,29 @@ void rg_usb_hid_init(void)
     if (err != ESP_OK)
     {
         RG_LOGE("USB HID host install failed: %s", esp_err_to_name(err));
-        rg_usb_host_release();
         vQueueDelete(hid_event_queue);
         hid_event_queue = NULL;
-        return;
+        return false;
     }
     hid_running = true;
-    xTaskCreatePinnedToCore(hid_device_task, "usb_hid", 4096, NULL,
-                            RG_TASK_PRIORITY_7, NULL, RG_TASK_AFFINITY_IO);
+    if (xTaskCreatePinnedToCore(hid_device_task, "usb_hid", 4096, NULL,
+                                RG_TASK_PRIORITY_7, NULL, RG_TASK_AFFINITY_IO) != pdPASS)
+    {
+        RG_LOGE("Unable to create USB HID input task");
+        hid_running = false;
+        hid_host_uninstall();
+        vQueueDelete(hid_event_queue);
+        hid_event_queue = NULL;
+        return false;
+    }
     RG_LOGI("USB HID host ready (input %s)", hid_enabled ? "enabled" : "disabled");
+    return true;
 }
 
 void rg_usb_hid_deinit(void)
 {
     hid_enabled = false;
+    hid_running = false;
 }
 
 void rg_usb_hid_load_settings(void)
@@ -713,7 +715,7 @@ void rg_usb_hid_source_name(rg_usb_hid_device_t device, uint32_t source, char *o
 
 #else
 
-void rg_usb_hid_init(void) {}
+bool rg_usb_hid_init(void) { return false; }
 void rg_usb_hid_deinit(void) {}
 void rg_usb_hid_load_settings(void) {}
 uint32_t rg_usb_hid_get_gamepad_state(int instance) { (void)instance; return 0; }

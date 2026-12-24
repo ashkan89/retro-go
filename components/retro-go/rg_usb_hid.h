@@ -14,7 +14,7 @@ typedef enum
     RG_USB_HID_DEVICE_COUNT,
 } rg_usb_hid_device_t;
 
-void rg_usb_hid_init(void);
+bool rg_usb_hid_init(void);
 void rg_usb_hid_deinit(void);
 void rg_usb_hid_load_settings(void);
 uint32_t rg_usb_hid_get_gamepad_state(int instance);

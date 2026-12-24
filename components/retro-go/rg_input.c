@@ -1,6 +1,7 @@
 #include "rg_system.h"
 #include "rg_input.h"
 #include "rg_usb_hid.h"
+#include "rg_usb_host.h"
 #include "rg_usb_xinput.h"
 #include "rg_usb_msc.h"
 
@@ -530,24 +531,25 @@ void rg_input_init(void)
     UPDATE_GLOBAL_MAP(keymap_serial);
 #endif
 
+#if defined(RG_ENABLE_USB_HID_HOST) || defined(RG_ENABLE_USB_XINPUT)
+    if (!rg_usb_msc_boot_requested() && rg_usb_host_init())
+    {
+        bool usb_input_ready = false;
 #if defined(RG_ENABLE_USB_HID_HOST)
-    if (!rg_usb_msc_boot_requested())
-    {
         RG_LOGI("Initializing USB HID gamepad, keyboard and mouse host...");
-        rg_usb_hid_init();
-        gamepad_mapped |= RG_KEY_ALL;
-    }
+        usb_input_ready |= rg_usb_hid_init();
 #endif
-
 #if defined(RG_ENABLE_USB_XINPUT)
-    if (!rg_usb_msc_boot_requested())
-    {
         RG_LOGI("Initializing USB Xbox controller host...");
-        rg_usb_xinput_init();
-        gamepad_mapped |= RG_KEY_ALL;
+        usb_input_ready |= rg_usb_xinput_init();
+#endif
+        if (usb_input_ready)
+        {
+            gamepad_mapped |= RG_KEY_ALL;
+            rg_usb_host_start();
+        }
     }
 #endif
-
 
 #if RG_BATTERY_DRIVER == 1 /* ADC */
     RG_LOGI("Initializing ADC battery driver...");
@@ -610,8 +612,14 @@ void rg_input_deinit(void)
 #if defined(RG_ENABLE_USB_XINPUT)
     rg_usb_xinput_deinit();
 #endif
-    // while (gamepad_state != -1)
-    //     rg_task_yield();
+#if defined(RG_ENABLE_USB_HID_HOST) || defined(RG_ENABLE_USB_XINPUT)
+    rg_usb_host_stop();
+#endif
+#ifdef ESP_PLATFORM
+    // Only physical board buttons can hold a boot-strapping pin active.
+    while (read_builtin_state())
+        rg_task_delay(10);
+#endif
     RG_LOGI("Input terminated.\n");
 }
 

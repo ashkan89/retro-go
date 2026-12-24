@@ -6,7 +6,7 @@
 
 #define RG_USB_XINPUT_MAX_DEVICES 2
 
-void rg_usb_xinput_init(void);
+bool rg_usb_xinput_init(void);
 void rg_usb_xinput_deinit(void);
 void rg_usb_xinput_load_settings(void);
 uint32_t rg_usb_xinput_get_gamepad_state(int instance);

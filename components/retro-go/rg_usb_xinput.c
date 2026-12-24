@@ -1,6 +1,5 @@
 #include "rg_system.h"
 #include "rg_usb_xinput.h"
-#include "rg_usb_host.h"
 
 #if defined(ESP_PLATFORM) && defined(RG_ENABLE_USB_XINPUT)
 
@@ -205,19 +204,23 @@ static const usb_intf_desc_t *next_interface(const void *cur, size_t total_len, 
         (const usb_standard_desc_t *)cur, (uint16_t)total_len, USB_B_DESCRIPTOR_TYPE_INTERFACE, offset);
 }
 
-static const usb_intf_desc_t *find_xinput_interface(const usb_config_desc_t *config_desc)
+static const usb_intf_desc_t *find_xinput_interface(const usb_config_desc_t *config_desc, int *offset)
 {
-    int offset = 0;
-    const usb_intf_desc_t *iface = next_interface(config_desc, config_desc->wTotalLength, &offset);
+    const usb_intf_desc_t *iface = next_interface(config_desc, config_desc->wTotalLength, offset);
     while (iface)
     {
-        if (iface->bInterfaceClass == XINPUT_IFACE_CLASS && iface->bInterfaceSubClass == XINPUT_IFACE_SUBCLASS &&
+        if (*offset + (int)sizeof(*iface) > config_desc->wTotalLength)
+            return NULL;
+        if (iface->bAlternateSetting == 0 && iface->bInterfaceClass == XINPUT_IFACE_CLASS &&
+            iface->bInterfaceSubClass == XINPUT_IFACE_SUBCLASS &&
             iface->bInterfaceProtocol == XINPUT_IFACE_PROTOCOL)
             return iface;
-        iface = next_interface(iface, config_desc->wTotalLength, &offset);
+        iface = next_interface(iface, config_desc->wTotalLength, offset);
     }
     return NULL;
 }
+
+static void handle_device_gone(usb_device_handle_t dev_hdl);
 
 static void try_open_device(uint8_t dev_addr)
 {
@@ -227,8 +230,9 @@ static void try_open_device(uint8_t dev_addr)
 
     const usb_config_desc_t *config_desc = NULL;
     const usb_intf_desc_t *xinput_iface = NULL;
+    int offset = 0;
     if (usb_host_get_active_config_descriptor(dev_hdl, &config_desc) == ESP_OK)
-        xinput_iface = find_xinput_interface(config_desc);
+        xinput_iface = find_xinput_interface(config_desc, &offset);
 
     int instance = -1;
     for (int i = 0; i < RG_USB_XINPUT_MAX_DEVICES; ++i)
@@ -248,11 +252,16 @@ static void try_open_device(uint8_t dev_addr)
 
     uint8_t ep_in = 0, ep_out = 0;
     uint16_t ep_in_mps = 0;
-    for (int i = 0; i < xinput_iface->bNumEndpoints; ++i)
+    const usb_standard_desc_t *descriptor = (const usb_standard_desc_t *)xinput_iface;
+    while ((descriptor = usb_parse_next_descriptor(descriptor, config_desc->wTotalLength, &offset)))
     {
-        int ep_offset = 0;
-        const usb_ep_desc_t *ep = usb_parse_endpoint_descriptor_by_index(xinput_iface, i, config_desc->wTotalLength, &ep_offset);
-        if (!ep)
+        if (descriptor->bDescriptorType == USB_B_DESCRIPTOR_TYPE_INTERFACE)
+            break;
+        if (descriptor->bDescriptorType != USB_B_DESCRIPTOR_TYPE_ENDPOINT ||
+            descriptor->bLength < sizeof(usb_ep_desc_t) || offset + descriptor->bLength > config_desc->wTotalLength)
+            continue;
+        const usb_ep_desc_t *ep = (const usb_ep_desc_t *)descriptor;
+        if (USB_EP_DESC_GET_XFERTYPE(ep) != USB_BM_ATTRIBUTES_XFER_INT)
             continue;
         if (USB_EP_DESC_GET_EP_DIR(ep))
         {
@@ -265,7 +274,7 @@ static void try_open_device(uint8_t dev_addr)
         }
     }
 
-    if (!ep_in || !ep_out ||
+    if (!ep_in || !ep_in_mps || !ep_out ||
         usb_host_interface_claim(client_handle, dev_hdl, xinput_iface->bInterfaceNumber, 0) != ESP_OK)
     {
         usb_host_device_close(client_handle, dev_hdl);
@@ -273,7 +282,7 @@ static void try_open_device(uint8_t dev_addr)
     }
 
     usb_transfer_t *in_xfer = NULL, *out_xfer = NULL;
-    if (usb_host_transfer_alloc(RG_MAX(ep_in_mps, 32), 0, &in_xfer) != ESP_OK ||
+    if (usb_host_transfer_alloc(ep_in_mps, 0, &in_xfer) != ESP_OK ||
         usb_host_transfer_alloc(32, 0, &out_xfer) != ESP_OK)
     {
         if (in_xfer)
@@ -304,8 +313,14 @@ static void try_open_device(uint8_t dev_addr)
     in_xfer->bEndpointAddress = ep_in;
     in_xfer->callback = in_xfer_done;
     in_xfer->context = (void *)(intptr_t)instance;
-    in_xfer->num_bytes = (int)in_xfer->data_buffer_size;
-    usb_host_transfer_submit(in_xfer);
+    in_xfer->num_bytes = ep_in_mps;
+    esp_err_t err = usb_host_transfer_submit(in_xfer);
+    if (err != ESP_OK)
+    {
+        RG_LOGW("Xbox controller input unavailable: %s", esp_err_to_name(err));
+        handle_device_gone(dev_hdl);
+        return;
+    }
 
     send_power_on(instance);
 
@@ -329,6 +344,7 @@ static void handle_device_gone(usb_device_handle_t dev_hdl)
     xinput_device_t *dev = &devs[instance];
 
     portENTER_CRITICAL(&lock);
+    dev->connected = false;
     buttons[instance] = 0;
     report_len[instance] = 0;
     portEXIT_CRITICAL(&lock);
@@ -337,7 +353,6 @@ static void handle_device_gone(usb_device_handle_t dev_hdl)
     usb_host_transfer_free(dev->out_xfer);
     usb_host_interface_release(client_handle, dev->dev_hdl, dev->iface_num);
     usb_host_device_close(client_handle, dev->dev_hdl);
-    memset(dev, 0, sizeof(*dev));
     RG_LOGI("Xbox controller disconnected (instance=%d)", instance);
 }
 
@@ -358,16 +373,10 @@ static void xinput_task(void *arg)
     vTaskDelete(NULL);
 }
 
-void rg_usb_xinput_init(void)
+bool rg_usb_xinput_init(void)
 {
     if (task_running)
-        return;
-
-    if (!rg_usb_host_acquire())
-    {
-        RG_LOGE("USB host library unavailable");
-        return;
-    }
+        return true;
 
     const usb_host_client_config_t config = {
         .is_synchronous = false,
@@ -378,14 +387,21 @@ void rg_usb_xinput_init(void)
     if (usb_host_client_register(&config, &client_handle) != ESP_OK)
     {
         RG_LOGE("Unable to register Xbox controller USB client");
-        rg_usb_host_release();
-        return;
+        return false;
     }
 
     task_running = true;
-    xTaskCreatePinnedToCore(xinput_task, "usb_xinput", 4096, NULL,
-                            RG_TASK_PRIORITY_7, NULL, RG_TASK_AFFINITY_IO);
+    if (xTaskCreatePinnedToCore(xinput_task, "usb_xinput", 4096, NULL,
+                                RG_TASK_PRIORITY_7, NULL, RG_TASK_AFFINITY_IO) != pdPASS)
+    {
+        RG_LOGE("Unable to create USB Xbox input task");
+        task_running = false;
+        usb_host_client_deregister(client_handle);
+        client_handle = NULL;
+        return false;
+    }
     RG_LOGI("USB Xbox controller host ready (input %s)", xinput_enabled ? "enabled" : "disabled");
+    return true;
 }
 
 void rg_usb_xinput_deinit(void)
@@ -537,7 +553,7 @@ void rg_usb_xinput_source_name(uint32_t source, char *out, size_t out_size)
 
 #else
 
-void rg_usb_xinput_init(void) {}
+bool rg_usb_xinput_init(void) { return false; }
 void rg_usb_xinput_deinit(void) {}
 void rg_usb_xinput_load_settings(void) {}
 uint32_t rg_usb_xinput_get_gamepad_state(int instance) { (void)instance; return 0; }
