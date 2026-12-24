@@ -13,6 +13,7 @@ STUBS = r'''
 #include <stdio.h>
 #include <string.h>
 #define ESP_OK 0
+#define ESP_ERR_NO_MEM 0x101
 #define pdPASS 1
 #define ESP_INTR_FLAG_LEVEL1 1
 #define RG_TASK_PRIORITY_7 7
@@ -113,8 +114,26 @@ static int xTaskCreatePinnedToCore(void (*task)(void *), const char *name, int s
     return 0;
 }
 static void vTaskDelete(void *task) { assert(task == NULL); ++deletes; }
+typedef void *hid_host_device_handle_t;
+typedef struct { int unused; } hid_host_device_config_t;
+static bool hid_running;
+static int open_attempts, open_failures, open_error;
+static esp_err_t hid_host_device_open(hid_host_device_handle_t handle, const hid_host_device_config_t *config) {
+    assert(handle && config);
+    return ++open_attempts <= open_failures ? open_error : ESP_OK;
+}
 '''
 RUN = r'''
+static void check_hid_open(int failures, int error, bool success, int attempts) {
+    const hid_host_device_config_t config = {0};
+    hid_running = true;
+    open_failures = failures;
+    open_error = error;
+    open_attempts = 0;
+    now = 0;
+    assert(open_hid_interface((void *)1, &config) == success);
+    assert(open_attempts == attempts && now == (attempts - 1) * 25000);
+}
 static void service_delay(int ticks) {
     now += ticks * 1000;
     if (port_state == PORT_STOP) update_root_port();
@@ -147,6 +166,10 @@ static void run(int install_result, int power_result, bool stuck, const char *ex
     assert(strcmp(calls, expected) == 0);
 }
 int main(void) {
+    check_hid_open(0, ESP_ERR_NO_MEM, true, 1);
+    check_hid_open(1, ESP_ERR_NO_MEM, true, 2);
+    check_hid_open(3, ESP_ERR_NO_MEM, false, 3);
+    check_hid_open(1, -1, false, 1);
     usb_device_handle_t device = (void *)3;
     assert(__wrap_usb_host_device_open((void *)1, 6, &device) != ESP_OK && device == NULL);
     assert(__wrap_usb_host_device_open((void *)1, 7, &device) == ESP_OK && device == (void *)2);
@@ -197,6 +220,8 @@ def main():
     args = parser.parse_args()
     compiler = [args.cc] + (['cc'] if Path(args.cc).stem.lower() == 'zig' else [])
     source = (ROOT / 'components/retro-go/rg_usb_host.c').read_text()
+    hid = (ROOT / 'components/retro-go/rg_usb_hid.c').read_text()
+    open_interface = hid[hid.index('static bool open_hid_interface('):hid.index('static void hid_device_task(')]
     task = source[source.index('static bool init_done;'):source.rindex('\n#endif')]
     dispatch = source[source.index('esp_err_t __real_usb_host_device_open('):source.index('\n#endif\n\n#if defined(ESP_PLATFORM) && (defined')]
     reset = source[source.index('static void configure_p4_host('):
@@ -205,7 +230,7 @@ def main():
         work = Path(directory)
         harness, executable = work / 'host.c', work / 'host.exe'
         for target in ('esp32-p4-n16r32-st7796', 'esp32-p4-n16r32-ili9341', 'esp32-p4x-n16r32-st7796', None):
-            harness.write_text(STUBS + (reset if target else '') + dispatch + task + RUN)
+            harness.write_text(STUBS + (reset if target else '') + dispatch + task + open_interface + RUN)
             defines = []
             if target:
                 config = ROOT / 'components/retro-go/targets' / target / 'config.h'

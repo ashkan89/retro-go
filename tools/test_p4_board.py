@@ -197,6 +197,7 @@ def check_target(target):
     assert 'CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in settings, target
     assert 'CONFIG_ESP32P4_REV_MIN_100=y' in sdk
     assert 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' in sdk
+    assert 'CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y' in settings, target
     assert 'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y' in sdk
     assert 'CONFIG_ESP_HOSTED_SDIO_1_BIT_BUS=y' in sdk
     pins = {}
@@ -239,6 +240,7 @@ def check_p4x_target(target, compiler):
     sdk = (ROOT / 'components/retro-go/targets' / target / 'sdkconfig').read_text()
     settings = dict(re.findall(r'^(CONFIG_\w+)=(.+)$', sdk, re.M))
     for option in ('ESP32P4_REV_MIN_301', 'ESP_DEFAULT_CPU_FREQ_MHZ_400', 'SPIRAM_SPEED_250M', 'I2S_ISR_IRAM_SAFE',
+                   'USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM',
                    'SLAVE_IDF_TARGET_ESP32C61', 'ESP_HOSTED_CP_TARGET_ESP32C61',
                    'ESP_HOSTED_SDIO_SLOT_1', 'ESP_HOSTED_SDIO_4_BIT_BUS',
                    'ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH'):

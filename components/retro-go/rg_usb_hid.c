@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -366,6 +367,32 @@ static void driver_callback(hid_host_device_handle_t handle, hid_host_driver_eve
         xQueueSend(hid_event_queue, &queued, 0);
 }
 
+static bool open_hid_interface(hid_host_device_handle_t handle, const hid_host_device_config_t *config)
+{
+    // A boot-attached controller can arrive while the emulator allocates its
+    // first frame. Retry only transient allocation failures on the worker.
+    for (int attempt = 0; attempt < 3 && hid_running; ++attempt)
+    {
+        if (attempt)
+        {
+            rg_task_delay(25);
+            if (!hid_running)
+                return false;
+        }
+        esp_err_t err = hid_host_device_open(handle, config);
+        if (err != ESP_ERR_NO_MEM)
+            return err == ESP_OK;
+    }
+    if (hid_running)
+    {
+        RG_LOGE("USB HID allocation failed, free internal=%u, largest DMA block=%u, free PSRAM=%u",
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    }
+    return false;
+}
+
 static void hid_device_task(void *arg)
 {
     (void)arg;
@@ -400,7 +427,7 @@ static void hid_device_task(void *arg)
             .callback = interface_callback,
             .callback_arg = NULL,
         };
-        if (hid_host_device_open(event.handle, &config) != ESP_OK)
+        if (!open_hid_interface(event.handle, &config))
             continue;
         if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE)
         {
