@@ -222,8 +222,12 @@ static bool IRAM_ATTR i2s_refill_on_sent(i2s_chan_handle_t handle, i2s_event_dat
     __atomic_fetch_add(&state.dma_write_us, (uint32_t)esp_timer_get_time() - now, __ATOMIC_RELAXED);
 
     BaseType_t wake = pdFALSE;
-    if (copied)
+    const uint32_t needed = __atomic_load_n(&state.stream.space_needed, __ATOMIC_SEQ_CST);
+    if (copied && needed && stream_space(&state.stream) >= needed)
+    {
+        __atomic_store_n(&state.stream.space_needed, 0, __ATOMIC_RELAXED);
         xSemaphoreGiveFromISR(state.queue_space, &wake);
+    }
     return wake == pdTRUE;
 }
 #endif
@@ -405,7 +409,7 @@ static void close_output_on_core(void *arg)
 }
 
 #if RG_I2S_PIN_IRQ
-// Allocate the I2S DMA interrupt on the writer's core, away from the emulator.
+// Allocate the I2S DMA interrupt on the configured core.
 typedef struct
 {
     int sample_rate;
@@ -689,6 +693,7 @@ static void reset_dma_stream(void)
     // Called before enable or with the channel stopped on its interrupt core.
     __atomic_store_n(&state.stream.read, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&state.stream.write, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&state.stream.space_needed, 0, __ATOMIC_RELAXED);
     state.stream.buffering = true;
     state.stream.played = false;
     state.stream.buffer_wait = 0;
@@ -1024,19 +1029,28 @@ static bool wait_for_queue_space(void)
     return ready;
 }
 
-static bool write_dma(const rg_audio_frame_t *frames, size_t count)
-{
 #if RG_AUDIO_I2S_DMA_REFILL
-    if (!state.i2s_started)
-        return false;
-    for (size_t submitted = 0; submitted < count;)
+static bool reserve_stream_space(size_t count)
+{
+    while (stream_space(&state.stream) < count)
     {
-        const size_t copied = stream_enqueue(&state.stream, frames + submitted, count - submitted);
-        submitted += copied;
-        if (!copied && !wait_for_queue_space())
+        // Publish the request before rechecking the read cursor. An EOF
+        // racing this check either frees enough space or sees the request.
+        __atomic_store_n(&state.stream.space_needed, count, __ATOMIC_SEQ_CST);
+        const bool ready = stream_space(&state.stream) >= count || wait_for_queue_space();
+        __atomic_store_n(&state.stream.space_needed, 0, __ATOMIC_SEQ_CST);
+        if (!ready)
             return false;
     }
     return true;
+}
+#endif
+
+static bool write_dma(const rg_audio_frame_t *frames, size_t count)
+{
+#if RG_AUDIO_I2S_DMA_REFILL
+    // The sole producer already reserved space for this entire submission.
+    return stream_enqueue(&state.stream, frames, count) == count;
 #else
     const int64_t start = rg_system_timer();
 #if CONFIG_IDF_TARGET_ESP32P4 && (RG_AUDIO_TIMING_DIAGNOSTICS || defined(RG_AUDIO_TIMING_PROFILE))
@@ -1127,15 +1141,16 @@ static bool write_frames(const rg_audio_frame_t *frames, size_t count)
 
     for (size_t i = 0; i < count; ++i)
     {
-        int left = ((int32_t)frames[i].left * volume) / 100;
-        int right = ((int32_t)frames[i].right * volume) / 100;
 #if RG_AUDIO_VOLUME_RAMP_MS
-        if (state.ramp_remaining && !--state.ramp_remaining)
-            state.ramp_gain = state.ramp_target;
-        else if (state.ramp_remaining)
-            state.ramp_gain += state.ramp_step;
-        left = (int32_t)frames[i].left * state.ramp_gain / 25600;
-        right = (int32_t)frames[i].right * state.ramp_gain / 25600;
+        if (state.ramp_remaining)
+        {
+            state.ramp_gain = --state.ramp_remaining ? state.ramp_gain + state.ramp_step : target;
+        }
+        int left = (int32_t)frames[i].left * state.ramp_gain / 25600;
+        int right = (int32_t)frames[i].right * state.ramp_gain / 25600;
+#else
+        int left = (int32_t)frames[i].left * volume / 100;
+        int right = (int32_t)frames[i].right * volume / 100;
 #endif
 
     #if RG_AUDIO_USE_INT_DAC
@@ -1192,9 +1207,19 @@ static bool write_frames(const rg_audio_frame_t *frames, size_t count)
 static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 {
 #if RG_AUDIO_I2S_DMA_REFILL
-    // Prepare gain and channel samples in task context. The EOF handler only
-    // moves already mixed PCM between internal SRAM buffers.
-    if (write_frames(frames, count))
+    // Pace once per submission, even when gain processing splits a frame
+    // into multiple DMA blocks. Leave room for the next EOF on large writes.
+    if (!state.i2s_started)
+        return false;
+    while (count)
+    {
+        const size_t batch = RG_MIN(count, RG_AUDIO_QUEUE_LENGTH - DMA_BUFFER_LEN);
+        if (!reserve_stream_space(batch) || !write_frames(frames, batch))
+            break;
+        frames += batch;
+        count -= batch;
+    }
+    if (!count)
         return true;
     __atomic_fetch_add(&state.write_errors, 1, __ATOMIC_RELAXED);
     return false;

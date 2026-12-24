@@ -256,7 +256,8 @@ def check_p4x_target(target, compiler):
     ).stdout
     macros = dict(re.findall(r'^#define (\w+) (.+)$', config, re.M))
     assert macros['RG_TARGET_NAME'] == f'"{target.upper()}"'
-    assert macros['RG_AUDIO_DMA_BUFFER_COUNT'] == '6'
+    assert macros['RG_AUDIO_DMA_BUFFER_COUNT'] == '8'
+    assert macros['RG_AUDIO_DMA_BUFFER_LENGTH'] == '128'
     assert macros['RG_AUDIO_I2S_DMA_REFILL'] == '1'
     assert macros['RG_TASK_AFFINITY_AUDIO_IRQ'] == macros['RG_TASK_AFFINITY_MAIN'] == '0'
     assert macros['RG_TASK_AFFINITY_DISPLAY'] == 'RG_TASK_AFFINITY_IO' and macros['RG_TASK_AFFINITY_IO'] == '1'
