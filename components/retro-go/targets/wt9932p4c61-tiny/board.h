@@ -8,7 +8,6 @@
 #define RG_TASK_AFFINITY_MAIN       0
 #define RG_TASK_AFFINITY_IO         1
 #define RG_TASK_AFFINITY_AUDIO      1
-#define RG_TASK_AFFINITY_AUDIO_IRQ  0
 #define RG_TASK_AFFINITY_SYSTEM     -1
 
 // J11 uses native slot 0. LDO4 powers the signal pull-ups and P4 I/O bank.
@@ -37,8 +36,8 @@
 #define RG_AUDIO_DMA_BUFFER_COUNT   8
 #define RG_AUDIO_DMA_BUFFER_LENGTH  128  // 4 ms at 32 kHz
 #define RG_AUDIO_QUEUE_LENGTH       2048
+#define RG_AUDIO_I2S_INTR_FLAGS     ESP_INTR_FLAG_LEVEL2
 #define RG_AUDIO_VOLUME_RAMP_MS     5
-#define RG_AUDIO_I2S_DMA_REFILL      1
 
 #define RG_GPIO_SND_I2S_BCK         GPIO_NUM_20
 #define RG_GPIO_SND_I2S_WS          GPIO_NUM_21
@@ -51,8 +50,6 @@
 #define RG_GPIO_LCD_BCKL            GPIO_NUM_33
 
 #if RG_SCREEN_DRIVER == 2
-// The SPI driver sets its IRQ affinity directly. LCD_CAM allocates on the calling core.
-#define RG_LCD_INIT_ON_DISPLAY_CORE 1
 // 8080 data pins D0 through D15. Use USB HID/XInput for controls.
 #define RG_GPIO_LCD_DATA {\
     GPIO_NUM_3,  GPIO_NUM_4,  GPIO_NUM_5,  GPIO_NUM_6, \
