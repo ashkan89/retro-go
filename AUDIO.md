@@ -2,12 +2,17 @@
 
 All ESP32 emulators feed signed 16-bit stereo frames to `rg_audio_submit()`.
 That service selects the output and applies the saved speaker/headphone volume.
-The shared I2S driver copies samples into an internal-RAM queue; a priority-9
-task on the audio core scales them and writes them to I2S DMA. Display scaling
-and SPI completion tasks run at priorities 6 and 7 on the same core. The
-ESP32-S3 DIY configurations put emulator execution on core 0 and audio/display
-tasks on core 1. The speaker amplifier and optional headphone DAC share the
-same I2S clock/data bus; emulator selection does not change the physical wiring.
+The shared I2S driver keeps its queue in internal RAM. The ESP32-S3 handheld
+and ESP32-P4 targets use an IRAM-safe standard-I2S EOF callback to refill DMA
+directly on core 0, while display work runs on core 1. Other targets use a
+priority-9 audio task to scale samples and write them to I2S DMA. Display
+scaling and SPI completion tasks run at priorities 6 and 7 on the display core.
+The speaker amplifier and optional headphone DAC share the same I2S clock/data
+bus; emulator selection does not change the physical wiring.
+
+The DMA-refill profiles require `CONFIG_I2S_ISR_IRAM_SAFE=y`. Their I2S
+interrupt affinity is set to core 0 with an explicit level-2 interrupt priority
+so refill can preempt the emulator instead of contending with display work.
 
 ## Audio delivery by emulator
 

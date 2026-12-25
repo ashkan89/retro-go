@@ -8,6 +8,7 @@
 #define RG_TASK_AFFINITY_MAIN      0
 #define RG_TASK_AFFINITY_IO        1
 #define RG_TASK_AFFINITY_AUDIO     1
+#define RG_TASK_AFFINITY_AUDIO_IRQ 0
 #define RG_TASK_AFFINITY_SYSTEM    -1
 
 // Storage
@@ -18,6 +19,9 @@
 // Audio
 #define RG_AUDIO_USE_INT_DAC        0
 #define RG_AUDIO_USE_EXT_DAC        1
+#define RG_AUDIO_I2S_DMA_REFILL     1
+#define RG_AUDIO_QUEUE_LENGTH       2048
+#define RG_AUDIO_I2S_INTR_FLAGS     ESP_INTR_FLAG_LEVEL2
 #define RG_AUDIO_USE_HEADPHONE_JACK 1   // Headphone DAC shares the I2S bus with the speaker amp
 #define RG_AUDIO_DMA_BUFFER_COUNT   8   // 48 ms reserve at 32 kHz absorbs heavy render spikes
 #define RG_AUDIO_DMA_BUFFER_LENGTH  192

@@ -57,9 +57,9 @@ static inline __attribute__((always_inline)) size_t stream_refill(i2s_dma_stream
     // After a gap, a single game frame can arrive well before the next
     // one. Rebuild a little headroom to avoid repeatedly starving on
     // alternating long and short frames. Bound the delay for short sounds.
-    const bool recovering = stream->played && available > 2 * frames;
-    const size_t threshold = recovering ? 6 * frames : 2 * frames;
-    const unsigned max_wait = recovering ? 4 : 2;
+    const bool recovering = stream->played;
+    const size_t threshold = 2 * frames;
+    const unsigned max_wait = recovering ? 2 : 1;
     if (!stream->buffering || available >= threshold || (available && ++stream->buffer_wait >= max_wait))
     {
         stream->buffer_wait = 0;

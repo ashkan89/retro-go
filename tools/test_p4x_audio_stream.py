@@ -1,4 +1,4 @@
-"""Run the production P4X DMA refill callback with a simulated I2S clock."""
+"""Run the production I2S DMA refill callback with a simulated clock."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -184,19 +184,21 @@ int main(void) {
     eof(128);
     assert(consumed == produced && wakes == 0 && state.dma_late_events == 1);
 
-    // The first frame after a gap arrives early. The next one takes 28 ms.
-    // Refill must build enough headroom to avoid a second gap.
+    // After one underrun, one game frame is enough recovery headroom. Don't
+    // wait for multiple game frames before resuming playback.
     reset(0);
     submit(256, 256);
     eof(128);
     eof(128);
     eof(0);
+    assert(state.dma_gap_events == 1);
     submit(533, 533);
-    for (unsigned block = 0; block < 3; ++block) eof(0);
     for (unsigned block = 0; block < 4; ++block) eof(128);
     submit(534, 534);
     for (unsigned block = 0; block < 4; ++block) eof(128);
-    assert(state.dma_gap_events == 1 && state.dma_silence_frames == 512);
+    eof(43);
+    eof(0);
+    assert(state.dma_gap_events == 1 && state.dma_silence_frames == 341);
 
     reset(0);
     submit(240, 240);
