@@ -77,6 +77,7 @@ bool I_AnySoundStillPlaying(void);
 // Updates the volume, separation,
 //  and pitch of a sound channel.
 void I_UpdateSoundParams(int handle, int vol, int sep, int pitch);
+void I_SetSfxVolume(int volume);
 
 //
 //  MUSIC I/O

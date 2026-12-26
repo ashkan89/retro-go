@@ -433,6 +433,7 @@ void S_SetMusicVolume(int volume)
 void S_SetSfxVolume(int volume)
 {
   snd_SfxVolume = MIN(MAX(volume, 0), 15);
+  I_SetSfxVolume(snd_SfxVolume);
 }
 
 

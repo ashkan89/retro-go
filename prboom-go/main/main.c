@@ -47,7 +47,7 @@
 
 #define AUDIO_SAMPLE_RATE 22050
 
-#define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / TICRATE + 1)
+#define AUDIO_BUFFER_LENGTH 256
 #define NUM_MIX_CHANNELS 8
 
 static rg_surface_t *update;
@@ -80,6 +80,9 @@ static const doom_sfx_t *sfx[NUMSFX];
 static rg_audio_sample_t mixbuffer[AUDIO_BUFFER_LENGTH];
 static const music_player_t *music_player = &opl_synth_player;
 static bool musicPlaying = false;
+static rg_mutex_t *soundLock;
+static bool soundRunning;
+static int mixSfxVolume, mixMusicVolume;
 
 // TO DO: Detect when menu is open so we can send better keys.
 
@@ -229,9 +232,10 @@ int I_StartSound(int sfxid, int channel, int vol, int sep, int pitch, int priori
     int slot = 0;
 
     // Unknown sound
-    if (!sfx[sfxid])
+    if (!soundLock || !sfx[sfxid])
         return -1;
 
+    rg_mutex_take(soundLock, -1);
     // These sound are played only once at a time. Stop any running ones.
     if (sfxid == sfx_sawup || sfxid == sfx_sawidl || sfxid == sfx_sawful
         || sfxid == sfx_sawhit || sfxid == sfx_stnmov || sfxid == sfx_pistol)
@@ -262,14 +266,20 @@ int I_StartSound(int sfxid, int channel, int vol, int sep, int pitch, int priori
     chan->sfx = sfx[sfxid];
     chan->factor = (float)chan->sfx->samplerate / snd_samplerate;
     chan->pos = 0;
+    chan->starttic = gametic;
+    rg_mutex_give(soundLock);
 
     return slot;
 }
 
 void I_StopSound(int handle)
 {
-    if (handle < NUM_MIX_CHANNELS)
+    if (soundLock && handle >= 0 && handle < NUM_MIX_CHANNELS)
+    {
+        rg_mutex_take(soundLock, -1);
         channels[handle].sfx = NULL;
+        rg_mutex_give(soundLock);
+    }
 }
 
 bool I_SoundIsPlaying(int handle)
@@ -278,7 +288,7 @@ bool I_SoundIsPlaying(int handle)
     return false;
 }
 
-bool I_AnySoundStillPlaying(void)
+static bool has_active_channels(void)
 {
     for (int i = 0; i < NUM_MIX_CHANNELS; i++)
         if (channels[i].sfx)
@@ -286,12 +296,30 @@ bool I_AnySoundStillPlaying(void)
     return false;
 }
 
+bool I_AnySoundStillPlaying(void)
+{
+    if (!soundLock)
+        return false;
+    rg_mutex_take(soundLock, -1);
+    const bool playing = has_active_channels();
+    rg_mutex_give(soundLock);
+    return playing;
+}
+
 static void soundTask(void *arg)
 {
     while (1)
     {
-        bool haveMusic = snd_MusicVolume > 0 && musicPlaying;
-        bool haveSFX = snd_SfxVolume > 0 && I_AnySoundStillPlaying();
+        // Keep channel and OPL state stable during a mix. Never hold this
+        // mutex while waiting for the I2S queue to drain.
+        rg_mutex_take(soundLock, -1);
+        if (!soundRunning)
+        {
+            rg_mutex_give(soundLock);
+            return;
+        }
+        bool haveMusic = mixMusicVolume > 0 && musicPlaying;
+        bool haveSFX = mixSfxVolume > 0 && has_active_channels();
 
         if (haveMusic)
         {
@@ -327,8 +355,8 @@ static void soundTask(void *arg)
                     }
                 }
 
-                totalSample <<= 7;
-                totalSample /= (16 - snd_SfxVolume);
+                totalSample *= 128;
+                totalSample /= (16 - mixSfxVolume);
 
                 if (haveMusic)
                 {
@@ -354,12 +382,15 @@ static void soundTask(void *arg)
             memset(mixbuffer, 0, sizeof(mixbuffer));
         }
 
+        rg_mutex_give(soundLock);
         rg_audio_submit(mixbuffer, AUDIO_BUFFER_LENGTH);
     }
 }
 
 void I_InitSound(void)
 {
+    soundLock = rg_mutex_create();
+    RG_ASSERT(soundLock, "Unable to allocate Doom audio mutex");
     for (int i = 1; i < NUMSFX; i++)
     {
         if (S_sfx[i].lumpnum != -1)
@@ -367,45 +398,64 @@ void I_InitSound(void)
     }
 
     music_player->init(snd_samplerate);
-    music_player->setvolume(snd_MusicVolume);
+    mixSfxVolume = snd_SfxVolume;
+    mixMusicVolume = snd_MusicVolume;
+    music_player->setvolume(mixMusicVolume);
 
-    // Keep software mixing below the I2S writer but above render/USB work.
-    // rg_audio_submit blocks only when the bounded real-time queue is full.
+    soundRunning = true;
     rg_task_create("doom_sound", &soundTask, NULL, 2048, RG_TASK_PRIORITY_8, RG_TASK_AFFINITY_AUDIO);
 }
 
 void I_ShutdownSound(void)
 {
-    music_player->shutdown();
+    if (!soundLock)
+        return;
+    rg_mutex_take(soundLock, -1);
+    if (soundRunning)
+    {
+        soundRunning = false;
+        music_player->shutdown();
+    }
+    rg_mutex_give(soundLock);
 }
 
 void I_PlaySong(int handle, int looping)
 {
+    rg_mutex_take(soundLock, -1);
     music_player->play((void *)handle, looping);
     musicPlaying = true;
+    rg_mutex_give(soundLock);
 }
 
 void I_PauseSong(int handle)
 {
+    rg_mutex_take(soundLock, -1);
     music_player->pause();
     musicPlaying = false;
+    rg_mutex_give(soundLock);
 }
 
 void I_ResumeSong(int handle)
 {
+    rg_mutex_take(soundLock, -1);
     music_player->resume();
     musicPlaying = true;
+    rg_mutex_give(soundLock);
 }
 
 void I_StopSong(int handle)
 {
+    rg_mutex_take(soundLock, -1);
     music_player->stop();
     musicPlaying = false;
+    rg_mutex_give(soundLock);
 }
 
 void I_UnRegisterSong(int handle)
 {
+    rg_mutex_take(soundLock, -1);
     music_player->unregistersong((void *)handle);
+    rg_mutex_give(soundLock);
 }
 
 int I_RegisterSong(const void *data, size_t len)
@@ -426,7 +476,21 @@ int I_RegisterSong(const void *data, size_t len)
 
 void I_SetMusicVolume(int volume)
 {
+    if (!soundLock)
+        return;
+    rg_mutex_take(soundLock, -1);
+    mixMusicVolume = volume;
     music_player->setvolume(volume);
+    rg_mutex_give(soundLock);
+}
+
+void I_SetSfxVolume(int volume)
+{
+    if (!soundLock)
+        return;
+    rg_mutex_take(soundLock, -1);
+    mixSfxVolume = volume;
+    rg_mutex_give(soundLock);
 }
 
 void I_StartTic(void)
@@ -518,6 +582,7 @@ static void event_handler(int event, void *arg)
 {
     if (event == RG_EVENT_SHUTDOWN)
     {
+        I_ShutdownSound();
         // DOOM fully fills the internal heap and this causes some shutdown
         // steps to fail so we try to free everything!
         Z_FreeTags(0, PU_MAX);

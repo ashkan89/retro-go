@@ -121,9 +121,10 @@ void rg_audio_init(int sampleRate)
     if (!audio.lock)
     {
         audio.lock = rg_mutex_create();
-        RELEASE_DEVICE();
+        RG_ASSERT(audio.lock, "Unable to allocate the audio device mutex");
     }
-    ACQUIRE_DEVICE(1000);
+    if (!ACQUIRE_DEVICE(-1))
+        return;
 
     char *driver_name = rg_settings_get_string(NS_GLOBAL, SETTING_DRIVER, "DEFAULT");
     int device = rg_settings_get_number(NS_GLOBAL, SETTING_DEVICE, 0);

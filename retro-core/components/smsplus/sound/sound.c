@@ -28,7 +28,10 @@ snd_t snd;
 // static int16 **fm_buffer;
 static int16 **psg_buffer;
 static int lines_per_frame;
+static int sample_remainder;
 static int samples_per_line;
+static int extra_samples;
+static int line_phase;
 
 
 int sound_init(void)
@@ -75,16 +78,17 @@ int sound_init(void)
   // if(!snd.mixer_callback)
   //   snd.mixer_callback = sound_mixer_callback;
 
-  /* Calculate number of samples generated per frame */
-  snd.sample_count = (snd.sample_rate / snd.fps) + 1;
-  snd.buffer_size = snd.sample_count * 2;
+  /* Allocate for the longest frame. The actual count varies at 60 Hz. */
+  snd.sample_count = snd.sample_rate / snd.fps;
+  snd.buffer_size = ((snd.sample_rate + snd.fps - 1) / snd.fps) * sizeof(int16);
   MESSAGE_INFO("sample_count=%d fps=%d (actual=%f)\n", snd.sample_count, snd.fps, (float)snd.sample_rate / snd.fps);
 
   /* Prepare incremental info */
   snd.done_so_far = 0;
   snd.flushed_so_far = 0;
   lines_per_frame = (sms.display == DISPLAY_NTSC) ? 262 : 313;
-  samples_per_line = snd.sample_count / lines_per_frame;
+  sample_remainder = 0;
+  line_phase = 0;
 
   /* Allocate emulated sound streams */
   for(i = 0; i < STREAM_MAX; i++)
@@ -172,6 +176,10 @@ void sound_reset(void)
 
   /* Reset SN76489 emulator */
   SN76489_Reset(0);
+  sample_remainder = 0;
+  line_phase = 0;
+  snd.done_so_far = 0;
+  snd.flushed_so_far = 0;
 
 #if 0
   /* Reset YM2413 emulator */
@@ -182,71 +190,43 @@ void sound_reset(void)
 
 void sound_update(int line)
 {
-  int16 *psg[2];
-  // int16 *fm[2];
-
   if(!snd.enabled)
     return;
 
-  /* Finish buffers at end of frame */
-  if(line == lines_per_frame - 1)
+  if(line == 0)
   {
-    psg[0] = psg_buffer[0] + snd.done_so_far;
-    psg[1] = psg_buffer[1] + snd.done_so_far;
-    // fm[0]  = fm_buffer[0] + snd.done_so_far;
-    // fm[1]  = fm_buffer[1] + snd.done_so_far;
-
-    /* Generate SN76489 sample data */
-    SN76489_Update(0, psg, snd.sample_count - snd.done_so_far);
-
-#if 0
-    /* Generate YM2413 sample data */
-    FM_Update(fm, snd.sample_count - snd.done_so_far);
-#endif
-
-    /* Mix streams into output buffer */
-    if (snd.mixer_callback)
-      snd.mixer_callback(snd.stream, snd.output, snd.sample_count);
-
-    /* Hand off whatever this frame hasn't flushed yet, then reset for the
-     * next frame. Spreading flushes throughout the frame (see the "tiny
-     * bit" branch below) means a slow scanline late in the frame no longer
-     * delays audio that was already generated earlier in the same frame. */
-    if (snd.sample_count > snd.flushed_so_far)
-      sms_audio_flush(psg_buffer[0] + snd.flushed_so_far, psg_buffer[1] + snd.flushed_so_far,
-                       snd.sample_count - snd.flushed_so_far);
-
-    /* Reset */
+    sample_remainder += snd.sample_rate;
+    snd.sample_count = sample_remainder / snd.fps;
+    sample_remainder %= snd.fps;
+    samples_per_line = snd.sample_count / lines_per_frame;
+    extra_samples = snd.sample_count % lines_per_frame;
+    line_phase = 0;
     snd.done_so_far = 0;
     snd.flushed_so_far = 0;
   }
-  else
+
+  /* Distribute fractional samples across the scanlines so PSG register
+   * changes affect the right samples, including the last line. */
+  int count = samples_per_line;
+  line_phase += extra_samples;
+  if (line_phase >= lines_per_frame)
   {
-    /* Do a tiny bit */
-    psg[0] = psg_buffer[0] + snd.done_so_far;
-    psg[1] = psg_buffer[1] + snd.done_so_far;
-    // fm[0]  = fm_buffer[0] + snd.done_so_far;
-    // fm[1]  = fm_buffer[1] + snd.done_so_far;
-
-    /* Generate SN76489 sample data */
-    SN76489_Update(0, psg, samples_per_line);
-
-#if 0
-    /* Generate YM2413 sample data */
-    FM_Update(fm, samples_per_line);
-#endif
-
-    /* Sum total */
-    snd.done_so_far += samples_per_line;
-
-    /* Flush in quarter-frame chunks as soon as they're ready. */
-    int pending = snd.done_so_far - snd.flushed_so_far;
-    if (pending >= snd.sample_count / 4)
-    {
-      sms_audio_flush(psg_buffer[0] + snd.flushed_so_far, psg_buffer[1] + snd.flushed_so_far, pending);
-      snd.flushed_so_far = snd.done_so_far;
-    }
+    line_phase -= lines_per_frame;
+    count++;
   }
+  int16 *psg[2] = {psg_buffer[0] + snd.done_so_far, psg_buffer[1] + snd.done_so_far};
+  SN76489_Update(0, psg, count);
+  snd.done_so_far += count;
+
+  const int pending = snd.done_so_far - snd.flushed_so_far;
+  if (pending && (pending >= snd.sample_count / 4 || line == lines_per_frame - 1))
+  {
+    sms_audio_flush(psg_buffer[0] + snd.flushed_so_far, psg_buffer[1] + snd.flushed_so_far, pending);
+    snd.flushed_so_far = snd.done_so_far;
+  }
+
+  if (line == lines_per_frame - 1 && snd.mixer_callback)
+    snd.mixer_callback(snd.stream, snd.output, snd.sample_count);
 }
 
 /* Generic FM+PSG stereo mixer callback */

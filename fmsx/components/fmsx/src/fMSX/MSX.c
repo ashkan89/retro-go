@@ -2158,8 +2158,13 @@ word LoopZ80(Z80 *R)
   /* Every few scanlines, update sound */
   if(!(ScanLine&0x07))
   {
-    /* Compute number of microseconds */
-    J = (int)(1000000L*(CPU_HPERIOD<<3)/CPU_CLOCK);
+    /* The final group has six NTSC or one PAL scanline. Carry fractional
+     * microseconds so the sound clock stays aligned with the CPU clock. */
+    static unsigned int sound_remainder;
+    const unsigned int lines = ScanLine ? 8 : (PALVideo ? 1 : 6);
+    sound_remainder += 1000000U * CPU_HPERIOD * lines;
+    J = sound_remainder / CPU_CLOCK;
+    sound_remainder %= CPU_CLOCK;
 
     /* Update AY8910 state */
     Loop8910(&PSG,J);

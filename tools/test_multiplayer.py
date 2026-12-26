@@ -184,10 +184,13 @@ static void check() {
     source += r'''
 namespace pce {
 enum {JOY_UP=1,JOY_DOWN=2,JOY_LEFT=4,JOY_RIGHT=8,JOY_A=16,JOY_B=32,JOY_RUN=64,JOY_SELECT=128};
-static bool emulationPaused;
+static int64_t frameStart;
+static uint32_t audioWaitStart;
+static int64_t rg_system_timer() { return 0; }
+static uint32_t rg_system_get_audio_wait_time() { return 0; }
 static void rg_gui_game_menu() {} static void rg_gui_options_menu() {}
 '''
-    source += section("retro-core/main/main_pce.c", "void osd_input_read", "static void audioTask")
+    source += section("retro-core/main/main_pce.c", "void osd_input_read", "void osd_audio")
     source += r'''
 static void check() {
     uint8_t pads[8]={}; states[0]=RG_KEY_UP|RG_KEY_A; states[1]=RG_KEY_LEFT|RG_KEY_B;

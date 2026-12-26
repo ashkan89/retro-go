@@ -50,10 +50,10 @@ __license__ = "GPLv3"
 #define SCREEN_WIDTH 320
 
 #define AUDIO_FREQ_DIVISOR 1009
-#define GWENESIS_AUDIO_BUFFER_LENGTH_NTSC 888
-#define GWENESIS_AUDIO_BUFFER_LENGTH_PAL 1056
-
-/* Audio buffer length */
+// Include the fractional sample carried over from the preceding frame.
+#define GWENESIS_AUDIO_BUFFER_LENGTH_PAL \
+    ((LINES_PER_FRAME_PAL * VDP_CYCLES_PER_LINE + AUDIO_FREQ_DIVISOR - 1) / AUDIO_FREQ_DIVISOR)
+extern int audio_frame_cycles;
 
 enum mapped_address
 {

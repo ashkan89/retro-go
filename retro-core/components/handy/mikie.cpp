@@ -3399,7 +3399,8 @@ inline void CMikie::UpdateSound(void)
    {
       gAudioBuffer[gAudioBufferPointer++] = sample_l;
       gAudioBuffer[gAudioBufferPointer++] = sample_r;
-      gAudioBufferPointer %= HANDY_AUDIO_BUFFER_LENGTH;
+      if (gAudioBufferPointer == HANDY_AUDIO_BUFFER_LENGTH)
+         lynx_audio_flush();
       gAudioLastUpdateCycle += HANDY_AUDIO_SAMPLE_PERIOD;
    }
 }

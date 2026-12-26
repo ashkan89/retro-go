@@ -289,9 +289,15 @@ void JustifierButtons(uint32_t *justifiers)
 static void S9xAudioCallback(void)
 {
     S9xFinalizeSamples();
-    size_t available_samples = S9xGetSampleCount();
-    S9xMixSamples((void *)audioBuffer, available_samples);
-    rg_audio_submit(audioBuffer, available_samples >> 1);
+    int available = S9xGetSampleCount() / 2;
+    while (available > 0)
+    {
+        const int count = RG_MIN(available, AUDIO_BUFFER_LENGTH);
+        if (!S9xMixSamples((int16_t *)audioBuffer, count * 2))
+            break;
+        rg_audio_submit(audioBuffer, count);
+        available -= count;
+    }
 }
 #else
 // Called once per scanline from cpuexec.c's HBlank-end event. Mixing and

@@ -8,6 +8,18 @@ extern "C" {
 #include <handy.h>
 
 static CSystem *lynx = NULL;
+static size_t audioFrames;
+
+void lynx_audio_flush()
+{
+    const size_t count = gAudioBufferPointer / 2;
+    if (count)
+    {
+        rg_audio_submit(reinterpret_cast<const rg_audio_frame_t *>(gAudioBuffer), count);
+        audioFrames += count;
+        gAudioBufferPointer = 0;
+    }
+}
 
 static int dpad_mapped_up;
 static int dpad_mapped_down;
@@ -215,7 +227,7 @@ extern "C" void lynx_main(void)
     }
 
     gPrimaryFrameBuffer = (UBYTE*)currentUpdate->data;
-    gAudioBuffer = new SWORD[AUDIO_BUFFER_LENGTH * 2];
+    gAudioBuffer = new SWORD[HANDY_AUDIO_BUFFER_LENGTH];
     gAudioEnabled = 1;
 
     if (app->bootFlags & RG_BOOT_RESUME)
@@ -257,13 +269,12 @@ extern "C" void lynx_main(void)
     	if (joystick & RG_KEY_SELECT) buttons |= BUTTON_OPT1;
 
         lynx->SetButtonData(buttons);
+        audioFrames = 0;
         lynx->UpdateFrame(drawFrame);
 
         // The APU block is complete at UpdateFrame return. Queue it before
         // display synchronization so a slow SPI transfer cannot starve I2S.
-        size_t audioFrames = gAudioBufferPointer / 2;
-        if (audioFrames)
-            rg_audio_submit((const rg_audio_frame_t *)gAudioBuffer, audioFrames);
+        lynx_audio_flush();
 
         if (drawFrame)
         {
@@ -289,6 +300,5 @@ extern "C" void lynx_main(void)
         {
             skipFrames--;
         }
-        gAudioBufferPointer = 0;
     }
 }

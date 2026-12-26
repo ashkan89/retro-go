@@ -206,14 +206,14 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
 /* SN76589 execution */
 extern int scan_line;
 void gwenesis_SN76489_run(int target) {
- 
-if ( sn76489_clock >= target) return;
+  if (target > audio_frame_cycles) target = audio_frame_cycles;
+  if (sn76489_clock >= target) return;
 
   int sn76489_prev_index = sn76489_index;
   sn76489_index += (target-sn76489_clock) / gwenesis_SN76489.divisor;
   if (sn76489_index > sn76489_prev_index) {
     gwenesis_SN76489_Update(gwenesis_sn76489_buffer + sn76489_prev_index, sn76489_index-sn76489_prev_index);
-    sn76489_clock = sn76489_index*gwenesis_SN76489.divisor;
+    sn76489_clock += (sn76489_index - sn76489_prev_index) * gwenesis_SN76489.divisor;
   } else {
     sn76489_index = sn76489_prev_index;
   }

@@ -315,7 +315,10 @@ void app_main(void)
     loaded = true;
     struct retro_system_av_info av;
     retro_get_system_av_info(&av);
-    rg_audio_set_sample_rate(av.timing.sample_rate);
+    // Keep the nominal rate in sync with the core and preserve speed and
+    // clock corrections applied by the system.
+    if (app->sampleRate != (int)av.timing.sample_rate)
+        rg_system_reinit((int)av.timing.sample_rate, NULL, NULL);
     rg_system_set_tick_rate((int)(av.timing.fps + 0.5));
     void *data = NULL;
     size_t size = 0, capacity = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);

@@ -105,7 +105,8 @@ typedef struct {
 	uint8_t balance;    // 5
 	uint8_t wave_index; // 6
 	uint8_t noise_ctrl; // 7
-	uint8_t pad0, pad1;
+	uint8_t dda_repeat;
+	int8_t dda_sample;
 
 	uint8_t wave_data[32];
 	uint8_t dda_data[256];

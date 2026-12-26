@@ -12,7 +12,8 @@
 #undef AUDIO_SAMPLE_RATE
 #define AUDIO_SAMPLE_RATE 22050
 
-static bool emulationPaused = false; // This should probably be a mutex
+static int64_t frameStart;
+static uint32_t audioWaitStart;
 static int overscan = false;
 static int skipFrames = 0;
 static bool drawFrame = true;
@@ -52,8 +53,6 @@ uint8_t *osd_gfx_framebuffer(int width, int height)
 
 void osd_vsync(void)
 {
-    static int64_t lasttime, prevtime;
-
     if (drawFrame)
     {
         slowFrame = !rg_display_sync(false);
@@ -61,41 +60,27 @@ void osd_vsync(void)
         currentUpdate = updates[currentUpdate == updates[0]];
     }
 
-    // See if we need to skip a frame to keep up
+    const int work = rg_system_get_frame_work(rg_system_timer() - frameStart, audioWaitStart);
+    // Let the audio clock pace emulation. A second timer would drift against
+    // the hardware sample clock and periodically starve the PCM queue.
+    const char *driver = rg_audio_get_driver();
+    if (!RG_AUDIO_FRAME_PACING || !driver || strcmp(driver, "i2s") != 0)
+    {
+        const int remaining = app->frameTime - (rg_system_timer() - frameStart);
+        if (remaining > 0)
+            rg_usleep(remaining);
+    }
+
     if (skipFrames == 0)
     {
-        skipFrames = rg_system_get_next_frameskip(drawFrame && slowFrame);
+        skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500 || (drawFrame && slowFrame));
     }
     else if (skipFrames > 0)
     {
         skipFrames--;
     }
 
-    int64_t curtime = rg_system_timer();
-    int frameTime = app->frameTime;
-    int sleep = frameTime - (curtime - lasttime);
-
-    if (sleep > frameTime)
-    {
-        RG_LOGE("Our vsync timer seems to have overflowed! (%dus)", sleep);
-    }
-    else if (sleep > 0)
-    {
-        rg_usleep(sleep);
-    }
-    else if (sleep < -(frameTime / 2))
-    {
-        skipFrames++;
-    }
-
-    rg_system_tick(curtime - prevtime);
-
-    prevtime = rg_system_timer();
-    lasttime += frameTime;
-
-    if ((lasttime + frameTime) < prevtime)
-        lasttime = prevtime;
-
+    rg_system_tick(work);
     drawFrame = (skipFrames == 0);
 }
 
@@ -106,13 +91,13 @@ void osd_input_read(uint8_t joypads[8])
 
     if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
     {
-        emulationPaused = true;
         if (joystick & RG_KEY_MENU)
             rg_gui_game_menu();
         else
             rg_gui_options_menu();
-        emulationPaused = false;
     }
+    frameStart = rg_system_timer();
+    audioWaitStart = rg_system_get_audio_wait_time();
 
     if (joystick & RG_KEY_LEFT)   buttons |= JOY_LEFT;
     if (joystick & RG_KEY_RIGHT)  buttons |= JOY_RIGHT;
@@ -140,20 +125,16 @@ void osd_input_read(uint8_t joypads[8])
     joypads[1] = buttons2;
 }
 
-static void audioTask(void *arg)
+void osd_audio(void)
 {
-    const size_t numSamples = 62; // TODO: Find the best value
-
-    RG_LOGI("task started. numSamples=%d.", (int)numSamples);
-    while (1)
-    {
-        rg_audio_sample_t samples[numSamples];
-        // TODO: Clearly we need to add a better way to remain in sync with the main task...
-        while (emulationPaused)
-            rg_task_delay(10);
-        psg_update((int16_t *)samples, numSamples, 0xFF);
-        rg_audio_submit(samples, numSamples);
-    }
+    enum { BATCHES_PER_SECOND = 60 * 6 };
+    static unsigned remainder;
+    rg_audio_sample_t samples[(AUDIO_SAMPLE_RATE + BATCHES_PER_SECOND - 1) / BATCHES_PER_SECOND];
+    remainder += AUDIO_SAMPLE_RATE;
+    const size_t count = remainder / BATCHES_PER_SECOND;
+    remainder %= BATCHES_PER_SECOND;
+    psg_update((int16_t *)samples, count, 0xFF);
+    rg_audio_submit(samples, count);
 }
 
 static void event_handler(int event, void *arg)
@@ -230,13 +211,6 @@ void pce_main(void)
     }
     free(palette);
 
-    emulationPaused = true;
-    // PSG generation is part of the real-time audio pipeline. Keep it below
-    // the I2S writer (priority 9), but above display/USB work (priorities 6/7).
-    // The bounded I2S software queue provides pacing, so this task sleeps as
-    // soon as it has generated enough audio ahead of the hardware clock.
-    rg_task_create("pce_sound", &audioTask, NULL, 2 * 1024, RG_TASK_PRIORITY_8, RG_TASK_AFFINITY_AUDIO);
-
     InitPCE(app->sampleRate, true);
 
     if (rg_extension_match(app->romPath, "zip"))
@@ -262,7 +236,6 @@ void pce_main(void)
     rg_system_set_tick_rate(60);
     app->frameskip = rg_display_uses_frame_copy() ? 0 : 1;
 
-    emulationPaused = false;
     RunPCE();
 
     RG_PANIC("PCE-GO died.");

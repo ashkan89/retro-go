@@ -139,6 +139,10 @@ pce_run(void)
 			PCE.MaxCycles -= PCE.Cycles;
 			PCE.Cycles = 0;
 		}
+		// Six evenly spaced PSG batches per 263-line frame, before any
+		// display wait. The emulation thread owns all PSG registers.
+		if ((PCE.Scanline + 1) % 44 == 0 || PCE.Scanline == 262)
+			osd_audio();
 		gfx_run();
 	}
 }

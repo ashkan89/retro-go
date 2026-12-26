@@ -11,6 +11,7 @@ typedef struct
     uint32_t space_needed;
     bool buffering;
     bool played;
+    unsigned prebuffer_frames;
     unsigned buffer_wait;
 } i2s_dma_stream_t;
 
@@ -54,13 +55,13 @@ static inline __attribute__((always_inline)) size_t stream_refill(i2s_dma_stream
     const uint32_t read = __atomic_load_n(&stream->read, __ATOMIC_RELAXED);
     const size_t available = write - read;
     size_t count = 0;
-    // After a gap, a single game frame can arrive well before the next
-    // one. Rebuild a little headroom to avoid repeatedly starving on
-    // alternating long and short frames. Bound the delay for short sounds.
-    const bool recovering = stream->played;
-    const size_t threshold = 2 * frames;
-    const unsigned max_wait = recovering ? 2 : 1;
-    if (!stream->buffering || available >= threshold || (available && ++stream->buffer_wait >= max_wait))
+    // Prime the stream across a game-frame boundary at startup and after
+    // starvation. Count time only while PCM is pending so an isolated short
+    // sound still plays even if its producer never submits another block.
+    if (stream->buffering && available && available < stream->prebuffer_frames)
+        stream->buffer_wait += frames;
+    if (!stream->buffering || available >= stream->prebuffer_frames ||
+        stream->buffer_wait >= stream->prebuffer_frames)
     {
         stream->buffer_wait = 0;
         count = RG_MIN(available, frames);

@@ -2,11 +2,9 @@
 #include <string.h>
 
 #define AUDIO_SAMPLE_RATE (32000)
-#define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 60 + 1)
 
 static rg_surface_t *updates[2];
 static rg_surface_t *currentUpdate;
-static rg_task_t *audioQueue;
 static rg_app_t *app;
 static uint64_t audio_remainder;
 
@@ -14,6 +12,7 @@ static int JoyState, LastKey, InMenu, InKeyboard;
 static int KeyboardCol, KeyboardRow, KeyboardKey;
 static int64_t KeyboardDebounce = 0;
 static int64_t FrameStartTime;
+static uint32_t audioWaitStart;
 static int KeyboardEmulation, CropPicture;
 static char *PendingLoadSTA = NULL;
 
@@ -291,8 +290,9 @@ void Keyboard(void)
     else
         skipFrames--;
     // Keyboard() is a convenient place to do our vsync stuff :)
-    rg_system_tick(rg_system_timer() - FrameStartTime);
+    rg_system_tick(rg_system_get_frame_work(rg_system_timer() - FrameStartTime, audioWaitStart));
     FrameStartTime = rg_system_timer();
+    audioWaitStart = rg_system_get_audio_wait_time();
 
     if (PendingLoadSTA)
     {
@@ -368,20 +368,27 @@ unsigned int GetFreeAudio(void)
 void PlayAllSound(int uSec)
 {
     if (uSec <= 0) return;
-    int64_t start = rg_system_timer();
     // This is called every eight scanlines. Rounding each small request loses
     // a significant fraction of a sample on every call; carry it forward.
-    // Count stereo frames first so WriteAudio never receives an odd half-frame.
+    // EMULib produces one mono sample per frame. Render on the emulation
+    // thread so register writes cannot race the mixer.
     audio_remainder += (uint64_t)uSec * AUDIO_SAMPLE_RATE;
-    unsigned int samples = (audio_remainder / 1000000) * 2;
+    unsigned int samples = audio_remainder / 1000000;
     audio_remainder %= 1000000;
-    if (samples) rg_task_send(audioQueue, &(rg_task_msg_t){.dataInt = samples});
-    FrameStartTime += rg_system_timer() - start;
+    if (samples) RenderAndPlayAudio(samples);
 }
 
 unsigned int WriteAudio(sample *Data, unsigned int Length)
 {
-    rg_audio_submit((void *)Data, Length >> 1);
+    rg_audio_frame_t stereo[64];
+    for (unsigned int offset = 0; offset < Length;)
+    {
+        const unsigned int count = RG_MIN(Length - offset, RG_COUNT(stereo));
+        for (unsigned int i = 0; i < count; ++i)
+            stereo[i].left = stereo[i].right = Data[offset + i];
+        rg_audio_submit(stereo, count);
+        offset += count;
+    }
     return Length;
 }
 
@@ -436,17 +443,6 @@ static rg_gui_event_t input_select_cb(rg_gui_option_t *option, rg_gui_event_t ev
     }
     strcpy(option->value, KeyboardEmulation ? _("Keyboard") : _("Joystick"));
     return RG_DIALOG_VOID;
-}
-
-static void audioTask(void *arg)
-{
-    RG_LOGI("task started");
-    rg_task_msg_t msg;
-    while (rg_task_peek(&msg))
-    {
-        RenderAndPlayAudio(msg.dataInt);
-        rg_task_receive(&msg);
-    }
 }
 
 static void options_handler(rg_gui_option_t *dest)
@@ -512,10 +508,6 @@ void app_main(void)
         argv[argc++] = "-diska";
     }
     argv[argc++] = app->romPath;
-
-    // Audio synthesis is independent of video and must outrank display/USB
-    // work. The shared I2S queue provides hardware-clock back-pressure.
-    audioQueue = rg_task_create("audioTask", &audioTask, NULL, 4096, RG_TASK_PRIORITY_8, RG_TASK_AFFINITY_AUDIO);
 
     rg_system_apply_saved_overclock();
     RG_LOGI("fMSX start");

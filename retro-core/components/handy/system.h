@@ -118,6 +118,7 @@ extern ULONG    gRenderFrame;
 extern ULONG    gAudioEnabled;
 extern SWORD    *gAudioBuffer;
 extern ULONG    gAudioBufferPointer;
+void lynx_audio_flush();
 extern ULONG    gAudioLastUpdateCycle;
 extern UBYTE    *gPrimaryFrameBuffer;
 

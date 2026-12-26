@@ -4,13 +4,14 @@
 
 #include <gwenesis.h>
 
-#define AUDIO_SAMPLE_RATE (53267)
-#define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 60 + 1)
+#define AUDIO_SAMPLE_RATE ((MCLOCK_NTSC + AUDIO_FREQ_DIVISOR) / (2 * AUDIO_FREQ_DIVISOR))
+#define AUDIO_BUFFER_LENGTH GWENESIS_AUDIO_BUFFER_LENGTH_PAL
 
 extern unsigned char* VRAM;
 extern int zclk;
 int system_clock;
 int scan_line;
+int audio_frame_cycles = LINES_PER_FRAME_PAL * VDP_CYCLES_PER_LINE;
 
 int16_t gwenesis_sn76489_buffer[AUDIO_BUFFER_LENGTH];
 int sn76489_index;
@@ -25,6 +26,45 @@ static int savestate_errors = 0;
 static bool yfm_enabled = true;
 static bool z80_enabled = true;
 static bool sn76489_enabled = true;
+static int audio_phase;
+static int audio_flushed;
+
+// Both chips produce mono PCM at the master clock divided by 1009.
+// Average each pair at the existing half-rate output and carry a lone
+// sample across checkpoints and frame boundaries.
+static void flush_audio(int target)
+{
+    static rg_audio_frame_t output[256];
+    static int pending;
+    static bool have_pending;
+    ym2612_run(target);
+    gwenesis_SN76489_run(target);
+    const int end = (target + audio_phase) / AUDIO_FREQ_DIVISOR;
+    size_t count = 0;
+    for (int i = audio_flushed; i < end; ++i)
+    {
+        int mixed = yfm_enabled ? gwenesis_ym2612_buffer[i] : 0;
+        if (sn76489_enabled)
+            mixed += gwenesis_sn76489_buffer[i];
+        if (!have_pending)
+        {
+            pending = mixed;
+            have_pending = true;
+            continue;
+        }
+        const int16_t sample = RG_MAX(-32768, RG_MIN(32767, (pending + mixed) / 2));
+        output[count++] = (rg_audio_frame_t){sample, sample};
+        have_pending = false;
+        if (count == RG_COUNT(output))
+        {
+            rg_audio_submit(output, count);
+            count = 0;
+        }
+    }
+    audio_flushed = end;
+    if (count)
+        rg_audio_submit(output, count);
+}
 
 static rg_surface_t *updates[2];
 static rg_surface_t *currentUpdate;
@@ -208,7 +248,7 @@ void app_main(void)
         .options = &options_handler,
     };
 
-    app = rg_system_init(AUDIO_SAMPLE_RATE / 2, &handlers, NULL);
+    app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
 
     yfm_enabled = rg_settings_get_number(NS_APP, SETTING_YFM_EMULATION, 1);
     sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 0);
@@ -316,11 +356,19 @@ void app_main(void)
         bool drawFrame = skipFrames == 0;
         bool slowFrame = false;
 
-        int lines_per_frame = REG1_PAL ? LINES_PER_FRAME_PAL : LINES_PER_FRAME_NTSC;
+        const bool pal = REG1_PAL;
+        int lines_per_frame = pal ? LINES_PER_FRAME_PAL : LINES_PER_FRAME_NTSC;
+        const int refresh = pal ? GWENESIS_REFRESH_RATE_PAL : GWENESIS_REFRESH_RATE_NTSC;
+        if (app->tickRate != refresh)
+        {
+            const int clock = pal ? MCLOCK_PAL : MCLOCK_NTSC;
+            rg_system_reinit((clock + AUDIO_FREQ_DIVISOR) / (2 * AUDIO_FREQ_DIVISOR), NULL, NULL);
+            rg_system_set_tick_rate(refresh);
+        }
         int hint_counter = gwenesis_vdp_regs[10];
 
         screen_width = REG12_MODE_H40 ? 320 : 256;
-        screen_height = REG1_PAL ? 240 : 224;
+        screen_height = pal ? 240 : 224;
 
         gwenesis_vdp_set_buffer(currentUpdate->data);
         gwenesis_vdp_render_config();
@@ -329,10 +377,11 @@ void app_main(void)
         system_clock = 0;
         zclk = z80_enabled ? 0 : 0x1000000;
 
-        ym2612_clock = yfm_enabled ? 0 : 0x1000000;
+        audio_frame_cycles = lines_per_frame * VDP_CYCLES_PER_LINE;
+        ym2612_clock = yfm_enabled ? -audio_phase : 0x1000000;
         ym2612_index = 0;
 
-        sn76489_clock = sn76489_enabled ? 0 : 0x1000000;
+        sn76489_clock = sn76489_enabled ? -audio_phase : 0x1000000;
         sn76489_index = 0;
 
         scan_line = 0;
@@ -342,7 +391,7 @@ void app_main(void)
         // scanline loop (CPUs + VDP render) finished. Flushing a few times per
         // frame instead means a slow scanline late in the frame can no longer
         // delay audio that was already generated earlier in that same frame.
-        int audio_flushed = 0;
+        audio_flushed = 0;
         int next_audio_checkpoint = lines_per_frame / 4;
 
         while (scan_line < lines_per_frame)
@@ -402,41 +451,16 @@ void app_main(void)
             // Catch up and flush a chunk of audio at each quarter-frame checkpoint.
             if (scan_line >= next_audio_checkpoint && next_audio_checkpoint < lines_per_frame)
             {
-                if (yfm_enabled || z80_enabled)
-                {
-                    gwenesis_SN76489_run(system_clock);
-                    ym2612_run(system_clock);
-
-                    int frames = (ym2612_index - audio_flushed) >> 1;
-                    if (frames > 0)
-                    {
-                        rg_audio_submit((const rg_audio_frame_t *)(gwenesis_ym2612_buffer + audio_flushed), frames);
-                        audio_flushed += frames << 1;
-                    }
-                }
+                flush_audio(system_clock);
                 next_audio_checkpoint += lines_per_frame / 4;
             }
         }
 
-        /* Audio
-        * synchronize YM2612 and SN76489 to system_clock
-        * it completes the missing audio sample for accurate audio mode
-        */
-        if (GWENESIS_AUDIO_ACCURATE == 1) {
-            gwenesis_SN76489_run(system_clock);
-            ym2612_run(system_clock);
-        }
+        flush_audio(system_clock);
+        audio_phase = (audio_phase + system_clock) % AUDIO_FREQ_DIVISOR;
 
         // reset m68k cycles to the begin of next frame cycle
         m68k.cycles -= system_clock;
-
-        if (yfm_enabled || z80_enabled) {
-            // Hand off whatever this frame's checkpoints above haven't flushed yet
-            // (the tail end, plus anything the accuracy catch-up just completed).
-            int frames = (ym2612_index - audio_flushed) >> 1;
-            if (frames > 0)
-                rg_audio_submit((const rg_audio_frame_t *)(gwenesis_ym2612_buffer + audio_flushed), frames);
-        }
 
         if (drawFrame)
         {

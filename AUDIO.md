@@ -13,21 +13,30 @@ bus; emulator selection does not change the physical wiring.
 The DMA-refill profiles require `CONFIG_I2S_ISR_IRAM_SAFE=y`. Their I2S
 interrupt affinity is set to core 0 with an explicit level-2 interrupt priority
 so refill can preempt the emulator instead of contending with display work.
+With ESP-IDF 5.5.5 the callback, GDMA handler, timer and semaphore wakeup run
+in IRAM. The ring, interrupt state and semaphore storage use internal RAM.
+The producer publishes complete gain-adjusted batches. At startup and after
+an underrun, playback waits for up to two 60 Hz frames of PCM, capped at half
+the ring. A short sound plays after the same bounded wait. At 32 kHz the
+2048-frame ring holds 64 ms and the eight DMA descriptors hold another
+32 or 48 ms, depending on the board.
 
 ## Audio delivery by emulator
 
 | Emulator | Producer / adapter | Delivery and rendering relationship |
 | --- | --- | --- |
 | NES | `retro-core/components/nofrendo/nes/nes.c`, `main_nes.c` | APU synthesis/delivery in quarter-frame batches before the display callback. Fractional PAL/NTSC sample counts are preserved; two framebuffers overlap rendering and display transfers. |
+| NES (Nestopia) | `retro-core/main/main_nestopia.cpp` | Drain the generated mono samples and duplicate them to both channels before display submission. |
+| Game Boy Advance | `gbsp/main/main.c` | gpSP sends stereo batches with fractional frame counts. The system applies the core's nominal sample rate and speed correction. |
 | Game Boy / Color | `retro-core/components/gnuboy/sound.c`, `main_gbc.c` | Small buffer flushes during execution; remaining samples precede the RGB565 display callback. |
-| SMS / Game Gear / Coleco | `retro-core/components/smsplus/sound/sound.c`, `main_sms.c` | PSG chunks during scanlines, plus the frame tail. |
+| SMS / Game Gear / Coleco | `retro-core/components/smsplus/sound/sound.c`, `main_sms.c` | PSG samples distributed across scanlines, with fractional frame counts and quarter-frame delivery. |
 | SNES | `retro-core/main/main_snes.c` | Legacy APU mixes quarter-frame chunks at HBlank; optional Blargg APU uses its sample-ready callback. |
-| Genesis | `gwenesis/main/main.c` | YM2612/PSG catch-up at quarter-frame checkpoints and a final tail before display synchronization. |
-| PC Engine | `retro-core/main/main_pce.c` | Separate priority-8 PSG task, 62 stereo frames per submission; paced by I2S queue back-pressure. PSG/main-task synchronization remains an existing limitation. |
-| Lynx | `retro-core/main/main_lynx.cpp` | Complete APU block after `UpdateFrame()`, before display synchronization; a long emulated frame can still delay delivery. |
-| Game & Watch | `retro-core/main/main_gw.c` | Complete frame audio before the display check. |
-| MSX | `fmsx/main/main.c` | Priority-8 audio task consumes requests every eight scanlines from `PlayAllSound()`; requests still depend on emulation progress. Fractional samples carry across requests. |
-| Doom | `prboom-go/main/main.c` | Independent priority-8 music/SFX mixer, paced by I2S queue back-pressure. |
+| Genesis | `gwenesis/main/main.c` | Mix enabled mono chips at quarter-frame checkpoints. Average each pair of successive samples and send the result to both channels. Carry the fractional clock and unpaired sample between frames. |
+| PC Engine | `retro-core/main/main_pce.c` | Six PSG batches per emulated frame on the emulation thread. The audio queue paces playback on S3 and P4. |
+| Lynx | `retro-core/main/main_lynx.cpp` | Flush a full APU block during long frames and the remaining samples before display synchronization. |
+| Game & Watch | `retro-core/main/main_gw.c` | Complete frame audio at the native 32,768 Hz before the display check. |
+| MSX | `fmsx/main/main.c` | Render mono samples on the emulation thread every eight scanlines and at the frame boundary. Carry fractional time and duplicate each sample to both channels. |
+| Doom | `prboom-go/main/main.c` | Independent priority-8 music/SFX mixer. The mixer locks channel and OPL state for 256-frame batches and releases the lock before waiting for I2S space. |
 | Spectrum | `retro-legacy/main/spectrum.c` | Beeper audio every second half-frame, before framebuffer conversion; already removes DC. |
 | Atari 2600 | `retro-legacy/main/stella.cpp` | Stella audio fragment after TIA frame execution, before framebuffer conversion, with fractional frame sample counts preserved. |
 | Atari 7800 | `retro-legacy/main/prosystem.c` | Now submits completed TIA/POKEY audio in approximately quarter-frame chunks during scanline execution, before framebuffer conversion. |
@@ -102,7 +111,10 @@ audio request function, including tiny requests and whole stereo frames. The
 generator is `tools/test_audio_dma.py`; its host mode needs a native Clang
 compiler, while the ESP-IDF selftest mode uses the installed Xtensa compiler.
 The mocks do not exercise physical I2S DMA or speaker circuitry. Firmware
-builds check the shared driver's compilation.
+builds check the shared driver's compilation. `tools/test_p4x_audio_stream.py`
+simulates 128- and 192-frame DMA blocks, cold starts, producer stalls and
+clock changes. `tools/test_emulator_audio.py` checks SMS sample counts, PC
+Engine DDA continuity and Genesis PAL/NTSC mixing with simulated chip output.
 
 `python tools/test_nes_timing.py --cc /path/to/clang` compiles the actual NES
 frame loop and APU with mocked CPU, display, and memory. It checks 32 scenarios
@@ -124,8 +136,8 @@ rendering-related jitter are eliminated.
 ## Media player scheduling (ESP32-S3 launcher)
 
 The launcher enables `RG_MEDIA_DUAL_CORE`. Core 1 runs launcher UI/input,
-`rg_display` (priority 6), `rg_spi` (7), `media_audio` (8), and the I2S writer
-`rg_audio` (9). Core 0 runs compressed source prefetch (4), audio decoding (7),
+`rg_display` (priority 6), `rg_spi` (7) and `media_audio` (8). Core 0 handles
+I2S DMA interrupts, compressed source prefetch (4), audio decoding (7),
 next-track preparation (3), and artwork decoding (1). The PCM ring separates
 codec timing from playback; binary FreeRTOS semaphores wake ring producers and
 consumers, and the I2S software queue provides DMA back-pressure. There is no
@@ -133,8 +145,8 @@ media audio encoder task: WAV, MP3 and FLAC are playback decoders.
 
 The launcher entry task is explicitly created on core 1 before system/peripheral
 initialization. Changing the application affinity macros alone does not move
-ESP-IDF's `app_main`, whose affinity comes from sdkconfig. This also places
-interrupt allocation during launcher initialization on the output/UI core.
+ESP-IDF's `app_main`, whose affinity comes from sdkconfig. I2S interrupt
+allocation runs on core 0 through ESP-IDF IPC when the caller is on core 1.
 Emulator applications retain their existing target affinities.
 
 Audio position is published as an atomic 32-bit snapshot after each submitted

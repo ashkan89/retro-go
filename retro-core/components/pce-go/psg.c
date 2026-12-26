@@ -33,53 +33,34 @@ psg_update_chan(sample_t *buf, int ch, size_t dwSize)
 	/*
 	* This gives us a volume level of (0...15).
 	*/
-	int lvol = (((chan->balance >> 4) * 1.1) * (chan->control & 0x1F)) / 32;
-	int rvol = (((chan->balance & 0xF) * 1.1) * (chan->control & 0x1F)) / 32;
+	int lvol = (chan->balance >> 4) * 11 * (chan->control & 0x1F) / 320;
+	int rvol = (chan->balance & 0xF) * 11 * (chan->control & 0x1F) / 320;
 
 	if (!stereo) {
 		lvol = (lvol + rvol) / 2;
 	}
 
-	// This isn't very accurate, we don't track how long each DA sample should play
-	// but we call psg_update() often enough (10x per frame) that guessing should be good enough...
-	if (chan->dda_count) {
-		// Cycles per frame: 119318
-		// Samples per frame: 368
-
-		// Cycles per scanline: 454
-		// Samples per scanline: ~1.4
-
-		// One sample = 324 cycles
-
-		// const int cycles_per_sample = CYCLES_PER_FRAME / (host.sound.sample_freq / 60);
-
-		// float repeat = (float)elapsed / cycles_per_sample / chan->dda_count;
-		// MESSAGE_INFO("%.2f\n", repeat);
-
-		int start = (int)chan->dda_index - chan->dda_count;
-		if (start < 0)
-			start += 0x100;
-
-		int repeat = 3; // MIN(2, (dwSize / 2) / chan->dda_count) + 1;
-
-		lvol = vol_tbl[lvol << 1];
-		rvol = vol_tbl[rvol << 1];
-
-		while (buf < buf_end && (chan->dda_count || chan->control & PSG_DDA_ENABLE)) {
-			if (chan->dda_count) {
-				// sample = chan->dda_data[(start++) & 0x7F];
-				if ((sample = (chan->dda_data[(start++) & 0xFF] - 16)) >= 0)
-					sample++;
-				chan->dda_count--;
-			}
-
-			for (int i = 0; i < repeat; i++) {
-				*buf++ = (sample * lvol);
-
-				if (stereo) {
-					*buf++ = (sample * rvol);
+	// Preserve the existing three-sample DDA approximation across mixer
+	// calls. A block can end in the middle of a repeat.
+	if (chan->dda_count || chan->dda_repeat || (chan->control & PSG_DDA_ENABLE)) {
+		unsigned start = chan->dda_index - chan->dda_count;
+		const int dda_left = vol_tbl[lvol << 1];
+		const int dda_right = vol_tbl[rvol << 1];
+		while (buf < buf_end) {
+			if (!chan->dda_repeat) {
+				if (chan->dda_count) {
+					sample = chan->dda_data[start++ & 0xFF] - 16;
+					chan->dda_sample = sample < 0 ? sample : sample + 1;
+					chan->dda_count--;
+				} else if (!(chan->control & PSG_DDA_ENABLE)) {
+					break;
 				}
+				chan->dda_repeat = 3;
 			}
+			*buf++ = chan->dda_sample * dda_left;
+			if (stereo)
+				*buf++ = chan->dda_sample * dda_right;
+			chan->dda_repeat--;
 		}
 	}
 
@@ -205,7 +186,7 @@ psg_update(int16_t *output, size_t length, uint32_t channels)
 
 	for (int i = 0; i < PSG_CHANNELS; i++)
 	{
-		sample_t mix_buffer[length + 1];
+		sample_t mix_buffer[length];
 		psg_update_chan(mix_buffer, i, length);
 
 		// We still emulate disabled channel, we just don't mix them with the output

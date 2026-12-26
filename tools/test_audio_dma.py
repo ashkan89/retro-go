@@ -24,7 +24,7 @@ snes_start = snes_source.index("void S9xAudioTick(int v_counter, int v_counter_m
 snes_tick = snes_source[snes_start:snes_source.index("#endif", snes_start)]
 msx_source = (root / "fmsx/main/main.c").read_text()
 msx_start = msx_source.index("void PlayAllSound(int uSec)")
-msx_audio = msx_source[msx_start:msx_source.index("unsigned int WriteAudio", msx_start)]
+msx_audio = msx_source[msx_start:msx_source.index("static bool save_state_handler", msx_start)]
 
 stub = r'''
 #include <stddef.h>
@@ -152,18 +152,20 @@ int snes_audio_selftest(void) {
 }
 '''
     msx_stubs = r'''
-typedef void rg_task_t;
-typedef struct { unsigned dataInt; } rg_task_msg_t;
-static rg_task_t *audioQueue;
+typedef short sample;
 static uint64_t audio_remainder, msx_samples;
-static int64_t FrameStartTime;
 static int msx_error;
-static int64_t rg_system_timer(void) { return 0; }
-static bool rg_task_send(rg_task_t *task, const rg_task_msg_t *msg) {
-    msx_samples += msg->dataInt;
-    if (msg->dataInt & 1) msx_error = 1;
-    return true;
+static unsigned int RenderAndPlayAudio(unsigned int count) {
+    msx_samples += count;
+    return count;
 }
+static void msx_submit(const rg_audio_frame_t *frames, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (frames[i].left != frames[i].right || frames[i].left != (short)msx_samples++)
+            msx_error = 1;
+    }
+}
+#define rg_audio_submit msx_submit
 '''
     msx_runner = r'''
 int msx_audio_selftest(void) {
@@ -173,8 +175,13 @@ int msx_audio_selftest(void) {
         PlayAllSound(0); PlayAllSound(-1);
         for (unsigned n = 0; n < 1000; n++) PlayAllSound(intervals[i]);
         uint64_t frames = (uint64_t)intervals[i] * 1000 * AUDIO_SAMPLE_RATE / 1000000;
-        if (msx_error || msx_samples != frames * 2) return 1;
+        if (msx_error || msx_samples != frames) return 1;
     }
+    sample mono[129];
+    for (unsigned i = 0; i < RG_COUNT(mono); ++i) mono[i] = i;
+    msx_samples = 0;
+    if (WriteAudio(mono, RG_COUNT(mono)) != RG_COUNT(mono) || msx_samples != RG_COUNT(mono) || msx_error)
+        return 2;
     return 0;
 }
 '''

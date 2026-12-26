@@ -32,7 +32,9 @@ harness = r'''
 #define IRAM_ATTR
 #define RG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define RG_AUDIO_QUEUE_LENGTH 2048
+#ifndef BUFFER_FRAMES
 #define BUFFER_FRAMES 128
+#endif
 #define DMA_BUFFER_LEN BUFFER_FRAMES
 #define DMA_BUFFER_COUNT 8
 #define RG_AUDIO_I2S_DMA_REFILL 1
@@ -85,6 +87,7 @@ static esp_err_t i2s_channel_reconfig_std_clock(i2s_chan_handle_t tx, const i2s_
     return clock->sample_rate < 8000 ? ESP_ERR_INVALID_ARG : ESP_OK;
 }
 static void set_timing_rate(int rate) {
+    state.sample_rate = rate;
     state.dma_interval_us = BUFFER_FRAMES * 1000000U / rate;
 }
 static esp_err_t i2s_channel_preload_data(i2s_chan_handle_t tx, const void *pcm, size_t count, size_t *loaded) {
@@ -115,9 +118,11 @@ static uint32_t produced, consumed;
 static void reset(uint32_t cursor) {
     memset(&state, 0, sizeof(state));
     state.stream = (i2s_dma_stream_t){.frames=ring, .read=cursor, .write=cursor, .buffering=true};
-    state.dma_interval_us = 4000;
+    state.dma_interval_us = BUFFER_FRAMES * 1000000U / 32000;
     state.i2s_started = true;
     state.sample_rate = 32000;
+    reset_dma_stream();
+    state.stream.read = state.stream.write = cursor;
     state.volume = 100;
     state.ramp_target = state.ramp_gain = 25600;
     state.queue_space = &wakes;
@@ -145,6 +150,9 @@ static void eof(size_t expected) {
     i2s_refill_on_sent(NULL, &event, NULL);
     for (size_t i = 0; i < BUFFER_FRAMES; ++i) {
         rg_audio_frame_t want = i < expected ? sample(consumed++) : (rg_audio_frame_t){0};
+        if (dma[i].left != want.left || dma[i].right != want.right)
+            fprintf(stderr, "EOF %u us, frame %u, expected %d, got %d, queued %u\n",
+                    time_us, (unsigned)i, want.left, dma[i].left, state.stream.write - state.stream.read);
         assert(dma[i].left == want.left && dma[i].right == want.right);
     }
 }
@@ -164,64 +172,64 @@ static int xSemaphoreTake(void *sem, int ticks) {
 }
 ''' + producer + r'''
 int main(void) {
-    reset(UINT32_MAX - 99);
-    eof(0);
-    submit(200, 200);
-    eof(0);
-    submit(300, 300);
-    eof(128);
-    eof(128);
-    eof(128);
-    eof(116);
-    eof(0);
-    assert(state.dma_gap_events == 1 && state.dma_late_events == 0);
-    assert(state.dma_silence_frames == 140);
-    submit(126, 126);
-    eof(0);
-    submit(130, 130);
-    time_us += 7000;
-    eof(128);
-    eof(128);
-    assert(consumed == produced && wakes == 0 && state.dma_late_events == 1);
-
-    // After one underrun, one game frame is enough recovery headroom. Don't
-    // wait for multiple game frames before resuming playback.
-    reset(0);
-    submit(256, 256);
-    eof(128);
-    eof(128);
-    eof(0);
-    assert(state.dma_gap_events == 1);
-    submit(533, 533);
-    for (unsigned block = 0; block < 4; ++block) eof(128);
-    submit(534, 534);
-    for (unsigned block = 0; block < 4; ++block) eof(128);
-    eof(43);
-    eof(0);
-    assert(state.dma_gap_events == 1 && state.dma_silence_frames == 341);
-
-    reset(0);
-    submit(240, 240);
-    eof(0);
-    eof(128);
-    eof(112);
-    assert(consumed == produced);
-
-    // A healthy producer delivers 60 PCM batches per second, with alternate
-    // batches delayed by up to 12 ms. EOF continues at fixed 4 ms intervals.
-    // Start with the initial frame batches already queued.
+    // At 32 kHz the two board profiles have 4 ms and 6 ms EOF intervals.
+    // Alternate long/short game frames starting with only a quarter frame.
     reset(UINT32_MAX - 255);
-    submit(1024, 1024);
+    submit(133, 133);
     unsigned game_frame = 1;
-    for (unsigned block = 1; block <= 750; ++block) {
-        while (game_frame * 1000000 / 60 + (game_frame % 2 ? 12000 : 0) <= block * 4000) {
+    const unsigned warmup = (state.stream.prebuffer_frames - 1) / BUFFER_FRAMES;
+    for (unsigned block = 1; block <= 3000000 / state.dma_interval_us; ++block) {
+        while (game_frame * 1000000 / 60 + (game_frame > 1 && game_frame % 2 ? 12000 : 0)
+               <= block * state.dma_interval_us) {
             unsigned samples = game_frame * 32000 / 60 - (game_frame - 1) * 32000 / 60;
             submit(samples, samples);
             ++game_frame;
         }
-        eof(128);
+        eof(block <= warmup ? 0 : BUFFER_FRAMES);
     }
     assert(state.dma_gap_events == 0 && state.dma_silence_frames == 0 && state.dma_late_events == 0);
+    if (BUFFER_FRAMES == 192) {
+        puts("PASS: 192-frame DMA, cold start and alternating producer delays");
+        return 0;
+    }
+
+    reset(UINT32_MAX - 99);
+    eof(0);
+    submit(200, 200);
+    eof(0);
+    submit(824, 824);
+    for (unsigned block = 0; block < 8; ++block) eof(128);
+    eof(0);
+    assert(state.dma_gap_events == 1 && state.dma_late_events == 0);
+    assert(state.dma_silence_frames == 128);
+    submit(126, 126);
+    eof(0);
+    submit(898, 898);
+    time_us += 7000;
+    for (unsigned block = 0; block < 8; ++block) eof(128);
+    assert(consumed == produced && wakes == 0 && state.dma_late_events == 1);
+
+    // A single NTSC frame can arrive well before the next one. Rebuild
+    // enough headroom to avoid another gap on a late second frame.
+    reset(0);
+    submit(1024, 1024);
+    for (unsigned block = 0; block < 8; ++block) eof(128);
+    eof(0);
+    assert(state.dma_gap_events == 1);
+    submit(533, 533);
+    for (unsigned block = 0; block < 4; ++block) eof(0);
+    submit(534, 534);
+    for (unsigned block = 0; block < 8; ++block) eof(128);
+    eof(43);
+    eof(0);
+    assert(state.dma_gap_events == 2 && state.dma_silence_frames == 853);
+
+    reset(0);
+    submit(240, 240);
+    for (unsigned block = 0; block < 7; ++block) eof(0);
+    eof(128);
+    eof(112);
+    assert(consumed == produced);
 
     reset(2016);
     submit(RG_AUDIO_QUEUE_LENGTH, RG_AUDIO_QUEUE_LENGTH);
@@ -280,6 +288,7 @@ int main(void) {
     i2s_open_request_t request = {.sample_rate=44100};
     reconfigure_dma_stream(&request);
     assert(request.result == ESP_OK && state.i2s_started && state.dma_interval_us == 2902 && clock_stage == 4);
+    assert(state.stream.prebuffer_frames == 1024);
     request.sample_rate = 1000;
     clock_stage = 0;
     reconfigure_dma_stream(&request);
@@ -304,5 +313,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src, exe = path / 'p4x-audio.c', path / 'p4x-audio.exe'
     src.write_text(harness)
     compiler = [args.cc, 'cc'] if Path(args.cc).stem.lower() == 'zig' else [args.cc]
-    subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', '-I', str(driver), str(src), '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    for frames in (128, 192):
+        subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', f'-DBUFFER_FRAMES={frames}',
+                        '-I', str(driver), str(src), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)

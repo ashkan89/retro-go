@@ -138,7 +138,7 @@ void gw_main(void)
         .event = &event_handler,
     };
 
-    app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, NULL);
+    app = rg_system_reinit(GW_AUDIO_FREQ, &handlers, NULL);
 
     updates[0] = rg_surface_create(GW_SCREEN_WIDTH, GW_SCREEN_HEIGHT, RG_PIXEL_565_LE, MEM_FAST);
     currentUpdate = updates[0];
