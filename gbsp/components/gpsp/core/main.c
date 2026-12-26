@@ -256,6 +256,12 @@ GPSP_XTENSA_HOT u32 function_cc update_gba(int remaining_cycles)
         dispstat &= ~0x02;
         vcount++;
 
+#if defined(GPSP_AUDIO_CHECKPOINTS)
+        // Hand off completed PCM during long frames, including skipped rasters.
+        if (vcount == 57 || vcount == 114 || vcount == 171)
+          gpsp_audio_checkpoint(vcount / 57);
+#endif
+
         if(vcount == 160)
         {
           // Transition from vrefresh to vblank

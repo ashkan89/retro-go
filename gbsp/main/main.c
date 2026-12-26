@@ -5,6 +5,7 @@
 #include "gpsp_screen.h"
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "gpsp_rv32_platform.h"
+#include "gpsp_frame_stats.h"
 #endif
 #include "esp_heap_caps.h"
 #include <stdarg.h>
@@ -344,7 +345,14 @@ void app_main(void)
     }
     finish_selftest();
 #endif
-#if RG_AUDIO_FRAME_PACING
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
+    // At 59.73 Hz a GBA frame gets 16.74 ms. Use a per-frame budget
+    // instead of locking Auto into a fixed skip interval after a load.
+    app->frameskipDisplayOnly = true;
+    const int nativeFrameUs = (int)(1000000.0 / av.timing.fps + 0.5);
+    int renderDebt = 0;
+    unsigned consecutiveSkips = 0;
+#elif RG_AUDIO_FRAME_PACING
     bool lateFrame = false;
 #endif
     while (true)
@@ -356,21 +364,40 @@ void app_main(void)
             if (keys & RG_KEY_MENU) rg_gui_game_menu();
             else rg_gui_options_menu();
             keys = 0;
-#if RG_AUDIO_FRAME_PACING
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
+            renderDebt = 0;
+            consecutiveSkips = 0;
+#elif RG_AUDIO_FRAME_PACING
             lateFrame = false;
 #endif
         }
         int64_t start = rg_system_timer();
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
-#if RG_AUDIO_FRAME_PACING
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
+        // Even when the guest CPU alone exceeds its budget, keep drawing.
+        const bool skipRaster = !app->frameskipManual && renderDebt > 0 && consecutiveSkips < 2;
+        consecutiveSkips = skipRaster ? consecutiveSkips + 1 : 0;
+        if (skipRaster)
+            gpsp_screen_skip_frame();
+#elif RG_AUDIO_FRAME_PACING
         const bool skipRaster = lateFrame && !app->frameskipManual && rg_system_get_frameskip() == 0;
         if (skipRaster)
             gpsp_screen_skip_frame();
 #endif
         retro_run();
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
+        const int budget = nativeFrameUs / app->speed;
+        // Grow the ROM lookup table between frames with spare time. Doing
+        // this during a burst of new blocks can stall the next audio batch.
+        if (rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart) < budget / 2)
+            gpsp_jit_upkeep();
+#endif
         const int work = rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart);
         rg_system_tick(work);
-#if RG_AUDIO_FRAME_PACING
+#if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
+        renderDebt = app->frameskipManual ? 0 :
+            RG_MAX(-budget / 6, RG_MIN(budget / 3, renderDebt + work - budget));
+#elif RG_AUDIO_FRAME_PACING
         lateFrame = !skipRaster && rg_system_get_next_frameskip(work > app->frameTime + 1500) != 0;
 #endif
         if (rg_system_timer() - last_save > 10000000)

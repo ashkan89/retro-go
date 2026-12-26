@@ -19,6 +19,7 @@ static u16 buffers[2][GPSP_SCREEN_BUFFER_BYTES / sizeof(u16)];
 static unsigned buffer_index, frames;
 static unsigned skipped_frames;
 static size_t audio_frames;
+static unsigned audio_batches;
 
 static bool environment(unsigned cmd, void *data)
 {
@@ -30,6 +31,8 @@ static bool environment(unsigned cmd, void *data)
             var->value = "builtin";
         if (!strcmp(var->key, "gpsp_boot_mode"))
             var->value = "game";
+        if (!strcmp(var->key, "gpsp_sound_rate"))
+            var->value = "32768";
         return var->value != NULL;
     }
     return cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT;
@@ -56,6 +59,7 @@ static size_t audio(const int16_t *data, size_t count)
 {
     (void)data;
     audio_frames += count;
+    audio_batches++;
     return count;
 }
 
@@ -306,9 +310,14 @@ int main(void)
         retro_run();
     assert(frames == 4);
     const size_t audio_before_skip = audio_frames;
+    audio_batches = 0;
     gpsp_screen_skip_frame();
     retro_run();
     assert(frames == 4 && skipped_frames == 1 && audio_frames > audio_before_skip);
+    // The idle ROM has no PSG writes. Four checkpoints must still deliver
+    // the complete frame, including the fractional sample on frame five.
+    assert(audio_batches == 4);
+    assert(audio_frames - audio_before_skip == 549);
     retro_run();
     assert(frames == 5 && skipped_frames == 1);
     assert(gpsp_screen_set_buffer(owned) == buffers[buffer_index]);

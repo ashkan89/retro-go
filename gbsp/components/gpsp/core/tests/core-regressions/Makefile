@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := test
 include ../host.mk
 include ../core.mk
+DEFINES += -DGPSP_AUDIO_CHECKPOINTS=1
 
 .PHONY: test
 test: $(BUILD)/test_core $(BUILD)/test_paging

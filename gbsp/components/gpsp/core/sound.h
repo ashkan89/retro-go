@@ -160,6 +160,9 @@ unsigned sound_write_savestate(u8 *dst);
 bool sound_read_savestate(const u8 *src);
 
 u32 sound_read_samples(s16 *out, u32 frames);
+#if defined(GPSP_AUDIO_CHECKPOINTS)
+void gpsp_audio_checkpoint(unsigned quarter);
+#endif
 
 void reset_sound(void);
 

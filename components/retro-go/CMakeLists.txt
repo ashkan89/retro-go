@@ -36,6 +36,17 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
 endif()
 
 if(IDF_TARGET STREQUAL "esp32p4")
+    # Use the same clock implementation as the release build for pre-v3 P4.
+    # A stock IDF 5.5.5 checkout cannot start these apps at 400 MHz.
+    if(CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3 AND IDF_VERSION_MAJOR EQUAL 5 AND
+       IDF_VERSION_MINOR EQUAL 5 AND IDF_VERSION_PATCH EQUAL 5)
+        idf_component_get_property(hw_support esp_hw_support COMPONENT_LIB)
+        get_target_property(hw_sources ${hw_support} SOURCES)
+        list(FILTER hw_sources EXCLUDE REGEX "/esp32p4/rtc_clk[.]c$")
+        list(APPEND hw_sources "${CMAKE_CURRENT_LIST_DIR}/../../esp-idf-patch/v5.5.5/rtc_clk.c")
+        set_property(TARGET ${hw_support} PROPERTY SOURCES "${hw_sources}")
+    endif()
+
     # Apply P4 UTMI host detection and speed policy at initialization and
     # after recovery, before the hub driver powers the root port.
     target_link_options(${COMPONENT_LIB} INTERFACE
@@ -137,6 +148,10 @@ endif()
 if(RG_NESTOPIA_PROFILE OR RG_SNES_PROFILE)
     # Correlate slow emulation with audio delivery gaps in diagnostic builds.
     set_property(SOURCE drivers/audio/i2s.c APPEND PROPERTY COMPILE_DEFINITIONS RG_AUDIO_TIMING_PROFILE=1)
+endif()
+
+if(IDF_TARGET STREQUAL "esp32p4" AND CMAKE_PROJECT_NAME STREQUAL "gbsp")
+    set_property(SOURCE drivers/audio/i2s.c APPEND PROPERTY COMPILE_DEFINITIONS RG_AUDIO_GBA_BUFFER=1)
 endif()
 
 if(RG_PROJECT_VER)

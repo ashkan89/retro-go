@@ -668,32 +668,20 @@ void set_fastforward_override(bool fastforward)
    environ_cb(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &ff_override);
 }
 
-static void audio_run(void)
+static u32 audio_delivered;
+
+static void audio_drain(u32 target)
 {
    s16 *audio_buffer_ptr;
-   u32 samples_to_read;
    u32 samples_produced;
 
-   /* If retro_init's malloc failed we still get called every frame;
-    * skip the work in that case rather than write through NULL. */
-   if (!audio_sample_buffer)
+   if (!audio_sample_buffer || target <= audio_delivered)
       return;
 
-   /* audio_samples_per_frame is decimal;
-    * get integer component */
-   samples_to_read = (u32)audio_samples_per_frame;
-
-   /* Account for fractional component */
-   audio_samples_accumulator += audio_samples_per_frame -
-         (float)samples_to_read;
-
-   if (audio_samples_accumulator >= 1.0f)
-   {
-      samples_to_read++;
-      audio_samples_accumulator -= 1.0f;
-   }
-
-   samples_produced = sound_read_samples(audio_sample_buffer, samples_to_read);
+   /* Keep the mixer's 256-frame safety margin. A short read carries over
+    * to the next checkpoint without advancing the emulated sound clock. */
+   samples_produced = sound_read_samples(audio_sample_buffer, target - audio_delivered);
+   audio_delivered += samples_produced;
 
    /* Workaround for a RetroArch audio driver
     * limitation: a maximum of 1024 frames
@@ -710,6 +698,31 @@ static void audio_run(void)
       samples_produced -= samples_to_write;
       audio_buffer_ptr += samples_to_write << 1;
    }
+}
+
+#if defined(GPSP_AUDIO_CHECKPOINTS)
+void gpsp_audio_checkpoint(unsigned quarter)
+{
+   // Direct Sound can run for a full frame without a PSG register write.
+   // Advance the mixer to the current guest cycle before draining it.
+   render_gbc_sound();
+   audio_drain((u32)audio_samples_per_frame * quarter / 4);
+}
+#endif
+
+static void audio_run(void)
+{
+   /* Advance fractional time once per frame, independent of how many
+    * checkpoints had PCM ready. */
+   u32 samples_to_read = (u32)audio_samples_per_frame;
+   audio_samples_accumulator += audio_samples_per_frame - (float)samples_to_read;
+   if (audio_samples_accumulator >= 1.0f)
+   {
+      samples_to_read++;
+      audio_samples_accumulator -= 1.0f;
+   }
+   audio_drain(samples_to_read);
+   audio_delivered = 0;
 }
 
 static void video_run(void)
