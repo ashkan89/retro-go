@@ -30,6 +30,7 @@ harness = r'''
 #include <stdio.h>
 #include <string.h>
 #define IRAM_ATTR
+#define CONFIG_IDF_TARGET_ESP32P4 1
 #define RG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define RG_AUDIO_QUEUE_LENGTH 2048
 #ifndef BUFFER_FRAMES

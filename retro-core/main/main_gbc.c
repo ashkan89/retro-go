@@ -4,9 +4,8 @@
 #include <gnuboy.h>
 
 static int skipFrames = 0;
-static bool slowFrame = false;
+static bool frame_submitted;
 
-static int video_time;
 static int audio_time;
 
 static const char *sramFile;
@@ -218,10 +217,9 @@ static rg_gui_event_t rtc_update_cb(rg_gui_option_t *option, rg_gui_event_t even
 
 static void video_callback(void *buffer)
 {
-    int64_t startTime = rg_system_timer();
-    slowFrame = !rg_display_sync(false);
-    rg_display_submit(currentUpdate, 0);
-    video_time += rg_system_timer() - startTime;
+    frame_submitted = rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy());
+    if (frame_submitted)
+        rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
 }
 
 
@@ -354,11 +352,15 @@ void gbc_main(void)
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = !skipFrames;
 
-        video_time = audio_time = 0;
+        audio_time = 0;
 
         if (drawFrame)
         {
-            currentUpdate = updates[currentUpdate == updates[0]];
+            // Only swap after a successful submission. With the LCD off
+            // Gnuboy may run several frames without a video callback.
+            if (frame_submitted)
+                currentUpdate = updates[currentUpdate == updates[0]];
+            frame_submitted = false;
             gnuboy_set_framebuffer(currentUpdate->data);
         }
         gnuboy_run(drawFrame);
@@ -388,8 +390,7 @@ void gbc_main(void)
 
         if (skipFrames == 0)
         {
-            skipFrames = rg_system_get_next_frameskip(
-                work > app->frameTime + 1500 || (drawFrame && slowFrame));
+            skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500);
         }
         else if (skipFrames > 0)
         {

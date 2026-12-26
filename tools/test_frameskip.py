@@ -29,6 +29,9 @@ typedef struct {
     float speed;
 } rg_app_t;
 static rg_app_t app;
+static struct { int lastTick, busyTime, ticks; } statistics;
+static int rg_system_timer(void) { return 0; }
+static void screen_timeout_tick(void) {}
 static int UPeriod;
 static bool saved_mode;
 static int saved_value;
@@ -55,6 +58,8 @@ int check_frameskip(void) {
     char mode_text[32], value_text[32];
     rg_gui_option_t mode = {mode_text, 0}, value = {value_text, 0};
     app.tickRate = 60; app.speed = 1; app.frameskip = 0;
+    app.frameTime = 1000000 / app.tickRate;
+    rg_system_tick(19000);
     frameskip_mode_cb(&mode, RG_DIALOG_INIT);
     frameskip_value_cb(&value, RG_DIALOG_INIT);
     if (mode_text[0] != 'A' || value.flags != RG_DIALOG_FLAG_HIDDEN) return 1;
@@ -111,8 +116,22 @@ int check_frameskip(void) {
         if (rg_system_get_frameskip() != minimum) return 15;
         rg_system_set_app_speed(2.f);
         rg_system_set_app_speed(1.f);
+        rg_system_tick(19000);
         if (rg_system_get_frameskip() != minimum || rg_system_get_next_frameskip(true) != 1) return 16;
     }
+#if CONFIG_IDF_TARGET_ESP32P4
+    app.frameskip = 0;
+    for (int i = 0; i < 10; ++i) rg_system_tick(8000);
+    rg_system_tick(19000);
+    if (rg_system_get_next_frameskip(true) != 0) return 17;
+    for (int i = 0; i < 5; ++i) rg_system_tick(19000);
+    if (rg_system_get_next_frameskip(true) != 1) return 18;
+    rg_system_tick(6000);
+    if (rg_system_get_next_frameskip(true) != 0) return 19;
+    rg_system_set_frameskip(true, 0);
+    rg_system_tick(30000);
+    if (rg_system_get_next_frameskip(true) != 0) return 20;
+#endif
     return 0;
 }
 '''
@@ -122,7 +141,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
-    source = STUBS + section(ROOT / "components/retro-go/rg_system.c",
+    source = "#define CONFIG_IDF_TARGET_ESP32P4 1\n" + STUBS
+    source += section(ROOT / "components/retro-go/rg_system.c",
+                      "static int frame_debt;", "static bool screen_timeout_enabled(void)\n{").replace(
+                          "static int frame_debt;\n#endif", "static int frame_debt;")
+    source += section(ROOT / "components/retro-go/rg_system.c",
                             "void rg_system_set_frameskip", "float rg_system_get_app_speed")
     source += section(ROOT / "components/retro-go/rg_gui.c",
                       "static rg_gui_event_t frameskip_mode_cb", "static rg_gui_event_t app_options_cb")

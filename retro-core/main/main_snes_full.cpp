@@ -136,7 +136,7 @@ static void event_handler(int event, void *)
     if (event == RG_EVENT_REDRAW)
     {
         rg_display_sync(true);
-        rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW | RG_DISPLAY_SUBMIT_HOLD_SOURCE);
+        rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW);
     }
     else if (event == RG_EVENT_SHUTDOWN)
         S9xAutoSaveSRAM();
@@ -159,7 +159,9 @@ static bool present_frame()
     else
         for (int y = 0; y < rendered_height; ++y)
             memcpy(dest + y * row_bytes, source + y * rendered_pitch, row_bytes);
-    rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW | RG_DISPLAY_SUBMIT_HOLD_SOURCE);
+    // The display owns this copy until staging finishes. PPA can release it
+    // before waiting for TE, while the core draws into its separate GFX.Screen.
+    rg_display_submit(picture, RG_DISPLAY_SUBMIT_BORROW);
     return true;
 }
 
@@ -345,9 +347,10 @@ void S9xAutoSaveSRAM()
 
 bool8 S9xInitUpdate()
 {
-    // Skip work on frames the LCD cannot accept. Keep Interlace's two fields
-    // together and let the emulator's CPU-based frameskip handle heavy games.
-    const bool ready = rg_system_get_app()->frameskipManual || IPPU.Interlace || GFX.DoInterlace || rg_display_sync(false);
+    // On P4 the display reads a separate picture. Check availability after
+    // the CPU/PPU work, when the previous frame can already have been staged.
+    const bool ready = CONFIG_IDF_TARGET_ESP32P4 || rg_system_get_app()->frameskipManual ||
+                       IPPU.Interlace || GFX.DoInterlace || rg_display_sync(false);
 #ifdef RG_SNES_PROFILE
     profile_lcd_skips += !ready;
 #endif

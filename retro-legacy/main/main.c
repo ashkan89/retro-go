@@ -69,7 +69,9 @@ void app_main(void)
         core->step(keys, next);
         if (RenderFlag) {
             current = next;
-            rg_display_submit(current, 0);
+            // The next step always writes the other raster, and the
+            // readiness check prevents swapping while this one is borrowed.
+            rg_display_submit(current, RG_DISPLAY_SUBMIT_BORROW);
         }
         rg_system_tick(rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart));
     }

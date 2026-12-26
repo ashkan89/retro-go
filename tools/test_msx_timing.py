@@ -23,6 +23,9 @@ code = r'''
 #define AUDIO_SAMPLE_RATE 32000
 #define RG_AUDIO_FRAME_PACING 1
 static int UPeriod;
+static int PALVideo;
+static struct { int tickRate; } state, *app = &state;
+static void rg_system_set_tick_rate(int rate) { app->tickRate = rate; }
 static char *PendingLoadSTA;
 static uint64_t audio_remainder;
 static int64_t now, busy, wait_time;
@@ -48,7 +51,9 @@ int main(void) {
         audioWaitStart = audio_wait_us = UINT32_MAX - 1000;
         wait_time=blocked?5000:0;
         for (int frame=0;frame<1000;frame++) {
+            PALVideo = frame >= 500;
             now+=11000; PlayAllSound(509); now+=5000; Keyboard();
+            assert(app->tickRate == (PALVideo ? 50 : 60));
             assert(busy==16250 && FrameStartTime==now && UPeriod==100);
             assert(audioWaitStart == audio_wait_us);
         }

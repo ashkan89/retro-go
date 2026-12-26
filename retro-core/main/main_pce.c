@@ -17,7 +17,6 @@ static uint32_t audioWaitStart;
 static int overscan = false;
 static int skipFrames = 0;
 static bool drawFrame = true;
-static bool slowFrame = false;
 
 static rg_app_t *app;
 static rg_surface_t *updates[2];
@@ -53,10 +52,9 @@ uint8_t *osd_gfx_framebuffer(int width, int height)
 
 void osd_vsync(void)
 {
-    if (drawFrame)
+    if (drawFrame && rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
     {
-        slowFrame = !rg_display_sync(false);
-        rg_display_submit(currentUpdate, 0);
+        rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
         currentUpdate = updates[currentUpdate == updates[0]];
     }
 
@@ -71,16 +69,16 @@ void osd_vsync(void)
             rg_usleep(remaining);
     }
 
+    rg_system_tick(work);
     if (skipFrames == 0)
     {
-        skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500 || (drawFrame && slowFrame));
+        skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500);
     }
     else if (skipFrames > 0)
     {
         skipFrames--;
     }
 
-    rg_system_tick(work);
     drawFrame = (skipFrames == 0);
 }
 

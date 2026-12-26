@@ -88,6 +88,7 @@ static rg_gui_event_t palette_update_cb(rg_gui_option_t *opt, rg_gui_event_t eve
 
         if (option.tms_pal != pal)
         {
+            rg_display_sync(true);
             option.tms_pal = pal;
             for (int i = 0; i < PALETTE_SIZE; i++)
                 palette_sync(i);
@@ -200,7 +201,6 @@ void sms_main(void)
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         uint32_t joystick = rg_input_read_gamepad_gameplay(RG_PLAYER_1);
         bool drawFrame = !skipFrames;
-        bool slowFrame = false;
 
         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
         {
@@ -284,13 +284,14 @@ void sms_main(void)
         // frame's worth of audio behind it.
         system_frame(!drawFrame);
 
-        if (drawFrame)
+        if (drawFrame && rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
         {
+            // Only update the spare palette after the previous borrow
+            // ends. A dropped frame leaves pal_dirty set for the next one.
             if (render_copy_palette(currentUpdate->palette))
                 memcpy(updates[currentUpdate == updates[0]]->palette, currentUpdate->palette, 512);
-            slowFrame = !rg_display_sync(false);
-            rg_display_submit(currentUpdate, 0);
-            currentUpdate = updates[currentUpdate == updates[0]]; // Swap
+            rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
+            currentUpdate = updates[currentUpdate == updates[0]];
             bitmap.data = currentUpdate->data;
         }
 
@@ -301,8 +302,7 @@ void sms_main(void)
         // See if we need to skip a frame to keep up
         if (skipFrames == 0)
         {
-            skipFrames = rg_system_get_next_frameskip(
-                work > app->frameTime + 1500 || (drawFrame && slowFrame));
+            skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500);
         }
         else if (skipFrames > 0)
         {

@@ -915,7 +915,14 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     // Asynchronous displays can drop a busy presentation without blocking
     // emulation. Let Auto recover to every frame after a temporary slowdown.
     if (rg_display_uses_frame_copy())
+    {
         app.frameskipAutoMinimum = 0;
+#if CONFIG_IDF_TARGET_ESP32P4
+        // Start at native cadence. A slow panel can drop a presentation
+        // independently of the emulator's raster and audio clocks.
+        app.frameskip = 0;
+#endif
+    }
     rg_gui_init();
 
     if (enterRecoveryMode)
@@ -1330,8 +1337,21 @@ void rg_system_record_audio_wait(uint32_t microseconds)
 }
 #endif
 
+#if CONFIG_IDF_TARGET_ESP32P4
+static int frame_debt;
+#endif
+
 void rg_system_tick(int busyTime)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Audio-paced cores can absorb occasional late frames in the PCM ring.
+    // Count work on skipped frames too, so a cheap frame repays the debt.
+    // Limit credit to a third of a frame and tolerate small clock differences.
+    if (app.frameskipManual || app.frameskipDisplayOnly || app.frameskip)
+        frame_debt = 0;
+    else
+        frame_debt = RG_MAX(-app.frameTime / 3, RG_MIN(app.frameTime, frame_debt + busyTime - app.frameTime - 300));
+#endif
     statistics.lastTick = rg_system_timer();
     statistics.busyTime += busyTime;
     statistics.ticks++;
@@ -1904,6 +1924,11 @@ int rg_system_get_frameskip(void)
 int rg_system_get_next_frameskip(bool behind)
 {
     int skip = rg_system_get_frameskip();
+#if CONFIG_IDF_TARGET_ESP32P4
+    // An isolated late draw needn't cost the next raster when the average
+    // work still fits. Display-only cores have their own render budgets.
+    behind = behind && frame_debt > 0;
+#endif
     return !app.frameskipManual && !app.frameskipDisplayOnly && skip == 0 && behind ? 1 : skip;
 }
 

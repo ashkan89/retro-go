@@ -229,7 +229,12 @@ void gw_main(void)
     /*** Main emulator loop */
     printf("Main emulator loop start\n");
 
-    rg_system_set_tick_rate(GW_REFRESH_RATE);
+    // Audio and the SM510 run at 128 Hz. Schedule raster opportunities at
+    // the display rate and count each group of emulation steps as one tick.
+    const unsigned display_rate = RG_MIN(GW_REFRESH_RATE, RG_MAX_FPS);
+    rg_system_set_tick_rate(display_rate);
+    unsigned display_phase = 0;
+    int frame_work = 0;
 
     int skipFrames = 0;
     while (true)
@@ -262,11 +267,6 @@ void gw_main(void)
 
         int64_t startTime = rg_system_timer();
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
-        bool drawFrame = skipFrames == 0;
-        if (drawFrame)
-            skipFrames = rg_system_get_frameskip();
-        else
-            skipFrames--;
 
         /* Emulate and Blit */
         // Call the emulator function with number of clock cycles
@@ -283,16 +283,26 @@ void gw_main(void)
         rg_audio_submit(mixbuffer, GW_AUDIO_BUFFER_LENGTH);
         gw_audio_buffer_copied = true;
 
-        // Our refresh rate is 128Hz, which is way too fast for our display
-        // so make sure the previous frame is done sending before queuing a new one
-        if (rg_display_sync(false) && drawFrame)
+        display_phase += display_rate;
+        if (display_phase < GW_REFRESH_RATE)
         {
-            gw_system_blit(currentUpdate->data);
-            rg_display_submit(currentUpdate, 0);
+            frame_work += rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
+            continue;
         }
-        /****************************************************************************/
+        display_phase -= GW_REFRESH_RATE;
+        if (skipFrames)
+            skipFrames--;
+        else
+        {
+            skipFrames = rg_system_get_frameskip();
+            if (rg_display_sync(false))
+            {
+                gw_system_blit(currentUpdate->data);
+                rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
+            }
+        }
 
-        // Tick after real-time audio handoff and optional display work.
-        rg_system_tick(rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart));
+        rg_system_tick(frame_work + rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart));
+        frame_work = 0;
     } // end of loop
 }

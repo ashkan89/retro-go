@@ -5,10 +5,9 @@
 
 void p4_swap_pixels(uint16_t *dest, const uint16_t *source, size_t pixels);
 
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
 static inline uint32_t p4_swap_pixel_pair(uint32_t pair)
 {
-#if defined(__riscv)
+#if defined(__riscv) && CONFIG_ESP32P4_REV_MIN_FULL >= 300
     // Reverse the four bytes, then restore the order of the two RGB565 pixels.
     // Scope Zbb to this routine because IDF 5.5 uses a common compiler ISA.
     __asm__(".option push\n\t.option arch, +zbb\n\trev8 %0, %0\n\trori %0, %0, 16\n\t.option pop"
@@ -39,7 +38,6 @@ static inline void p4_scale_rgb565_be(uint16_t *dest, const uint16_t *source,
     if (pixels)
         *dest = (uint16_t)p4_swap_pixel_pair(source[*columns]);
 }
-#endif
 
 static inline void p4_copy_rgb565_be(uint16_t *dest, const uint16_t *source, size_t pixels)
 {

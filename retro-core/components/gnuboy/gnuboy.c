@@ -84,17 +84,25 @@ void gnuboy_run(bool draw)
 
 	int cycles = 0;
 
-	// LCD is powered down, it won't touch LY or do vblank
+	// With the LCD off there is no vblank to flush the APU. Keep the
+	// audio clock running even if the game never writes a sound register.
 	if (!(R_LCDC & 0x80)) {
-		cycles += 154 * 228;
-		cycles -= gb_cpu_emulate(cycles);
-		return;
+		draw = false;
+		gb_cpu_emulate(154 * 228);
+		gb_sound_emulate();
+		goto submit_audio;
 	}
 
 	// We emulate until vblank (0..144)
-	while (R_LY <= 144) {
+	while ((R_LCDC & 0x80) && R_LY <= 144) {
 		cycles += 228;
 		cycles -= gb_cpu_emulate(cycles);
+	}
+
+	if (!(R_LCDC & 0x80)) {
+		draw = false;
+		gb_sound_emulate();
+		goto submit_audio;
 	}
 
 	/* Paletted output must be consumed before vblank can modify its palette.
@@ -107,16 +115,17 @@ void gnuboy_run(bool draw)
 	gb_hw_vblank();
 
 	// Emulate vblank (145...0)
-	while (R_LY > 0) {
+	while ((R_LCDC & 0x80) && R_LY > 0) {
 		cycles += 228;
 		cycles -= gb_cpu_emulate(cycles);
 	}
 
+submit_audio:
 	if (GB.audio.callback && GB.audio.pos > 0) {
 		(GB.audio.callback)(GB.audio.buffer, GB.audio.pos);
 	}
 
-	if (draw && GB.video.format != GB_PIXEL_PALETTED && GB.video.callback) {
+	if (draw && (R_LCDC & 0x80) && GB.video.format != GB_PIXEL_PALETTED && GB.video.callback) {
 		(GB.video.callback)(GB.video.buffer);
 	}
 }

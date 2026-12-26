@@ -10,6 +10,17 @@
 #define V_FLIP  0x8000
 #define H_FLIP  0x0800
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// The existing palette lookup reads pixels in nibble order 1,3,5,7,0,2,4,6.
+static uint32_t plane_pixels[256];
+
+static inline uint32_t pack_planes(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+	return plane_pixels[a] | (plane_pixels[b] << 1) |
+	       (plane_pixels[c] << 2) | (plane_pixels[d] << 3);
+}
+#endif
+
 static int last_line_counter = 0;
 static int line_counter = 0;
 
@@ -49,17 +60,18 @@ draw_tiles(uint8_t *screen_buffer, int Y1, int Y2, int scroll_x, int scroll_y)
 	for (int line = Y1; line < Y2; y++) {
 		x = scroll_x / 8;
 		y &= bg_h - 1;
+		const uint16_t *row = PCE.VRAM + y * bg_w;
 		for (int n = 0; n < num_tiles; n++, x++, PP += 8) {
 			x &= bg_w - 1;
 
-			int no = PCE.VRAM[x + y * bg_w];
+			int no = row[x];
 
 			uint8_t *PAL = &PCE.Palette[(no >> 8) & 0x1F0];
 			uint8_t *C = (uint8_t*)(PCE.VRAM + (no & 0x7FF) * 16 + offset);
 			uint8_t *P = PP;
 
 			for (int i = 0; i < h; i++, P += XBUF_WIDTH, C += 2) {
-				uint32_t J, L, M;
+				uint32_t J, L;
 
 				J = C[0] | C[1] | C[16] | C[17];
 
@@ -74,7 +86,10 @@ draw_tiles(uint8_t *screen_buffer, int Y1, int Y2, int scroll_x, int scroll_y)
 					continue;
 				}
 
-				M = C[0];
+#if CONFIG_IDF_TARGET_ESP32P4
+				L = pack_planes(C[0], C[1], C[16], C[17]);
+#else
+				uint32_t M = C[0];
 				L = ((M & 0x88) >> 3) | ((M & 0x44) << 6) | ((M & 0x22) << 15) | ((M & 0x11) << 24);
 				M = C[1];
 				L |= ((M & 0x88) >> 2) | ((M & 0x44) << 7) | ((M & 0x22) << 16) | ((M & 0x11) << 25);
@@ -82,7 +97,7 @@ draw_tiles(uint8_t *screen_buffer, int Y1, int Y2, int scroll_x, int scroll_y)
 				L |= ((M & 0x88) >> 1) | ((M & 0x44) << 8) | ((M & 0x22) << 17) | ((M & 0x11) << 26);
 				M = C[17];
 				L |= ((M & 0x88) >> 0) | ((M & 0x44) << 9) | ((M & 0x22) << 18) | ((M & 0x11) << 27);
-
+#endif
 				if (J & 0x80) P[0] = PAL(1);
 				if (J & 0x40) P[1] = PAL(3);
 				if (J & 0x20) P[2] = PAL(5);
@@ -120,7 +135,7 @@ draw_sprite(uint8_t *P, const uint16_t *C, int height, uint32_t attr)
 	for (int i = 0; i < height; i++, C += inc, P += XBUF_WIDTH) {
 
 		uint32_t J = C[0] | C[16] | C[32] | C[48];
-		uint32_t L1, L2, L, M;
+		uint32_t L1, L2, L;
 
 		if (!J)
 			continue;
@@ -134,7 +149,11 @@ draw_sprite(uint8_t *P, const uint16_t *C, int height, uint32_t attr)
 			continue;
 		}
 
-		M = C[0];
+#if CONFIG_IDF_TARGET_ESP32P4
+		L1 = pack_planes(C[0], C[16], C[32], C[48]);
+		L2 = pack_planes(C[0] >> 8, C[16] >> 8, C[32] >> 8, C[48] >> 8);
+#else
+		uint32_t M = C[0];
 		L1 = ((M & 0x88) >> 3) | ((M & 0x44) << 6) | ((M & 0x22) << 15) | ((M & 0x11) << 24);
 		L2 = ((M & 0x8800) >> 11) | ((M & 0x4400) >> 2) | ((M & 0x2200) << 7) | ((M & 0x1100) << 16);
 		M = C[16];
@@ -146,6 +165,7 @@ draw_sprite(uint8_t *P, const uint16_t *C, int height, uint32_t attr)
 		M = C[48];
 		L1 |= ((M & 0x88) >> 0) | ((M & 0x44) << 9) | ((M & 0x22) << 18) | ((M & 0x11) << 27);
 		L2 |= ((M & 0x8800) >> 8) | ((M & 0x4400) << 1) | ((M & 0x2200) << 10) | ((M & 0x1100) << 19);
+#endif
 
 		if (hflip) {
 			L = L2;
@@ -324,7 +344,7 @@ render_lines(int min_line, int max_line)
 
 	// We must fill the region with color 0 first.
 	size_t screen_width = IO_VDC_SCREEN_WIDTH;
-	for (int y = min_line; y <= max_line; y++) {
+	for (int y = min_line; y < max_line; y++) {
 		memset(screen_buffer + (y * XBUF_WIDTH), PCE.Palette[0], screen_width);
 	}
 
@@ -348,6 +368,12 @@ render_lines(int min_line, int max_line)
 int
 gfx_init(void)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+	for (unsigned bits = 0; bits < 256; ++bits) {
+		plane_pixels[bits] = ((bits & 0x88) >> 3) | ((bits & 0x44) << 6) |
+		                     ((bits & 0x22) << 15) | ((bits & 0x11) << 24);
+	}
+#endif
 	gfx_reset(true);
 	return 0;
 }

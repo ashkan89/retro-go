@@ -52,8 +52,6 @@
 #define RG_GPIO_LCD_BCKL            GPIO_NUM_33
 
 #if RG_SCREEN_DRIVER == 2
-// The SPI driver sets its IRQ affinity directly. LCD_CAM allocates on the calling core.
-#define RG_LCD_INIT_ON_DISPLAY_CORE 1
 // 8080 data pins D0 through D15. Use USB HID/XInput for controls.
 #define RG_GPIO_LCD_DATA {\
     GPIO_NUM_3,  GPIO_NUM_4,  GPIO_NUM_5,  GPIO_NUM_6, \

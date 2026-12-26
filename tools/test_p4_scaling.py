@@ -131,7 +131,6 @@ int main(void) {
         assert(dst[b+n]==0xa5a5); if(b) assert(dst[b-1]==0xa5a5);
     }
     assert(calls);
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
     const int widths[] = {0,1,2,3,225,240,342,343,480};
     int16_t columns[480];
     for (int input=240;input<=480;input+=240)
@@ -147,6 +146,7 @@ int main(void) {
             assert(dst[b+width]==0xa5a5); if(b) assert(dst[b-1]==0xa5a5);
         }
     }
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
     assert(vector_calls == 0);
 #else
     assert(vector_calls > 0);

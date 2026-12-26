@@ -20,6 +20,39 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 compiler = [args.cc] + (['cc'] if Path(args.cc).stem == 'zig' else [])
 
+gb = r'''
+#include <assert.h>
+#include "gnuboy.h"
+static int R_LCDC, R_LY, cpu_cycles, callbacks, videos, disable_at;
+static struct {
+    struct { bool enabled; int format; void *buffer; gb_video_cb_t *callback; } video;
+    struct { int pos; void *buffer; gb_audio_cb_t *callback; } audio;
+} GB;
+static int gb_cpu_emulate(int cycles) {
+    cpu_cycles += cycles;
+    if (cpu_cycles == disable_at) R_LCDC = 0;
+    return cycles;
+}
+static void gb_sound_emulate(void) { GB.audio.pos = 128; }
+static void gb_hw_vblank(void) { gb_sound_emulate(); }
+static void audio(void *buffer, size_t count) { assert(count == 128); callbacks++; }
+static void video(void *buffer) { videos++; }
+''' + section(cores / 'gnuboy/gnuboy.c', 'void gnuboy_run(', 'void gnuboy_set_pad(') + r'''
+int main(void) {
+    GB.video.format = GB_PIXEL_565_BE;
+    GB.video.callback = video;
+    GB.audio.callback = audio;
+    gnuboy_run(true);
+    assert(cpu_cycles == 154 * 228 && callbacks == 1 && videos == 0);
+    R_LCDC = 0x80;
+    disable_at = cpu_cycles + 228;
+    gnuboy_run(true);
+    assert(cpu_cycles == disable_at && callbacks == 2 && videos == 0);
+    gnuboy_run(false);
+    assert(cpu_cycles == disable_at + 154 * 228 && callbacks == 3 && videos == 0);
+}
+'''
+
 sms = r'''
 #include <assert.h>
 #include "shared.h"
@@ -134,6 +167,7 @@ int main(void) {
 
 with tempfile.TemporaryDirectory() as tmp:
     for name, code, includes, extra in [
+        ('Gnuboy LCD off', gb, cores / 'gnuboy', []),
         ('SMS', sms, cores / 'smsplus', ['sound/sound.c', 'sound/sn76489.c']),
         ('PCE', pce, cores / 'pce-go', []),
         ('Genesis', mega, genesis, []),

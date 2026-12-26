@@ -371,7 +371,7 @@ void app_main(void)
         const int work = rg_system_get_frame_work(rg_system_timer() - start, audioWaitStart);
         rg_system_tick(work);
 #if RG_AUDIO_FRAME_PACING
-        lateFrame = !skipRaster && work > app->frameTime + 1500;
+        lateFrame = !skipRaster && rg_system_get_next_frameskip(work > app->frameTime + 1500) != 0;
 #endif
         if (rg_system_timer() - last_save > 10000000)
         {

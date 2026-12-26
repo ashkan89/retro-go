@@ -277,13 +277,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
     int crop_left = 0;
     int crop_top = 0;
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
     const bool uncropped = draw_left >= 0 && draw_top >= 0;
 #endif
 
     if (draw_left < 0)
     {
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
         // The 1:1 copy bypasses the column map. Scaled rows use the
         // crop-aware map and keep their source pointer at the row start.
         if (unscaled_x)
@@ -297,7 +297,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 
     if (draw_top < 0)
     {
-#if CONFIG_ESP32P4_REV_MIN_FULL < 300
+#if !CONFIG_IDF_TARGET_ESP32P4
         crop_top += -draw_top * display.viewport.step_y;
 #endif
         draw_height += draw_top * 2;
@@ -306,9 +306,6 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     if (draw_width <= 0 || draw_height <= 0)
         return false;
 
-#if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_ESP32P4_REV_MIN_FULL < 300
-    const bool uncropped = !crop_left && !crop_top;
-#endif
 #if RG_SCREEN_DRIVER == 2
     bool changed;
     if (uncropped &&
@@ -321,9 +318,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     scan_source_valid = false;
 #elif CONFIG_IDF_TARGET_ESP32P4
     if (uncropped && config.filter == RG_DISPLAY_FILTER_BOTH
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
         && (draw_width != update->width || draw_height != update->height)
-#endif
 #ifdef RG_P4_SELFTEST
         && !p4_force_software
 #endif
@@ -352,7 +347,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     const int stride = update->stride;
     const void *data = update->data + update->offset + (crop_top * stride) + (crop_left * RG_PIXEL_GET_SIZE(format));
     const uint16_t *palette = update->palette;
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
     const bool indexed = format == RG_PIXEL_PAL565_BE || format == RG_PIXEL_PAL565_LE;
 #else
     const bool indexed = false;
@@ -369,12 +364,17 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     const bool partial_update = RG_SCREEN_PARTIAL_UPDATES;
     // Check PPA output in native RGB565 before converting dirty stripes for
     // SPI. For software scaling, check the shorter source row instead.
-    const bool check_source = partial_update && !crop_left &&
+#if CONFIG_IDF_TARGET_ESP32P4
+    const bool check_whole_row = uncropped;
+#else
+    const bool check_whole_row = !crop_left;
+#endif
+    const bool check_source = partial_update && check_whole_row &&
         (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT || (indexed && palette)) &&
         update->width <= draw_width && !(((uintptr_t)data | stride) & 1);
     const size_t source_row_bytes = update->width * (indexed ? 1 : 2);
     static int checksum_format;
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
     static uint16_t checksum_palette[256];
     const bool palette_changed = indexed && check_source && memcmp(checksum_palette, palette, sizeof(checksum_palette));
     if (palette_changed)
@@ -499,13 +499,11 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                     p4_copy_rgb565_be(line_buffer_ptr, source_row, draw_width);
                     line_buffer_ptr += draw_width;
                 }
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
                 else if (format == LCD_SWAP_PIXEL_FORMAT)
                 {
                     p4_scale_rgb565_be(line_buffer_ptr, source_row, map_viewport_to_source_x, draw_width);
                     line_buffer_ptr += draw_width;
                 }
-#endif
 #endif
                 else if (format & RG_PIXEL_PALETTE)
                     RENDER_LINE(uint8_t, palette[buffer[x]])
@@ -698,7 +696,7 @@ static void update_viewport_scaling(void)
     display.viewport.filter_y = (config.filter == RG_DISPLAY_FILTER_VERT || config.filter == RG_DISPLAY_FILTER_BOTH) &&
                                 (config.scaling && (display.viewport.height % src_height) != 0);
 
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
     // Only expanded axes have duplicate samples for the software filter.
     display.viewport.filter_x &= new_width > src_width;
     display.viewport.filter_y &= new_height > src_height;
@@ -854,6 +852,10 @@ static void display_task(void *arg)
         __atomic_fetch_add(changed ? &transfer_stats.changedFrames : &transfer_stats.unchangedUpdates,
                            1, __ATOMIC_RELAXED);
     }
+#if RG_LCD_INIT_ON_DISPLAY_CORE
+    // Release the LCD_CAM and TE interrupts on their allocating core.
+    lcd_deinit();
+#endif
 #ifdef ESP_PLATFORM
     xEventGroupSetBits(display_events, DISPLAY_TASK_STOPPED);
 #endif
@@ -1232,8 +1234,9 @@ void rg_display_deinit(void)
 #if RG_SCREEN_DRIVER == 2
     scan_source_valid = false;
 #endif
-    // lcd_set_backlight(0);
+#if !RG_LCD_INIT_ON_DISPLAY_CORE
     lcd_deinit();
+#endif
     RG_LOGI("Display terminated.\n");
 }
 

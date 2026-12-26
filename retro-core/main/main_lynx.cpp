@@ -239,7 +239,6 @@ extern "C" void lynx_main(void)
     set_display_mode();
 
     long skipFrames = 0;
-    bool slowFrame = false;
 
     // Start emulation
     while (1)
@@ -276,10 +275,9 @@ extern "C" void lynx_main(void)
         // display synchronization so a slow SPI transfer cannot starve I2S.
         lynx_audio_flush();
 
-        if (drawFrame)
+        if (drawFrame && rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
         {
-            slowFrame = !rg_display_sync(false);
-            rg_display_submit(currentUpdate, 0);
+            rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
             currentUpdate = updates[currentUpdate == updates[0]];
             gPrimaryFrameBuffer = (UBYTE*)currentUpdate->data;
         }
@@ -293,8 +291,7 @@ extern "C" void lynx_main(void)
         // See if we need to skip a frame to keep up
         if (skipFrames == 0)
         {
-            skipFrames = rg_system_get_next_frameskip(
-                work > app->frameTime + 1500 || (drawFrame && slowFrame));
+            skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500);
         }
         else if (skipFrames > 0)
         {

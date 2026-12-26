@@ -68,6 +68,7 @@ static void flush_audio(int target)
 
 static rg_surface_t *updates[2];
 static rg_surface_t *currentUpdate;
+static rg_surface_t *borrowedUpdate;
 static rg_app_t *app;
 
 static const char *SETTING_YFM_EMULATION = "yfm_enable";
@@ -255,14 +256,22 @@ void app_main(void)
     z80_enabled = rg_settings_get_number(NS_APP, SETTING_Z80_EMULATION, 1);
 
     updates[0] = rg_surface_create(320, 241, RG_PIXEL_PAL565_BE, MEM_FAST);
-    // updates[1] = rg_surface_create(320, 241, RG_PIXEL_PAL565_BE, MEM_FAST);
     currentUpdate = updates[0];
 
     // This is a hack because our new surface format doesn't yet support overdraw space easily
     updates[0]->data += 160;
     updates[0]->height = 240;
-    // updates[1]->data += 160;
-    // updates[1]->height = 240;
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Use PSRAM for the spare raster and retain the same VDP overdraw space.
+    // If allocation fails the display can still take its own snapshot.
+    if (rg_display_uses_frame_copy())
+        updates[1] = rg_surface_create(320, 241, RG_PIXEL_PAL565_BE, MEM_SLOW | MEM_NOPANIC);
+    if (updates[1])
+    {
+        updates[1]->data += 160;
+        updates[1]->height = 240;
+    }
+#endif
 
     VRAM = rg_alloc(VRAM_MAX_SIZE, MEM_FAST);
 
@@ -354,7 +363,6 @@ void app_main(void)
         int64_t startTime = rg_system_timer();
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
         bool drawFrame = skipFrames == 0;
-        bool slowFrame = false;
 
         const bool pal = REG1_PAL;
         int lines_per_frame = pal ? LINES_PER_FRAME_PAL : LINES_PER_FRAME_NTSC;
@@ -370,6 +378,8 @@ void app_main(void)
         screen_width = REG12_MODE_H40 ? 320 : 256;
         screen_height = pal ? 240 : 224;
 
+        if (drawFrame && currentUpdate == borrowedUpdate)
+            currentUpdate = updates[currentUpdate == updates[0]];
         gwenesis_vdp_set_buffer(currentUpdate->data);
         gwenesis_vdp_render_config();
 
@@ -462,14 +472,15 @@ void app_main(void)
         // reset m68k cycles to the begin of next frame cycle
         m68k.cycles -= system_clock;
 
-        if (drawFrame)
+        if (drawFrame && (!updates[1] || rg_display_sync(app->frameskipManual)))
         {
             for (int i = 0; i < 256; ++i)
                 currentUpdate->palette[i] = (CRAM565[i] << 8) | (CRAM565[i] >> 8);
-            slowFrame = !rg_display_sync(false);
             currentUpdate->width = screen_width;
             currentUpdate->height = screen_height;
-            rg_display_submit(currentUpdate, 0);
+            rg_display_submit(currentUpdate, updates[1] ? RG_DISPLAY_SUBMIT_BORROW : 0);
+            if (updates[1])
+                borrowedUpdate = currentUpdate;
         }
 
         const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
@@ -477,8 +488,7 @@ void app_main(void)
 
         if (skipFrames == 0)
         {
-            skipFrames = rg_system_get_next_frameskip(
-                work > app->frameTime + 1500 || (drawFrame && slowFrame));
+            skipFrames = rg_system_get_next_frameskip(work > app->frameTime + 1500);
         }
         else if (skipFrames > 0)
         {

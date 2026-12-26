@@ -6,6 +6,7 @@
 #define RG_SCREEN_SPEED             SPI_MASTER_FREQ_80M
 #define RG_SCREEN_BUFFER_LINES      16
 #define RG_DISPLAY_ASYNC_FRAMES     1
+#define RG_SCREEN_PREFER_NATIVE_SCALING 1  // Full-screen RGB565 takes 30.72 ms at 80 MHz
 #define RG_DISPLAY_PPA_VIEWPORT     1   // Match Smooth/Fit and Full to hardware scale precision
 #define RG_SCREEN_BACKLIGHT         1
 #define RG_SCREEN_WIDTH             480

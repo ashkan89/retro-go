@@ -551,7 +551,7 @@ void snes_main(void)
         if (skipFrames == 0)
         {
             skipFrames = rg_system_get_next_frameskip(
-                work > app->frameTime + 1500 || (drawFrame && slowFrame));
+                work > app->frameTime + 1500 || (slowFrame && !async_display));
         }
         else if (skipFrames > 0)
         {

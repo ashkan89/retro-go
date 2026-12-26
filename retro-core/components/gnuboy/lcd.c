@@ -23,7 +23,7 @@ typedef struct
 #define VBANKS GB.vbanks
 #define CYCLES GB.cycles
 
-static byte BUF[0x100];
+static byte BUF[0x100] __attribute__((aligned(4)));
 static int WX, WY;
 static bool pal_dirty;
 
@@ -36,13 +36,33 @@ __attribute__((optimize("unroll-loops")))
 static inline byte *get_patpix(int tile, int x)
 {
 	const byte *vram = VBANKS[0];
-	static byte pix[8];
+	static byte pix[8] __attribute__((aligned(4)));
 
 	if (tile & (1 << 11)) // Vertical Flip
 		vram += ((tile & 0x3FF) << 4) | ((7 - x) << 1);
 	else
 		vram += ((tile & 0x3FF) << 4) | (x << 1);
 
+#if CONFIG_IDF_TARGET_ESP32P4
+	// Expand four bitplane bits into four byte lanes, leftmost pixel first.
+	// VRAM stays authoritative even when a game rewrites a tile mid-frame.
+	static const uint32_t expand[2][16] = {
+		{0x00000000, 0x01000000, 0x00010000, 0x01010000,
+		 0x00000100, 0x01000100, 0x00010100, 0x01010100,
+		 0x00000001, 0x01000001, 0x00010001, 0x01010001,
+		 0x00000101, 0x01000101, 0x00010101, 0x01010101},
+		{0x00000000, 0x00000001, 0x00000100, 0x00000101,
+		 0x00010000, 0x00010001, 0x00010100, 0x00010101,
+		 0x01000000, 0x01000001, 0x01000100, 0x01000101,
+		 0x01010000, 0x01010001, 0x01010100, 0x01010101},
+	};
+	const bool flip = (tile & (1 << 10)) != 0;
+	const uint32_t *lanes = expand[flip];
+	const uint32_t high = lanes[vram[0] >> 4] | (lanes[vram[1] >> 4] << 1);
+	const uint32_t low = lanes[vram[0] & 15] | (lanes[vram[1] & 15] << 1);
+	memcpy(pix, flip ? &low : &high, sizeof(high));
+	memcpy(pix + 4, flip ? &high : &low, sizeof(low));
+#else
 	if (tile & (1 << 10)) // Horizontal Flip
 		for (int k = 0; k < 8; ++k)
 		{
@@ -54,6 +74,7 @@ static inline byte *get_patpix(int tile, int x)
 			pix[7 - k] = ((vram[0] >> k) & 1) | (((vram[1] >> k) & 1) << 1);
 		}
 
+#endif
 	return pix;
 }
 
@@ -394,7 +415,10 @@ RG_EMULATOR_IRAM_ATTR static inline void spr_scan(gb_vs_t *VS, int ns, byte *PRI
 	int i, b, x, pal;
 	byte bgdup[256];
 
-	memcpy(bgdup, BUF, 256);
+	if (!ns)
+		return;
+	// Sprite clipping restricts every background lookup to the visible row.
+	memcpy(bgdup, BUF, GB_WIDTH);
 
 	gb_vs_t *vs = &VS[ns-1];
 

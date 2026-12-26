@@ -63,12 +63,12 @@ static const char *BiosFiles[] = {
     // "KANJI.ROM",
 };
 
-static inline void SubmitFrame(void)
+static inline void SubmitFrame(uint32_t flags)
 {
     int crop_v = CropPicture ? (ScanLines212 ? 8 : 18) : 0;
     currentUpdate->offset = crop_v * currentUpdate->stride;
     currentUpdate->height = HEIGHT - crop_v * 2;
-    rg_display_submit(currentUpdate, 0);
+    rg_display_submit(currentUpdate, flags);
 }
 
 static void process_events(bool gameplay)
@@ -267,7 +267,10 @@ void PutImage(void)
     if (InKeyboard)
         DrawKeyboard(&NormScreen, KBDKeys[KeyboardRow][KeyboardCol]);
 
-    SubmitFrame();
+    // Keep drawing into the same raster when the other one is still in use.
+    if (!rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
+        return;
+    SubmitFrame(RG_DISPLAY_SUBMIT_BORROW);
     currentUpdate = updates[currentUpdate == updates[0]];
     NormScreen.Data = currentUpdate->data;
     XBuf = NormScreen.Data;
@@ -290,6 +293,11 @@ void Keyboard(void)
     else
         skipFrames--;
     // Keyboard() is a convenient place to do our vsync stuff :)
+    // The VDP can switch between 262 and 313 lines during play. Match
+    // the same scanline clock used by PlayAllSound for the frame budget.
+    const int refresh = PALVideo ? 50 : 60;
+    if (app->tickRate != refresh)
+        rg_system_set_tick_rate(refresh);
     rg_system_tick(rg_system_get_frame_work(rg_system_timer() - FrameStartTime, audioWaitStart));
     FrameStartTime = rg_system_timer();
     audioWaitStart = rg_system_get_audio_wait_time();
@@ -309,7 +317,7 @@ unsigned int Mouse(byte N)
 
 int ShowVideo(void)
 {
-    SubmitFrame();
+    SubmitFrame(0);
     rg_system_tick(0);
     return 1;
 }
@@ -418,7 +426,7 @@ static void event_handler(int event, void *arg)
 {
     if (event == RG_EVENT_REDRAW)
     {
-        SubmitFrame();
+        SubmitFrame(0);
     }
 }
 
@@ -464,8 +472,6 @@ void app_main(void)
     };
 
     app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
-    // This is probably not right, but the emulator outputs 440 samples per frame??
-    rg_system_set_tick_rate(55);
 
     updates[0] = rg_surface_create(WIDTH, HEIGHT, RG_PIXEL_565_BE, MEM_FAST);
     updates[1] = rg_surface_create(WIDTH, HEIGHT, RG_PIXEL_565_BE, MEM_FAST);

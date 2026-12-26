@@ -46,6 +46,27 @@ static inline size_t stream_enqueue(i2s_dma_stream_t *stream, const rg_audio_fra
 typedef uint32_t __attribute__((may_alias)) i2s_stereo_word_t;
 _Static_assert(sizeof(rg_audio_frame_t) == sizeof(i2s_stereo_word_t), "Expected 16-bit stereo PCM");
 
+static inline __attribute__((always_inline)) void stream_copy_pcm(volatile i2s_stereo_word_t *dma,
+                                                                  const i2s_stereo_word_t *pcm, size_t count)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    // The usual 128/192-frame descriptors and both sides of a ring wrap
+    // are multiples of four. Keep the EOF callback independent of libc.
+    while (count >= 4)
+    {
+        dma[0] = pcm[0];
+        dma[1] = pcm[1];
+        dma[2] = pcm[2];
+        dma[3] = pcm[3];
+        dma += 4;
+        pcm += 4;
+        count -= 4;
+    }
+#endif
+    for (size_t i = 0; i < count; ++i)
+        dma[i] = pcm[i];
+}
+
 static inline __attribute__((always_inline)) size_t stream_refill(i2s_dma_stream_t *stream,
                                                                  void *dma_buffer, size_t frames)
 {
@@ -69,10 +90,9 @@ static inline __attribute__((always_inline)) size_t stream_refill(i2s_dma_stream
         const size_t first = RG_MIN(count, RG_AUDIO_QUEUE_LENGTH - offset);
         // Volatile DMA stores keep the interrupt independent of libc code
         // placement. The I2S driver handles cache synchronization.
-        for (size_t i = 0; i < first; ++i)
-            dma[i] = pcm[offset + i];
-        for (size_t i = first; i < count; ++i)
-            dma[i] = pcm[i - first];
+        stream_copy_pcm(dma, pcm + offset, first);
+        if (first < count)
+            stream_copy_pcm(dma + first, pcm, count - first);
         __atomic_store_n(&stream->read, read + count, __ATOMIC_SEQ_CST);
     }
     for (size_t i = count; i < frames; ++i)
