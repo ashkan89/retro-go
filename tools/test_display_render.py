@@ -23,7 +23,7 @@ code = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
 #define p4_copy_rgb565_be p4_uninstrumented_copy_rgb565_be
 #include "drivers/display/p4_pixels.h"
 #undef p4_copy_rgb565_be
@@ -295,7 +295,7 @@ int main(void) {
 #if CONFIG_IDF_TARGET_ESP32P4
 #if RG_SCREEN_DRIVER != 2
     // At 2x scale a clean indexed frame needs only one hash of each
-    // 160-byte source row on rev 3.x. It never takes a SPI staging buffer.
+    // 160-byte source row on both P4 revisions. It never takes a SPI staging buffer.
     static uint16_t indexed_pixels[120][80];
     memset(indexed_pixels, 42, sizeof(indexed_pixels));
     rg_surface_t indexed = {.width=160,.height=120,.format=LCD_SWAP_PALETTE_FORMAT,
@@ -309,11 +309,7 @@ int main(void) {
     int buffers_before = dma_buffer_requests;
     hashed_bytes = 0;
     assert(!write_update(&indexed, NULL));
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
     assert(hashed_bytes == sizeof(indexed_pixels) && dma_buffer_requests == buffers_before);
-#else
-    assert(hashed_bytes == sizeof(indexed_pixels) * 4 && dma_buffer_requests > buffers_before);
-#endif
 
     // PPA outputs an odd-width viewport. Redraw a row starting at an odd
     // pixel offset and send only that row from the aligned SPI buffer base.
@@ -374,7 +370,7 @@ int main(void) {
     invalidate_display_rows(2, 1);
     assert(write_update(&nearest, NULL));
 #endif
-#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#if CONFIG_IDF_TARGET_ESP32P4
     // Exercise the production crop map and renderer together. A crop of 3
     // output pixels at 2x zoom starts at a fractional source coordinate.
     uint16_t crop_pixels[8][12];
@@ -412,7 +408,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'render.c'
     exe = Path(tmp) / ('render.exe' if os.name == 'nt' else 'render')
     src.write_text(code)
-    for hardware, driver, revision in ((0, 0, 0), (1, 0, 100), (1, 0, 301), (1, 2, 301)):
+    for hardware, driver, revision in ((0, 0, 0), (1, 0, 100), (1, 0, 301), (1, 2, 100), (1, 2, 301)):
         subprocess.run([args.cc, '-std=gnu99', '-O2', '-UNDEBUG', f'-DCONFIG_IDF_TARGET_ESP32P4={hardware}',
                         f'-DRG_SCREEN_DRIVER={driver}', f'-DCONFIG_ESP32P4_REV_MIN_FULL={revision}',
                         '-I' + str(root / 'components/retro-go'),
