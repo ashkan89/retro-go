@@ -3359,6 +3359,7 @@ void rg_gui_options_menu(void)
     rg_settings_commit();
 
     rg_audio_set_mute(false);
+    rg_system_reset_frame_clock();
 }
 
 void rg_gui_about_menu(void)
@@ -3598,6 +3599,9 @@ void rg_gui_game_menu(void)
 #endif
         {5500, _("Options"),         NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         {6000, _("About"),           NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+#ifdef RG_PERF_PROFILE
+        {6500, "Performance overlay", NULL, RG_DIALOG_FLAG_NORMAL, NULL},
+#endif
         {7000, _("Quit"),            NULL, RG_DIALOG_FLAG_NORMAL, NULL},
         RG_DIALOG_END
     };
@@ -3648,10 +3652,16 @@ void rg_gui_game_menu(void)
     case 6000:
         rg_gui_about_menu();
         break;
+#ifdef RG_PERF_PROFILE
+    case 6500:
+        rg_perf_toggle_overlay();
+        break;
+#endif
     case 7000:
         rg_system_exit();
         break;
     }
 
     rg_audio_set_mute(false);
+    rg_system_reset_frame_clock();
 }

@@ -29,6 +29,18 @@ static bool sn76489_enabled = true;
 static int audio_phase;
 static int audio_flushed;
 
+static inline int mixed_sample(int index)
+{
+    const int fm = yfm_enabled ? gwenesis_ym2612_buffer[index] : 0;
+    return fm + (sn76489_enabled ? gwenesis_sn76489_buffer[index] : 0);
+}
+
+static inline rg_audio_frame_t average_pair(int sum)
+{
+    const int16_t sample = RG_MAX(-32768, RG_MIN(32767, sum / 2));
+    return (rg_audio_frame_t){sample, sample};
+}
+
 // Both chips produce mono PCM at the master clock divided by 1009.
 // Average each pair at the existing half-rate output and carry a lone
 // sample across checkpoints and frame boundaries.
@@ -37,30 +49,33 @@ static void flush_audio(int target)
     static rg_audio_frame_t output[256];
     static int pending;
     static bool have_pending;
+    RG_PERF_BEGIN(synthesis);
     ym2612_run(target);
     gwenesis_SN76489_run(target);
+    RG_PERF_END(APU, synthesis);
     const int end = (target + audio_phase) / AUDIO_FREQ_DIVISOR;
+    int i = audio_flushed;
+    if (i >= end)
+        return;
     size_t count = 0;
-    for (int i = audio_flushed; i < end; ++i)
+    if (have_pending)
     {
-        int mixed = yfm_enabled ? gwenesis_ym2612_buffer[i] : 0;
-        if (sn76489_enabled)
-            mixed += gwenesis_sn76489_buffer[i];
-        if (!have_pending)
-        {
-            pending = mixed;
-            have_pending = true;
-            continue;
-        }
-        const int16_t sample = RG_MAX(-32768, RG_MIN(32767, (pending + mixed) / 2));
-        output[count++] = (rg_audio_frame_t){sample, sample};
-        have_pending = false;
+        output[count++] = average_pair(pending + mixed_sample(i++));
+    }
+    // Work on complete pairs. Only the two ends of a checkpoint need
+    // to consult or update the carry from the previous call.
+    for (; i + 1 < end; i += 2)
+    {
+        output[count++] = average_pair(mixed_sample(i) + mixed_sample(i + 1));
         if (count == RG_COUNT(output))
         {
             rg_audio_submit(output, count);
             count = 0;
         }
     }
+    have_pending = i < end;
+    if (have_pending)
+        pending = mixed_sample(i);
     audio_flushed = end;
     if (count)
         rg_audio_submit(output, count);
@@ -406,8 +421,10 @@ void app_main(void)
 
         while (scan_line < lines_per_frame)
         {
+            RG_PERF_BEGIN(guest);
             m68k_run(system_clock + VDP_CYCLES_PER_LINE);
             z80_run(system_clock + VDP_CYCLES_PER_LINE);
+            RG_PERF_END(CPU, guest);
 
             /* Audio */
             /*  GWENESIS_AUDIO_ACCURATE:
@@ -421,7 +438,11 @@ void app_main(void)
 
             /* Video */
             if (drawFrame && scan_line < screen_height)
-                gwenesis_vdp_render_line(scan_line); /* render scan_line */
+            {
+                RG_PERF_BEGIN(vdp);
+                gwenesis_vdp_render_line(scan_line);
+                RG_PERF_END(VIDEO, vdp);
+            }
 
             // On these lines, the line counter interrupt is reloaded
             if ((scan_line == 0) || (scan_line > screen_height)) {
@@ -472,6 +493,8 @@ void app_main(void)
         // reset m68k cycles to the begin of next frame cycle
         m68k.cycles -= system_clock;
 
+        if (drawFrame)
+            RG_PERF_RASTER();
         if (drawFrame && (!updates[1] || rg_display_sync(app->frameskipManual)))
         {
             for (int i = 0; i < 256; ++i)

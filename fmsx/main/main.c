@@ -13,6 +13,9 @@ static int KeyboardCol, KeyboardRow, KeyboardKey;
 static int64_t KeyboardDebounce = 0;
 static int64_t FrameStartTime;
 static uint32_t audioWaitStart;
+#ifdef RG_PERF_PROFILE
+static rg_perf_mark_t frameMark;
+#endif
 static int KeyboardEmulation, CropPicture;
 static char *PendingLoadSTA = NULL;
 
@@ -264,6 +267,7 @@ void SetColor(byte N, byte R, byte G, byte B)
 
 void PutImage(void)
 {
+    RG_PERF_RASTER();
     if (InKeyboard)
         DrawKeyboard(&NormScreen, KBDKeys[KeyboardRow][KeyboardCol]);
 
@@ -298,9 +302,13 @@ void Keyboard(void)
     const int refresh = PALVideo ? 50 : 60;
     if (app->tickRate != refresh)
         rg_system_set_tick_rate(refresh);
+    RG_PERF_END(CPU, frameMark);
     rg_system_tick(rg_system_get_frame_work(rg_system_timer() - FrameStartTime, audioWaitStart));
     FrameStartTime = rg_system_timer();
     audioWaitStart = rg_system_get_audio_wait_time();
+#ifdef RG_PERF_PROFILE
+    frameMark = rg_perf_begin();
+#endif
 
     if (PendingLoadSTA)
     {
@@ -517,6 +525,11 @@ void app_main(void)
 
     rg_system_apply_saved_overclock();
     RG_LOGI("fMSX start");
+    FrameStartTime = rg_system_timer();
+    audioWaitStart = rg_system_get_audio_wait_time();
+#ifdef RG_PERF_PROFILE
+    frameMark = rg_perf_begin();
+#endif
     fmsx_main(argc, (char **)argv);
 
     RG_LOGI("fMSX ended");

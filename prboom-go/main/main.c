@@ -142,6 +142,7 @@ void I_UpdateNoBlit(void)
 
 void I_FinishUpdate(void)
 {
+    RG_PERF_RASTER();
     rg_display_submit(update, 0);
     if (!rg_display_uses_frame_copy())
         rg_display_sync(true); // Wait for update->buffer to be released
@@ -152,12 +153,20 @@ bool I_StartDisplay(void)
     static int skipFrames;
     if (skipFrames > 0)
     {
+#ifdef RG_PERF_PROFILE
+        rg_perf_skip_presentation();
+#endif
         skipFrames--;
         return false;
     }
 #if RG_AUDIO_FRAME_PACING
     if (!rg_system_get_app()->frameskipManual && rg_display_uses_frame_copy() && !rg_display_sync(false))
+    {
+#ifdef RG_PERF_PROFILE
+        rg_perf_skip_presentation();
+#endif
         return false;
+    }
 #endif
     skipFrames = rg_system_get_frameskip();
     return true;

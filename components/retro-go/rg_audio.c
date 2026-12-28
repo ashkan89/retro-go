@@ -202,6 +202,11 @@ void rg_audio_submit(const rg_audio_frame_t *frames, size_t count)
     if (!frames || !count)
         return;
 
+#ifdef RG_PERF_PROFILE
+    if (!rg_perf_audio_enabled())
+        return;
+    RG_PERF_BEGIN(audio_submit);
+#endif
     // A momentary settings operation must not silently discard a whole audio
     // block. A short bounded wait preserves continuity without stalling a frame.
     bool submitted = false;
@@ -218,6 +223,7 @@ void rg_audio_submit(const rg_audio_frame_t *frames, size_t count)
     counters.totalSamples += count;
     counters.busyTime += rg_system_timer() - time_start;
     counters.failedSubmissions += !submitted;
+    RG_PERF_END(AUDIO, audio_submit);
 }
 
 rg_audio_counters_t rg_audio_get_counters(void)
@@ -280,6 +286,9 @@ void rg_audio_set_sink(const char *driver_name, int device)
 
     rg_audio_deinit();
     rg_audio_init(audio.sampleRate);
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_system_reset_frame_clock();
+#endif
 }
 
 void rg_audio_get_sink_label(char *buffer, size_t length)

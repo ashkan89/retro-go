@@ -7,13 +7,11 @@ firmware is different; the revision compatibility checks remain enabled.
 
 ## CPU frequency
 
-Both targets use **360 MHz**. ESP-IDF 5.5.5's pre-v3 implementation of
-`rtc_clk_cpu_freq_mhz_to_config` supports 90, 180 and 360 MHz, plus crystal
-divisors. It rejects 400 MHz even with `CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3`.
-The rejected setting triggered `assert(res)` in `esp_clk_init` on COM3
-(revision 1.3), causing a boot loop before the factory app could start.
-The experimental 400 MHz override is disabled.
-Firmware revision compatibility checks remain set to v1.x silicon.
+Both targets request **400 MHz** with the experimental pre-v3 override.
+The [Retro-Go component](../../../CMakeLists.txt) selects the repository's
+ESP-IDF 5.5.5 clock patch for this configuration. The stock pre-v3 clock
+driver rejected the same setting during startup on COM3. The patch requires
+qualification on the particular board. See the [revision guide](../../../../../docs/performance/REVISION_COMPATIBILITY.md).
 
 Flash remains 80 MHz QIO and PSRAM remains 200 MHz HEX. Existing 360 MHz
 measurements in the performance notes describe the previous configuration.

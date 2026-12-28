@@ -5,6 +5,7 @@
 #include "pce-go.h"
 #include "pce.h"
 #include "gfx.h"
+#include "rg_perf.h"
 
 // Global struct containing our emulated hardware status
 PCE_t PCE;
@@ -134,7 +135,9 @@ pce_run(void)
 	for (PCE.Scanline = 0; PCE.Scanline < 263; ++PCE.Scanline) {
 		PCE.MaxCycles += PCE.Timer.cycles_per_line;
 		/*while (PCE.MaxCycles > 0) */ {
+			RG_PERF_BEGIN(guest);
 			h6280_run(PCE.MaxCycles);
+			RG_PERF_END(CPU, guest);
 			timer_run(PCE.Cycles);
 			PCE.MaxCycles -= PCE.Cycles;
 			PCE.Cycles = 0;
@@ -143,7 +146,9 @@ pce_run(void)
 		// display wait. The emulation thread owns all PSG registers.
 		if ((PCE.Scanline + 1) % 44 == 0 || PCE.Scanline == 262)
 			osd_audio();
+		RG_PERF_BEGIN(raster);
 		gfx_run();
+		RG_PERF_END(VIDEO, raster);
 	}
 }
 

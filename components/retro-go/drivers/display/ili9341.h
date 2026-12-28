@@ -52,6 +52,9 @@ static void spi_reclaim_transaction(void)
     if ((uintptr_t)t->user & 2)
         spi_buffers[spi_free_buffers++] = (uint16_t *)t->tx_buffer;
     --spi_pending;
+#ifdef RG_PERF_PROFILE
+    rg_perf_lcd_reclaimed();
+#endif
 }
 
 static inline uint16_t *spi_take_buffer(void)
@@ -218,7 +221,12 @@ static inline uint16_t *lcd_get_buffer(size_t length)
 static inline void lcd_send_buffer(uint16_t *buffer, size_t length)
 {
     if (length > 0)
+    {
         spi_queue_transaction(buffer, length * sizeof(*buffer), 3);
+#ifdef RG_PERF_PROFILE
+        rg_perf_lcd_bytes(length * sizeof(*buffer));
+#endif
+    }
     else
         spi_buffers[spi_free_buffers++] = buffer;
 }

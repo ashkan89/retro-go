@@ -26,6 +26,7 @@ code = r'''
 #if CONFIG_IDF_TARGET_ESP32P4
 #define p4_copy_rgb565_be p4_uninstrumented_copy_rgb565_be
 #include "drivers/display/p4_pixels.h"
+#include "rg_pixels.h"
 #undef p4_copy_rgb565_be
 #endif
 #define IRAM_ATTR

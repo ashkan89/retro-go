@@ -4,6 +4,7 @@
 #include "esp_heap_caps.h"
 #include <string.h>
 #include "p4_scale_geometry.h"
+#include "rg_pixels.h"
 
 static ppa_client_handle_t ppa_scaler;
 static rg_surface_t ppa_surface;
@@ -75,20 +76,7 @@ static bool p4_scale_into(const rg_surface_t *source, int width, int height, boo
         {
             const uint8_t *row = (const uint8_t *)input + y * source->stride;
             uint16_t *dest = (uint16_t *)ppa_input + y * source->width;
-            int x = 0;
-            // Write pairs to PSRAM for the common even-width rasters. Odd
-            // rows may begin on a halfword boundary and use the scalar path.
-            if (!((uintptr_t)dest & 3))
-            {
-                uint16_t *aligned = __builtin_assume_aligned(dest, 4);
-                for (; x + 1 < source->width; x += 2)
-                {
-                    uint32_t pair = source->palette[row[x]] | ((uint32_t)source->palette[row[x + 1]] << 16);
-                    memcpy(aligned + x, &pair, sizeof(pair));
-                }
-            }
-            for (; x < source->width; ++x)
-                dest[x] = source->palette[row[x]];
+            rg_expand_rgb565(dest, row, source->width, source->palette);
         }
         input = ppa_input;
         input_width = source->width;

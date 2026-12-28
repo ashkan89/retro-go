@@ -25,12 +25,22 @@ typedef _Bool bool;
 #define RG_EVENT_SPEEDUP 0
 typedef struct {
     int frameskip, frameskipValue, frameskipAutoMinimum, tickRate, frameTime;
+#if CONFIG_IDF_TARGET_ESP32P4
+    const char *romPath, *name;
+#endif
     bool frameskipManual, frameskipDisplayOnly;
     float speed;
 } rg_app_t;
 static rg_app_t app;
 static struct { int lastTick, busyTime, ticks; } statistics;
 static int rg_system_timer(void) { return 0; }
+#if CONFIG_IDF_TARGET_ESP32P4
+static const char *rg_audio_get_driver(void) { return "i2s"; }
+static void rg_task_delay(unsigned ms) {}
+static int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a - *b; }
+#define RG_MAX_FPS 60
+#define RG_AUDIO_FRAME_PACING 0
+#endif
 static void screen_timeout_tick(void) {}
 static int UPeriod;
 static bool saved_mode;
@@ -142,9 +152,10 @@ def main():
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     source = "#define CONFIG_IDF_TARGET_ESP32P4 1\n" + STUBS
+    source += (ROOT / "components/retro-go/rg_frame_clock.h").read_text().replace("#pragma once", "")
     source += section(ROOT / "components/retro-go/rg_system.c",
-                      "static int frame_debt;", "static bool screen_timeout_enabled(void)\n{").replace(
-                          "static int frame_debt;\n#endif", "static int frame_debt;")
+                      "static rg_frame_clock_t frame_clock;", "static bool screen_timeout_enabled(void)\n{").replace(
+                          "static bool timer_pacing;\n#endif", "static bool timer_pacing;")
     source += section(ROOT / "components/retro-go/rg_system.c",
                             "void rg_system_set_frameskip", "float rg_system_get_app_speed")
     source += section(ROOT / "components/retro-go/rg_gui.c",

@@ -138,7 +138,7 @@ typedef struct
    u32 sample_table_idx;
 } gbc_sound_struct;
 
-const extern s8 square_pattern_duty[4][8];
+extern const s8 square_pattern_duty[4][8];
 extern direct_sound_struct direct_sound_channel[2];
 extern gbc_sound_struct gbc_sound_channel[4];
 extern u32 gbc_sound_master_volume_left;

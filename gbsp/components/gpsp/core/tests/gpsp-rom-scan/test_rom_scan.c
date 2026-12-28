@@ -99,7 +99,7 @@ static void reset(void)
 
 static struct rom_scan_result scan(unsigned count)
 {
-    uint8_t *blocks[8];
+    uint8_t *blocks[8] = {0};
     struct rom_scan_result result;
     unsigned i;
 

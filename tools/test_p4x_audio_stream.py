@@ -16,7 +16,7 @@ pace_counter = system[start:system.index('\n#endif', start)]
 start = system_header.index('static inline int rg_system_get_frame_work(')
 frame_work = system_header[start:system_header.index('\n}', start) + 2]
 start = source.index('static bool IRAM_ATTR i2s_refill_on_sent(')
-callback = source[start:source.index('\n#endif', start)]
+callback = source[start:source.index('\n}', start) + 2]
 start = source.index('static void reset_dma_stream(')
 reset_stream = source[start:source.index('\nstatic void stop_dma_stream(', start)]
 start = source.index('static void reconfigure_dma_stream(')
@@ -29,6 +29,7 @@ harness = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "rg_perf.h"
 #define IRAM_ATTR
 #define CONFIG_IDF_TARGET_ESP32P4 1
 #define RG_MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -316,5 +317,5 @@ with tempfile.TemporaryDirectory() as tmp:
     compiler = [args.cc, 'cc'] if Path(args.cc).stem.lower() == 'zig' else [args.cc]
     for frames in (128, 192):
         subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', f'-DBUFFER_FRAMES={frames}',
-                        '-I', str(driver), str(src), '-o', str(exe)], check=True)
+                        '-I', str(driver), '-I', str(driver.parents[1]), str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

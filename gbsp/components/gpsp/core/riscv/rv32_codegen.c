@@ -190,7 +190,7 @@ static bool emit_word(gpsp_rv32_code *code, uint32_t word)
       code->ptr > code->end)
     return false;
   uint16_t half;
-  if (gpsp_rv32_code_may_compress(code) && compressed_form(word, &half))
+  if (code->compress && !code->fixed_depth && compressed_form(word, &half))
   {
     if ((size_t)(code->end - code->ptr) < sizeof(half))
       return false;
@@ -198,7 +198,7 @@ static bool emit_word(gpsp_rv32_code *code, uint32_t word)
     if (gpsp_rv32_test_emit_hook)
       gpsp_rv32_test_emit_hook(code);
 #endif
-    memcpy(code->ptr, &half, sizeof(half));
+    memcpy(__builtin_assume_aligned(code->ptr, 2), &half, sizeof(half));
     code->ptr += sizeof(half);
     return true;
   }
@@ -210,7 +210,12 @@ static bool emit_word(gpsp_rv32_code *code, uint32_t word)
 #endif
 
   /* RV32I instructions are 32-bit little-endian words. */
-  memcpy(code->ptr, &word, sizeof(word));
+  // The checked cursor is halfword aligned. RVC may leave a 32-bit
+  // instruction at +2, so the compiler must still support two stores.
+  if ((uintptr_t)code->ptr & 2)
+    memcpy(__builtin_assume_aligned(code->ptr, 2), &word, sizeof(word));
+  else
+    memcpy(__builtin_assume_aligned(code->ptr, 4), &word, sizeof(word));
   code->ptr += sizeof(word);
   return true;
 }
@@ -224,7 +229,7 @@ static bool emit_half(gpsp_rv32_code *code, uint16_t half)
   if (gpsp_rv32_test_emit_hook)
     gpsp_rv32_test_emit_hook(code);
 #endif
-  memcpy(code->ptr, &half, sizeof(half));
+  memcpy(__builtin_assume_aligned(code->ptr, 2), &half, sizeof(half));
   code->ptr += sizeof(half);
   return true;
 }

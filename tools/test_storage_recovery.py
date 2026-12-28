@@ -33,6 +33,7 @@ BASE = r'''
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include "rg_perf.h"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>

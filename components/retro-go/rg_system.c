@@ -11,6 +11,10 @@
 #include "rg_usb_hid.h"
 #include "rg_usb_xinput.h"
 #include "rg_usb_msc.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "rg_p4.h"
+#include "rg_frame_clock.h"
+#endif
 
 #ifdef ESP_PLATFORM
 #include <freertos/FreeRTOS.h>
@@ -592,15 +596,14 @@ static void update_statistics(void)
         float partFrames = counters.partFrames - previous.partFrames;
         float frames = counters.totalFrames - previous.totalFrames;
 
-        // Hard to fix this sync issue without a lock, which I don't want to use...
-        ticks = RG_MAX(ticks, frames);
-
+        // A submission may cross a sampling boundary or be a UI redraw.
+        // Only emulator ticks count toward guest speed.
         statistics.totalFPS = ticks / totalTimeSecs;
-        statistics.skippedFPS = (ticks - frames) / totalTimeSecs;
+        statistics.skippedFPS = RG_MAX(0.f, ticks - frames) / totalTimeSecs;
         statistics.fullFPS = fullFrames / totalTimeSecs;
         statistics.partialFPS = partFrames / totalTimeSecs;
         statistics.busyPercent = busyTime / totalTime * 100.f;
-        statistics.speedPercent = app.tickRate > 0 ? (statistics.totalFPS / app.tickRate * 100.f) : 100.f;
+        statistics.speedPercent = app.tickRate > 0 ? (statistics.totalFPS / rg_system_get_native_rate() * 100.f) : 100.f;
     }
     statistics.uptime = rg_system_timer() / 1000000;
 
@@ -647,6 +650,10 @@ static void system_monitor_task(void *arg)
         rtcValue = time(NULL);
 
         update_statistics();
+#ifdef RG_PERF_PROFILE
+        if (!rg_perf_replay())
+            rg_perf_report();
+#endif
 
         rg_battery_t battery = rg_input_read_battery();
         rg_system_set_indicator(RG_INDICATOR_POWER_LOW, (battery.present && battery.level <= 2.f));
@@ -669,7 +676,7 @@ static void system_monitor_task(void *arg)
         // Auto frameskip
         if (!app.frameskipManual && !app.frameskipDisplayOnly && statistics.ticks > app.tickRate * 2)
         {
-            float speed = ((float)statistics.totalFPS / app.tickRate) * 100.f / app.speed;
+            float speed = statistics.speedPercent / app.speed;
             if (speed > 99.f && statistics.busyPercent < 85.f &&
                 app.frameskip > app.frameskipAutoMinimum)
             {
@@ -840,6 +847,9 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
 
     // Do this very early, may be needed to enable serial console
     platform_init();
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_p4_init();
+#endif
 
 #if defined(ESP_PLATFORM)
     esp_reset_reason_t r_reason = esp_reset_reason();
@@ -964,9 +974,15 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     app.indicatorsMask = rg_settings_get_number(NS_GLOBAL, SETTING_INDICATOR_MASK, app.indicatorsMask);
     app.saveSlot = (app.bootFlags & RG_BOOT_SLOT_MASK) >> 4;
     app.romPath = app.bootArgs ?: ""; // For whatever reason some of our code isn't NULL-aware, sigh..
+#ifdef RG_PERF_PROFILE
+    rg_perf_init();
+#endif
 
     rg_gui_draw_hourglass();
     rg_audio_init(roundf(sampleRate * get_audio_clock_correction()));
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_system_reset_frame_clock();
+#endif
 
     rg_system_set_timezone(rg_settings_get_string(NS_GLOBAL, SETTING_TIMEZONE, "EST+5"));
     rg_system_load_time();
@@ -995,7 +1011,12 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     screen_timeout_owner = xTaskGetCurrentTaskHandle();
 #endif
 
-    rg_task_create("rg_sysmon", &system_monitor_task, NULL, 3 * 1024, RG_TASK_PRIORITY_5, RG_TASK_AFFINITY_IO);
+#ifdef RG_PERF_PROFILE
+    const size_t monitor_stack = 6 * 1024; // Includes formatted floating-point reports.
+#else
+    const size_t monitor_stack = 3 * 1024;
+#endif
+    rg_task_create("rg_sysmon", &system_monitor_task, NULL, monitor_stack, RG_TASK_PRIORITY_5, RG_TASK_AFFINITY_IO);
     app.initialized = true;
 
     update_memory_statistics();
@@ -1308,13 +1329,69 @@ rg_stats_t rg_system_get_stats(void)
     return statistics;
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+static rg_frame_clock_t frame_clock;
+static double native_rate = 60.0;
+static int frame_debt;
+static bool timer_pacing;
+#endif
+
+void rg_system_reset_frame_clock(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_frame_clock_init(&frame_clock, native_rate * app.speed);
+    frame_clock.deadline = rg_system_timer();
+    frame_debt = 0;
+    app.frameTime = frame_clock.whole;
+    const char *driver = rg_audio_get_driver();
+    timer_pacing = app.romPath && *app.romPath && strcmp(app.name, "prboom-go") != 0 &&
+                   (!driver || strcmp(driver, "i2s") != 0);
+#ifdef RG_PERF_PROFILE
+    timer_pacing &= !rg_perf_unpaced();
+#endif
+#endif
+}
+
+double rg_system_get_native_rate(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    return native_rate;
+#else
+    return app.tickRate;
+#endif
+}
+
+void rg_system_set_native_rate(double hz)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (!(hz >= 1 && hz < RG_MAX_FPS + 0.5))
+        return;
+    if (native_rate != hz || !frame_clock.whole)
+    {
+        native_rate = hz;
+        app.tickRate = (int)(hz + 0.5);
+        // Lynx changes the frame length as the display clock changes.
+        // Keep the previous deadline and fractional carry across these changes.
+        rg_frame_clock_set_rate(&frame_clock, native_rate * app.speed);
+        app.frameTime = frame_clock.whole;
+    }
+#else
+    rg_system_set_tick_rate((int)(hz + 0.5));
+#endif
+}
+
 void rg_system_set_tick_rate(int tickRate)
 {
     app.tickRate = RG_MIN(tickRate, RG_MAX_FPS);
+#if CONFIG_IDF_TARGET_ESP32P4
+    native_rate = app.tickRate > 0 ? app.tickRate : 1;
+    rg_system_reset_frame_clock();
+#else
     if (app.tickRate > 0)
         app.frameTime = 1000000 / (app.tickRate * app.speed);
     else
         app.frameTime = 1000000;
+#endif
 }
 
 int rg_system_get_tick_rate(void)
@@ -1337,13 +1414,17 @@ void rg_system_record_audio_wait(uint32_t microseconds)
 }
 #endif
 
-#if CONFIG_IDF_TARGET_ESP32P4
-static int frame_debt;
-#endif
-
 void rg_system_tick(int busyTime)
 {
 #if CONFIG_IDF_TARGET_ESP32P4
+    // I2S backpressure owns the clock for audio-paced games. The timer
+    // handles silent sinks, with a carried deadline to absorb tick jitter.
+    if (timer_pacing && busyTime > 0)
+    {
+        const int64_t remaining = rg_frame_clock_advance(&frame_clock, rg_system_timer());
+        if (remaining >= 1000)
+            rg_task_delay(remaining / 1000);
+    }
     // Audio-paced cores can absorb occasional late frames in the PCM ring.
     // Count work on skipped frames too, so a cheap frame repays the debt.
     // Limit credit to a third of a frame and tolerate small clock differences.
@@ -1355,6 +1436,9 @@ void rg_system_tick(int busyTime)
     statistics.lastTick = rg_system_timer();
     statistics.busyTime += busyTime;
     statistics.ticks++;
+#ifdef RG_PERF_PROFILE
+    rg_perf_tick(busyTime, statistics.lastTick);
+#endif
     screen_timeout_tick();
     // WDT_RELOAD(WDT_TIMEOUT);
 }
@@ -1939,8 +2023,12 @@ void rg_system_set_app_speed(float speed)
         return;
     if (!app.frameskipManual)
         app.frameskip = newSpeed == 1.f ? app.frameskipAutoMinimum : (int)((newSpeed - 0.5f) * 3);
-    app.frameTime = 1000000.f / (app.tickRate * newSpeed);
     app.speed = newSpeed;
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_system_reset_frame_clock();
+#else
+    app.frameTime = 1000000.f / (app.tickRate * newSpeed);
+#endif
     update_audio_sample_rate();
     rg_system_event(RG_EVENT_SPEEDUP, NULL);
 }
@@ -2087,6 +2175,10 @@ static void restore_experimental_overclock(int level)
 
 int rg_system_get_cpu_speed(void)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (rg_p4_caps()->cpu_hz)
+        return rg_p4_caps()->cpu_hz / 1000000;
+#endif
     if (overclockMhz)
         return overclockMhz;
     return get_default_cpu_mhz();
@@ -2094,7 +2186,12 @@ int rg_system_get_cpu_speed(void)
 
 char *rg_emu_get_path(rg_path_type_t pathType, const char *filename)
 {
-    char *buffer = malloc(RG_PATH_MAX + 1);
+    size_t capacity = RG_PATH_MAX + 1;
+#ifdef RG_PERF_PROFILE
+    if (rg_perf_replay())
+        capacity += sizeof("/bench") - 1;
+#endif
+    char *buffer = malloc(capacity);
     int type = pathType & ~0xFF;
     int slot = pathType & 0xFF;
 
@@ -2112,6 +2209,10 @@ char *rg_emu_get_path(rg_path_type_t pathType, const char *filename)
     else
         strcpy(buffer, RG_STORAGE_ROOT);
 
+#ifdef RG_PERF_PROFILE
+    if (rg_perf_replay() && (type == RG_PATH_SAVE_STATE || type == RG_PATH_SAVE_SRAM || type == RG_PATH_SCREENSHOT))
+        strcat(buffer, "/bench");
+#endif
     if (filename != NULL)
     {
         // Often filename will be an absolute ROM, let's remove that part!
@@ -2189,6 +2290,7 @@ bool rg_emu_load_state(uint8_t slot)
 
     free(filename);
     restore_experimental_overclock(restoreOverclock);
+    rg_system_reset_frame_clock();
 
     return success;
 }
@@ -2333,6 +2435,7 @@ rg_emu_states_t *rg_emu_get_states(const char *romPath, size_t slots)
 bool rg_emu_reset(bool hard)
 {
     rg_system_set_app_speed(1.f);
+    rg_system_reset_frame_clock();
     if (app.handlers.reset)
         return app.handlers.reset(hard);
     return false;

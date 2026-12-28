@@ -8,10 +8,9 @@ P4X / revision 3.x needs another target. Revision checks stay enabled.
 
 ## CPU and wiring
 
-The CPU runs at **360 MHz**. ESP-IDF 5.5.5's pre-v3 runtime clock driver
-rejects 400 MHz even when its experimental Kconfig override is enabled.
-That setting caused the factory app to assert in `esp_clk_init` and reboot
-on the connected revision 1.3 board before application startup.
+The target requests **400 MHz** using the experimental pre-v3 clock override
+and the repository's ESP-IDF 5.5.5 clock patch. See the [revision guide](../../../../../docs/performance/REVISION_COMPATIBILITY.md)
+for qualification and the historical COM3 results below for the stock driver.
 
 Use the onboard J5 card socket in **4-bit SDMMC slot 0**, GPIO39-44, LDO4
 at 3.3 V, up to 40 MHz. Remove the old external SPI SD module/wires on
@@ -118,12 +117,12 @@ padding and must be written at flash offset **0**, although its P4 bootloader
 is at **0x2000**. The factory updater uses that same P4 bootloader range.
 Do not flash an S3 image on P4.
 
-## Boot-loop repair: COM3, 2026-11-11
+## Historical boot-loop repair on COM3, 2026-11-11
 
 The 400 MHz image repeatedly asserted at `0x48000d02` before factory startup.
 Disassembly placed the assertion in `esp_clk_init`: the pre-v3 runtime clock
-driver rejects 400 MHz. Both revision-1.x target defaults now select 360 MHz
-and disable the experimental override; the native board checks enforce this.
+driver rejected 400 MHz. The repair at that time selected 360 MHz and disabled
+the experimental override. The current build uses the patched clock driver.
 The corrected factory app reached `Retro-Go ready` across three reset captures.
 The corrected launcher also mounted `/sd` and reached `Retro-Go ready`.
 All eight release apps were rebuilt with 360 MHz configurations and packed

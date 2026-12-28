@@ -52,6 +52,8 @@ uint8_t *osd_gfx_framebuffer(int width, int height)
 
 void osd_vsync(void)
 {
+    if (drawFrame)
+        RG_PERF_RASTER();
     if (drawFrame && rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
     {
         rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
@@ -61,6 +63,7 @@ void osd_vsync(void)
     const int work = rg_system_get_frame_work(rg_system_timer() - frameStart, audioWaitStart);
     // Let the audio clock pace emulation. A second timer would drift against
     // the hardware sample clock and periodically starve the PCM queue.
+#if !CONFIG_IDF_TARGET_ESP32P4
     const char *driver = rg_audio_get_driver();
     if (!RG_AUDIO_FRAME_PACING || !driver || strcmp(driver, "i2s") != 0)
     {
@@ -69,6 +72,7 @@ void osd_vsync(void)
             rg_usleep(remaining);
     }
 
+#endif
     rg_system_tick(work);
     if (skipFrames == 0)
     {

@@ -118,6 +118,7 @@ mega = r'''
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "rg_perf.h"
 #define RG_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define RG_MIN(a,b) ((a)<(b)?(a):(b))
 #define RG_MAX(a,b) ((a)>(b)?(a):(b))
@@ -174,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ]:
         src, exe = Path(tmp) / 'test.c', Path(tmp) / 'test.exe'
         src.write_text(code)
-        subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', '-I', str(includes),
+        subprocess.run([*compiler, '-std=c11', '-O2', '-UNDEBUG', '-I', str(includes), '-I', str(root / 'components/retro-go'),
                         str(src), *(str(includes / path) for path in extra), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         print(f'PASS: {name} audio')

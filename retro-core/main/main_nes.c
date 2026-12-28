@@ -329,7 +329,11 @@ void nes_nofrendo_main(void)
 
         input_update(0, buttons);
         input_update(1, buttons2);
+        RG_PERF_BEGIN(guest);
         nes_emulate(drawFrame);
+        RG_PERF_END(CPU, guest);
+        if (drawFrame)
+            RG_PERF_RASTER();
 
         const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
         rg_system_tick(work);

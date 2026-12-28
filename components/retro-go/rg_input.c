@@ -643,11 +643,17 @@ uint32_t rg_input_read_gamepad(void)
 
 uint32_t rg_input_read_gamepad_player(rg_player_t player)
 {
+    RG_PERF_BEGIN(input);
+    uint32_t keys = 0;
     if (player == RG_PLAYER_1)
-        return rg_system_filter_screen_timeout_input(rg_input_read_gamepad_unfiltered());
-    if (player < 0 || player >= RG_PLAYER_COUNT)
-        return 0;
-    return gamepad_state[player];
+        keys = rg_system_filter_screen_timeout_input(rg_input_read_gamepad_unfiltered());
+    else if (player >= 0 && player < RG_PLAYER_COUNT)
+        keys = gamepad_state[player];
+#ifdef RG_PERF_PROFILE
+    keys = rg_perf_input(player, keys);
+#endif
+    RG_PERF_END(INPUT, input);
+    return keys;
 }
 
 uint32_t rg_input_apply_turbo(uint32_t keys, rg_player_t player)

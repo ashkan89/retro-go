@@ -130,8 +130,12 @@ psg_update_chan(sample_t *buf, int ch, size_t dwSize)
 		 */
 		uint32_t fixed_inc = ((CLOCK_PSG / samplerate) << 16) / Tp;
 
+		// Keep the oscillator in registers for the whole block. The
+		// first index can differ from the phase after a register write.
+		uint32_t phase = chan->wave_accum;
+		unsigned index = chan->wave_index;
 		while (buf < buf_end) {
-			if ((sample = (chan->wave_data[chan->wave_index] - 16)) >= 0)
+			if ((sample = (chan->wave_data[index] - 16)) >= 0)
 				sample++;
 
 			*buf++ = (sample * lvol);
@@ -140,10 +144,11 @@ psg_update_chan(sample_t *buf, int ch, size_t dwSize)
 				*buf++ = (sample * rvol);
 			}
 
-			chan->wave_accum += fixed_inc;
-			chan->wave_accum &= 0x1FFFFF;	/* (31 << 16) + 0xFFFF */
-			chan->wave_index = chan->wave_accum >> 16;
+			phase = (phase + fixed_inc) & 0x1FFFFF;
+			index = phase >> 16;
 		}
+		chan->wave_accum = phase;
+		chan->wave_index = index;
 	}
 
 	if (buf < buf_end) {
@@ -186,6 +191,15 @@ psg_update(int16_t *output, size_t length, uint32_t channels)
 
 	for (int i = 0; i < PSG_CHANNELS; i++)
 	{
+		psg_chan_t *chan = &PCE.PSG.chan[i];
+		// A stopped oscillator with no queued DDA samples contributes
+		// silence. Preserve its reset even when the channel is masked.
+		if (!(chan->control & (PSG_CHAN_ENABLE | PSG_DDA_ENABLE)) &&
+		    !chan->dda_count && !chan->dda_repeat)
+		{
+			chan->wave_accum = 0;
+			continue;
+		}
 		sample_t mix_buffer[length];
 		psg_update_chan(mix_buffer, i, length);
 
@@ -193,9 +207,11 @@ psg_update(int16_t *output, size_t length, uint32_t channels)
 		if (!(channels & (1 << i)))
 			continue;
 
-		for (int j = 0; j < length; j += 2) {
+		for (size_t j = 0; j + 1 < length; j += 2) {
 			output[j] += mix_buffer[j] * lvol;
 			output[j + 1] += mix_buffer[j + 1] * rvol;
 		}
+		if (length & 1)
+			output[length - 1] += mix_buffer[length - 1] * lvol;
 	}
 }

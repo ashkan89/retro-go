@@ -66,8 +66,11 @@ void app_main(void)
         // Do not overwrite a surface still being transferred or wait behind a
         // slow display update before generating the next frame's audio.
         if (RenderFlag) RenderFlag = rg_display_sync(false);
+        RG_PERF_BEGIN(guest);
         core->step(keys, next);
+        RG_PERF_END(CPU, guest);
         if (RenderFlag) {
+            RG_PERF_RASTER();
             current = next;
             // The next step always writes the other raster, and the
             // readiness check prevents swapping while this one is borrowed.

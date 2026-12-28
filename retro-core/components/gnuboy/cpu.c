@@ -221,18 +221,14 @@ static inline int exec_cb(void)
 	// All instructions use 2 cycles + 1 additional cycle per HL read or write
 	uint8_t op = FETCH;
 	uint8_t b, hl, val;
-	uint8_t *r;
-
-	switch (op & 7)
+	// Only the (HL) operand needs a bus transaction. Preserve the
+	// read-only BIT path and the extra cycles for memory operands.
+	static uint8_t *const registers[] = {&B, &C, &D, &E, &H, &L, NULL, &A};
+	uint8_t *r = registers[op & 7];
+	if (!r)
 	{
-	case 0: r = &B; break;
-	case 1: r = &C; break;
-	case 2: r = &D; break;
-	case 3: r = &E; break;
-	case 4: r = &H; break;
-	case 5: r = &L; break;
-	case 6: r = &hl; hl = readb(HL); break;
-	case 7: r = &A; break;
+		hl = readb(HL);
+		r = &hl;
 	}
 
 	op >>= 3;

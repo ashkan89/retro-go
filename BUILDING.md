@@ -22,6 +22,26 @@ For the WT9932P4C61-TINY with P4 v3.x silicon and onboard C61 Wi-Fi, use the
 [`esp32-p4x-n16r32-*` targets](components/retro-go/targets/wt9932p4c61-tiny/README.md)
 with ESP-IDF 5.5.5.
 
+### P4 performance builds
+
+Both P4 families target **400 MHz**. Rev 1.x uses the repository's experimental
+clock patch for qualified hardware. Rev 3.1 and later uses the stock IDF clock.
+The [revision guide](docs/performance/REVISION_COMPATIBILITY.md) covers the hardware checks.
+
+With the ESP-IDF 5.5.5 environment active, build and verify both ILI9488 targets
+with production and profiling settings.
+
+```sh
+python tools/performance/firmware.py --build --version 2a745797-perf
+```
+
+For a single image use `python rg_tool.py --target esp32-p4-n16r32-ili9488 --perf-profile performance build-img`.
+Use `profiling` for the diagnostic build. The images, application ELFs, maps and
+configuration files go under `build/performance/<target>/<profile>/`. The
+[benchmark guide](docs/performance/BASELINE_BENCHMARKS.md) covers replay and comparisons.
+After rebuilding selected applications, use `firmware.py --pack --version 2a745797-perf`
+to reassemble and verify the four complete images from the existing binaries.
+
 ### ESP-IDF Patches
 Patching esp-idf may be required for full functionality. Patches are located in `tools/patches` and can be applied to your global esp-idf installation, they will not break your other projects/devices.
 - `sdcard-fix`: This patch is mandatory for the ODROID-GO (and clones).

@@ -1,5 +1,6 @@
 #include "rg_system.h"
 #include "rg_display.h"
+#include "rg_pixels.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +101,7 @@ static inline void lcd_unlock(void) {}
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32P4
+#include "rg_p4.h"
 #include "drivers/display/p4_ppa.h"
 #include "drivers/display/p4_pixels.h"
 #ifdef RG_P4_SELFTEST
@@ -505,6 +507,13 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                     line_buffer_ptr += draw_width;
                 }
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
+                else if (unscaled_x && (format & RG_PIXEL_PALETTE))
+                {
+                    rg_expand_rgb565(line_buffer_ptr, source_row, draw_width, palette);
+                    line_buffer_ptr += draw_width;
+                }
+#endif
                 else if (format & RG_PIXEL_PALETTE)
                     RENDER_LINE(uint8_t, palette[buffer[x]])
                 else if (format == LCD_SWAP_PIXEL_FORMAT)
@@ -838,8 +847,18 @@ static void display_task(void *arg)
         }
 
         bool source_released = false;
+        RG_PERF_BEGIN(display_work);
         const bool changed = write_update(msg.dataPtr,
             (msg.type & RG_DISPLAY_SUBMIT_HOLD_SOURCE) ? NULL : &source_released);
+#ifdef RG_PERF_PROFILE
+#if RG_SCREEN_DRIVER == 2
+        rg_perf_display_done(msg.perf_frame, msg.perf_input_us, changed, lcd_pending);
+#else
+        rg_perf_display_done(msg.perf_frame, msg.perf_input_us, changed, spi_pending);
+#endif
+        rg_perf_draw_overlay();
+#endif
+        RG_PERF_END(DISPLAY, display_work);
         lcd_unlock();
         if (!source_released)
             release_display_source();
@@ -1010,6 +1029,10 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
     // Those things should probably be asserted, but this is a new system let's be forgiving...
     if (!update || !update->data)
         return;
+#ifdef RG_PERF_PROFILE
+    if (!rg_perf_lcd_enabled())
+        return;
+#endif
 
     const bool copy_frame = rg_display_uses_frame_copy() && !(flags & RG_DISPLAY_SUBMIT_BORROW);
     // The queue retains its entry until write_update has consumed the source.
@@ -1068,10 +1091,14 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
         display.changed = true;
     }
 
-    rg_task_send(display_task_queue, &(rg_task_msg_t){
+    rg_task_msg_t message = {
         .type = flags & RG_DISPLAY_SUBMIT_HOLD_SOURCE,
         .dataPtr = update,
-    });
+    };
+#ifdef RG_PERF_PROFILE
+    rg_perf_submit(&message.perf_frame, &message.perf_input_us);
+#endif
+    rg_task_send(display_task_queue, &message);
     if (copy_frame)
         rg_mutex_give(frame_copy_lock);
 
@@ -1092,6 +1119,19 @@ bool rg_display_sync(bool block)
     }
     return !rg_task_messages_waiting(display_task_queue);
 }
+
+#ifdef RG_PERF_PROFILE
+void rg_display_drain(void)
+{
+    lcd_lock();
+#if RG_SCREEN_DRIVER == 2
+    lcd_sync();
+#else
+    spi_drain();
+#endif
+    lcd_unlock();
+}
+#endif
 
 void rg_display_write_rect(int left, int top, int width, int height, int stride, const uint16_t *buffer, uint32_t flags)
 {
@@ -1242,6 +1282,9 @@ void rg_display_deinit(void)
 
 void rg_display_init(void)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    ppa_unavailable = !rg_p4_caps()->ppa;
+#endif
     RG_LOGI("Initialization...\n");
     // TO DO: We probably should call the setters to ensure valid values...
     config = (rg_display_config_t){

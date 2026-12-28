@@ -1,4 +1,5 @@
 #include "legacy.h"
+#include "rg_pixels.h"
 #include "Cartridge.h"
 #include "Database.h"
 #include "ProSystem.h"
@@ -80,8 +81,7 @@ static void step(uint32_t keys, rg_surface_t *surface)
     if (RenderFlag) {
         int offset = (maria_visibleArea.top - maria_displayArea.top) * 320;
         uint16_t *dest = surface->data;
-        for (int i = 0; i < surface->width * surface->height; i++)
-            dest[i] = palette[maria_surface[offset + i]];
+        rg_expand_rgb565(dest, maria_surface + offset, surface->width * surface->height, palette);
     }
 }
 

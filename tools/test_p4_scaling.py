@@ -77,6 +77,7 @@ void p4_swap_pixels(uint16_t *d,const uint16_t *s,size_t n) {
     while(n--) { uint16_t p=*s++; *d++=(p<<8)|(p>>8); }
 }
 '''
+code += (root / 'components/retro-go/rg_pixels.h').read_text().replace('#pragma once', '')
 code += geometry + helper + pixels
 code += r'''
 int main(void) {

@@ -52,6 +52,7 @@ extern "C" {
 #include "rg_i2c.h"
 #include "rg_utils.h"
 #include "rg_firmware.h"
+#include "rg_perf.h"
 
 #ifdef RG_ENABLE_NETPLAY
 #include "rg_netplay.h"
@@ -272,6 +273,9 @@ int rg_system_get_haptic_strength(void);
 void rg_system_set_haptic_strength(int strength);
 void rg_system_vibrate(int duration_ms);
 void rg_system_set_tick_rate(int tickRate);
+void rg_system_set_native_rate(double hz);
+double rg_system_get_native_rate(void);
+void rg_system_reset_frame_clock(void);
 int rg_system_get_tick_rate(void);
 void rg_system_set_log_level(rg_log_level_t level);
 int  rg_system_get_log_level(void);
@@ -329,6 +333,9 @@ typedef struct rg_task_s rg_task_t;
 typedef struct
 {
     int type; // Negative values are reserved
+#ifdef RG_PERF_PROFILE
+    uint32_t perf_frame, perf_input_us;
+#endif
     union
     {
         const void *dataPtr;

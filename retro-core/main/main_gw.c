@@ -271,7 +271,9 @@ void gw_main(void)
         /* Emulate and Blit */
         // Call the emulator function with number of clock cycles
         // to execute on the emulated device
+        RG_PERF_BEGIN(guest);
         gw_system_run(GW_SYSTEM_CYCLES);
+        RG_PERF_END(CPU, guest);
 
         /* Queue audio before any display wait. */
         rg_audio_sample_t mixbuffer[GW_AUDIO_BUFFER_LENGTH];
@@ -297,7 +299,10 @@ void gw_main(void)
             skipFrames = rg_system_get_frameskip();
             if (rg_display_sync(false))
             {
+                RG_PERF_BEGIN(blit);
                 gw_system_blit(currentUpdate->data);
+                RG_PERF_END(VIDEO, blit);
+                RG_PERF_RASTER();
                 rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
             }
         }

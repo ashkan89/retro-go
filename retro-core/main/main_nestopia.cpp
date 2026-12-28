@@ -612,7 +612,7 @@ void nes_nestopia_main(void)
     const int nativeFrameUs = int(1000000.0 / nativeFps + 0.5);
     refreshRate = int(nativeFps + 0.5);
     rg_system_apply_saved_overclock();
-    rg_system_set_tick_rate(refreshRate);
+    rg_system_set_native_rate(nativeFps);
     app->frameskip = rg_display_uses_frame_copy() ? 0 : 1;
     // Nestopia simulates every PPU dot even without RGB output. Raising Auto
     // skip to 5 barely saves emulation work and needlessly reduces video to
@@ -620,7 +620,13 @@ void nes_nestopia_main(void)
     app->frameskipDisplayOnly = rg_display_uses_frame_copy();
 
     if (benchmark)
+    {
         benchmark->configure(nativeFps);
+#ifdef RG_PERF_PROFILE
+        rg_perf_attach_replay(benchmark->replay.mode, benchmark->warmupFrames, benchmark->timedFrames);
+        rg_system_reset_frame_clock();
+#endif
+    }
     else if (app->bootFlags & RG_BOOT_RESUME)
         rg_emu_load_state(app->saveSlot);
 
@@ -630,7 +636,7 @@ void nes_nestopia_main(void)
     bool skipLateRaster = false;
 #endif
     unsigned nsfOverlayFrames = 0;
-#ifdef RG_NESTOPIA_PROFILE
+#if defined(RG_NESTOPIA_PROFILE) && !defined(RG_PERF_PROFILE)
     int64_t profileStart = rg_system_timer(), executeTime = 0, audioTime = 0, videoTime = 0;
     unsigned profileFrames = 0, drawnFrames = 0, busyFrames = 0;
     unsigned long long profileSamples = 0;
@@ -690,13 +696,15 @@ void nes_nestopia_main(void)
         if (discardVideo)
             video.SetFrameWrites(false);
 #endif
+        RG_PERF_BEGIN(guest);
         result = activeEmulator->Execute(NULL, &audioOutput, &input);
+        RG_PERF_END(CPU, guest);
 #ifdef RG_NESTOPIA_RGB_OUTPUT_SUPPORTED
         if (discardVideo)
             video.SetFrameWrites(true);
 #endif
         const int64_t measuredExecute = measure ? rg_system_timer() : 0;
-#ifdef RG_NESTOPIA_PROFILE
+#if defined(RG_NESTOPIA_PROFILE) && !defined(RG_PERF_PROFILE)
         int64_t executeEnd = rg_system_timer();
         executeTime += executeEnd - startTime;
 #endif
@@ -719,7 +727,7 @@ void nes_nestopia_main(void)
         if (samples && (!benchmark || benchmark->audio()))
             rg_audio_submit(audioStereo, samples);
         const int64_t measuredAudio = measure ? rg_system_timer() : 0;
-#ifdef RG_NESTOPIA_PROFILE
+#if defined(RG_NESTOPIA_PROFILE) && !defined(RG_PERF_PROFILE)
         int64_t audioEnd = rg_system_timer();
         audioTime += audioEnd - executeEnd;
         profileSamples += samples;
@@ -728,6 +736,8 @@ void nes_nestopia_main(void)
         // Reuse the RGB surface only after the display releases its borrow.
         // Auto never stalls emulation on a presentation that cannot keep up.
         const bool drawFrame = wantFrame && !discardVideo && acquire_video_surface();
+        if (directUpdate || drawFrame)
+            RG_PERF_RASTER();
         const int64_t acquired = measure ? rg_system_timer() : 0;
         if (drawFrame)
         {
@@ -737,8 +747,10 @@ void nes_nestopia_main(void)
             {
                 currentUpdate = updates[currentUpdate == updates[0] ? 1 : 0];
                 Nes::Core::Video::Output videoOutput(currentUpdate->data, currentUpdate->stride);
+                RG_PERF_BEGIN(blit);
                 if (video.Blit(videoOutput) < Nes::RESULT_OK)
                     RG_PANIC("Nestopia: video conversion failed.");
+                RG_PERF_END(VIDEO, blit);
                 if (measure)
                     benchmark->blitUs += rg_system_timer() - acquired;
             }
@@ -747,7 +759,12 @@ void nes_nestopia_main(void)
         if (nsfPlayer && (++nsfOverlayFrames % 10 == 0))
             draw_nsf_overlay();
         const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
-#ifdef RG_NESTOPIA_PROFILE
+#ifdef RG_PERF_PROFILE
+        rg_perf_accumulate(RG_PERF_PPU, RetroGo::ppuCycles, 1);
+        rg_perf_accumulate(RG_PERF_APU, RetroGo::apuWalkCycles + RetroGo::apuSampleCycles, 1);
+        RetroGo::ppuCycles = RetroGo::apuWalkCycles = RetroGo::apuSampleCycles = 0;
+        RetroGo::tileBatches = 0;
+#elif defined(RG_NESTOPIA_PROFILE)
         videoTime += rg_system_timer() - audioEnd;
         drawnFrames += drawFrame || directUpdate;
         busyFrames += wantFrame && !drawFrame;
@@ -819,6 +836,9 @@ void nes_nestopia_main(void)
             {
                 benchmark->finish(machine, sound.GetSampleRate(), spriteLimit, autocrop ? 8 : 0,
                                   overscan && refreshRate == 60 ? 8 : 0, rg_system_get_frameskip());
+#ifdef RG_PERF_PROFILE
+                rg_perf_report();
+#endif
                 rg_system_switch_app(RG_APP_LAUNCHER, NULL, NULL, RG_BOOT_NORMAL);
             }
         }

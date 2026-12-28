@@ -58,6 +58,7 @@
 
 #include "d_main.h"
 #include "g_game.h"
+#include "rg_perf.h"
 #include "m_menu.h"
 
 #include "protocol.h"
@@ -502,7 +503,9 @@ void TryRunTics (void)
       tic_vars.next = (unsigned int)((tic_vars.start * tic_vars.msec + 1.0f) / tic_vars.msec);
       tic_vars.step = tic_vars.next - tic_vars.start;
     }
+    RG_PERF_BEGIN(guest);
     G_Ticker ();
+    RG_PERF_END(CPU, guest);
     gametic++;
 #ifdef HAVE_NET
     NetUpdate(); // Keep sending our tics to avoid stalling remote nodes

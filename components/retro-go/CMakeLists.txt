@@ -27,6 +27,10 @@ if(IDF_TARGET STREQUAL "esp32p4")
     if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_" AND CONFIG_ESP32P4_REV_MIN_FULL LESS 301)
         message(FATAL_ERROR "${RG_BUILD_TARGET} requires ESP32-P4 revision 3.1 or later. Use a fresh sdkconfig for this board.")
     endif()
+    if(CONFIG_ESP32P4_SELECTS_REV_LESS_V3 AND CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3 AND
+       NOT (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 5 AND IDF_VERSION_PATCH EQUAL 5))
+        message(FATAL_ERROR "The pre-v3 400 MHz clock patch requires ESP-IDF 5.5.5.")
+    endif()
     list(APPEND COMPONENT_REQUIRES esp_driver_ppa esp_wifi_remote esp_hosted esp_lcd esp_mm)
 endif()
 register_component()
@@ -36,10 +40,9 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
 endif()
 
 if(IDF_TARGET STREQUAL "esp32p4")
-    # Use the same clock implementation as the release build for pre-v3 P4.
-    # A stock IDF 5.5.5 checkout cannot start these apps at 400 MHz.
-    if(CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3 AND IDF_VERSION_MAJOR EQUAL 5 AND
-       IDF_VERSION_MINOR EQUAL 5 AND IDF_VERSION_PATCH EQUAL 5)
+    # Pre-v3 boards use the repository's qualified-silicon clock override.
+    # Keep the stock clock driver for P4X and for stock-frequency builds.
+    if(CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3 AND CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ EQUAL 400)
         idf_component_get_property(hw_support esp_hw_support COMPONENT_LIB)
         get_target_property(hw_sources ${hw_support} SOURCES)
         list(FILTER hw_sources EXCLUDE REGEX "/esp32p4/rtc_clk[.]c$")
@@ -143,6 +146,13 @@ endif()
 
 if(RG_ENABLE_PROFILING)
     component_compile_options(-DRG_ENABLE_PROFILING)
+endif()
+
+if(RG_PERF_PROFILE)
+    if(NOT IDF_TARGET STREQUAL "esp32p4" OR RG_ENABLE_PROFILING)
+        message(FATAL_ERROR "Lightweight profiling requires P4 and excludes function instrumentation")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC RG_PERF_PROFILE=1)
 endif()
 
 if(RG_NESTOPIA_PROFILE OR RG_SNES_PROFILE)

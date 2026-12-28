@@ -20,6 +20,7 @@ code = r'''
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "rg_perf.h"
 #define AUDIO_SAMPLE_RATE 32000
 #define RG_AUDIO_FRAME_PACING 1
 static int UPeriod;
@@ -66,5 +67,5 @@ with tempfile.TemporaryDirectory() as directory:
     harness, executable = folder / 'msx_timing.c', folder / 'msx_timing.exe'
     harness.write_text(code)
     subprocess.run([args.cc, '-std=c99', '-Wall', '-Wextra', '-Werror', '-O2', '-UNDEBUG',
-                    str(harness), '-o', str(executable)], check=True)
+                    '-I', str(ROOT / 'components/retro-go'), str(harness), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

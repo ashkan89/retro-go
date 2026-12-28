@@ -344,6 +344,10 @@ static inline bool rg_snes_run_rv32_block(uint8 opcode)
         return false;
     if (!arena)
     {
+#if defined(ESP_PLATFORM) && (!CONFIG_SPIRAM_XIP_FROM_PSRAM || CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION)
+        disabled = true;
+        return false;
+#else
         arena = static_cast<uint32 *>(heap_caps_aligned_alloc(
             cache_line, slot_count * slot_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!arena)
@@ -351,6 +355,7 @@ static inline bool rg_snes_run_rv32_block(uint8 opcode)
             disabled = true;
             return false;
         }
+#endif
     }
     uint32 *code = arena + index * (slot_bytes / sizeof(uint32));
     if (block.key != key)

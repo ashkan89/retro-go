@@ -217,6 +217,7 @@ static rg_gui_event_t rtc_update_cb(rg_gui_option_t *option, rg_gui_event_t even
 
 static void video_callback(void *buffer)
 {
+    RG_PERF_RASTER();
     frame_submitted = rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy());
     if (frame_submitted)
         rg_display_submit(currentUpdate, RG_DISPLAY_SUBMIT_BORROW);
@@ -269,6 +270,9 @@ void gbc_main(void)
         RG_PANIC("Emulator init failed!");
 
     gnuboy_set_framebuffer(currentUpdate->data);
+#if CONFIG_IDF_TARGET_ESP32P4
+    rg_system_set_native_rate(4194304.0 / (154 * 456));
+#endif
     // gb_sound_emulate() already flushes to audio_callback as soon as this buffer
     // fills (see sound.c), so a smaller buffer means audio reaches the real-time
     // queue in several smaller chunks per frame instead of one big one at the end.
@@ -363,7 +367,9 @@ void gbc_main(void)
             frame_submitted = false;
             gnuboy_set_framebuffer(currentUpdate->data);
         }
+        RG_PERF_BEGIN(guest);
         gnuboy_run(drawFrame);
+        RG_PERF_END(CPU, guest);
 
         if (autoSaveSRAM > 0)
         {

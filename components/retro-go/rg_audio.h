@@ -30,6 +30,10 @@ typedef struct
     uint32_t dmaWriteUs;
     uint32_t dmaLateEvents;
     uint32_t dmaSilenceFrames;
+#ifdef RG_PERF_PROFILE
+    uint32_t queueOverruns;
+    uint32_t dmaFrames;
+#endif
 } rg_audio_queue_stats_t;
 
 typedef struct

@@ -3,9 +3,9 @@
 Target: `esp32-p4-n16r32-ili9341`, ESP-IDF **5.5.5**.
 The board uses original P4 revision 1.x silicon, 16 MB QIO flash at 80 MHz,
 32 MB HEX PSRAM at 200 MHz, and an external 320 x 240 ILI9341 display.
-The CPU runs at **360 MHz**. ESP-IDF 5.5.5's pre-v3 runtime clock driver
-rejects 400 MHz even with the experimental Kconfig override, causing an
-assertion in `esp_clk_init` before application startup.
+The target requests **400 MHz** with the experimental pre-v3 override and
+the repository's ESP-IDF 5.5.5 clock patch. The stock clock driver rejected
+this setting in `esp_clk_init`. See the [revision guide](../../../../../docs/performance/REVISION_COMPATIBILITY.md).
 P4X / N16R32X revision 3.x needs another target.
 
 ## Board wiring and onboard storage

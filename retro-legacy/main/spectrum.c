@@ -31,17 +31,30 @@ static void render(rg_surface_t *surface)
 {
     uint16_t *dest = surface->data;
     uint16_t border = palette[z80_proc.ula_outport & 7];
-    for (int i = 0; i < 320 * 240; i++) dest[i] = border;
+    // The bitmap covers the interior. Only write the two horizontal bands
+    // and the side borders, avoiding a second pass over 49,152 pixels.
+    for (int i = 0; i < 320 * 24; ++i) {
+        dest[i] = border;
+        dest[320 * 216 + i] = border;
+    }
     for (int y = 0; y < 192; y++) {
+        uint16_t *row = dest + (y + 24) * 320;
+        for (int i = 0; i < 32; ++i) {
+            row[i] = border;
+            row[288 + i] = border;
+        }
         int address = 0x4000 | ((y & 0xC0) << 5) | ((y & 7) << 8) | ((y & 0x38) << 2);
+        const uint8_t *attributes = z80_proc.mem + 0x5800 + (y / 8) * 32;
+        const uint8_t *bitmap = z80_proc.mem + address;
         for (int x = 0; x < 32; x++) {
-            uint8_t attr = z80_proc.mem[0x5800 + (y / 8) * 32 + x];
+            uint8_t attr = attributes[x];
             int bright = (attr & 0x40) >> 3;
             int ink = (attr & 7) | bright, paper = ((attr >> 3) & 7) | bright;
             if ((attr & 0x80) && ((frame / 16) & 1)) { int swap = ink; ink = paper; paper = swap; }
-            uint8_t pixels = z80_proc.mem[address + x];
+            uint8_t pixels = bitmap[x];
+            uint16_t fg = palette[ink], bg = palette[paper];
             for (int bit = 0; bit < 8; bit++)
-                dest[(y + 24) * 320 + 32 + x * 8 + bit] = palette[(pixels & (0x80 >> bit)) ? ink : paper];
+                row[32 + x * 8 + bit] = (pixels & (0x80 >> bit)) ? fg : bg;
         }
     }
 }

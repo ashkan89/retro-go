@@ -17,6 +17,7 @@ stubs = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "rg_perf.h"
 #define RG_MIN(a,b) ((a)<(b)?(a):(b))
 #define portMAX_DELAY (-1)
 #define pdTRUE 1
@@ -153,5 +154,6 @@ with tempfile.TemporaryDirectory() as directory:
         for frame_pacing in (0, 1):
             subprocess.run([*compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', '-O2', '-UNDEBUG',
                             f'-DDMA_BUFFER_LEN={block}', f'-DRG_AUDIO_QUEUE_LENGTH={capacity}',
-                            f'-DRG_AUDIO_FRAME_PACING={frame_pacing}', str(harness), '-o', str(executable)], check=True)
+                            f'-DRG_AUDIO_FRAME_PACING={frame_pacing}', '-I', str(ROOT / 'components/retro-go'),
+                            str(harness), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)

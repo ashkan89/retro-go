@@ -106,6 +106,9 @@ static void lcd_reclaim_buffer(void)
     if (xSemaphoreTake(lcd_completed, pdMS_TO_TICKS(2500)) != pdTRUE)
         RG_PANIC("LCD i80 completion timed out");
     --lcd_pending;
+#ifdef RG_PERF_PROFILE
+    rg_perf_lcd_reclaimed();
+#endif
 }
 
 static void lcd_sync(void)
@@ -182,6 +185,9 @@ static inline void lcd_send_buffer(uint16_t *buffer, size_t length)
     if (length == 0)
         return;
     ESP_ERROR_CHECK(esp_lcd_panel_io_tx_color(lcd_io, lcd_write_command, buffer, length * sizeof(*buffer)));
+#ifdef RG_PERF_PROFILE
+    rg_perf_lcd_bytes(length * sizeof(*buffer));
+#endif
     lcd_color_queued();
 }
 

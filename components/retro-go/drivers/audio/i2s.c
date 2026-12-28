@@ -204,6 +204,9 @@ static DRAM_ATTR struct {
 #endif
     uint32_t write_errors;
     uint32_t producer_waits, dma_gap_events, dma_write_us;
+#ifdef RG_PERF_PROFILE
+    uint32_t queue_overruns, dma_frames;
+#endif
     int sample_rate;
 #if RG_AUDIO_VOLUME_RAMP_MS
     int ramp_gain, ramp_target, ramp_step, ramp_remaining;
@@ -229,6 +232,12 @@ static bool IRAM_ATTR i2s_refill_on_sent(i2s_chan_handle_t handle, i2s_event_dat
     // The application owns refill on EOF. ESP-IDF cleans the cache after
     // this callback and the DMA engine can reuse the completed buffer.
     const size_t copied = stream_refill(&state.stream, event->dma_buf, frames);
+#ifdef RG_PERF_PROFILE
+    // The EOF callback is the sole writer. Count samples handed to DMA
+    // separately from the silence used to pad a short refill.
+    const uint32_t played = __atomic_load_n(&state.dma_frames, __ATOMIC_RELAXED);
+    __atomic_store_n(&state.dma_frames, played + copied, __ATOMIC_RELAXED);
+#endif
     // Only this ISR writes these counters. Relaxed loads/stores keep snapshots
     // atomic without calling the Xtensa atomic read-modify-write helpers.
     if (state.stream.played && copied < frames)
@@ -1064,7 +1073,13 @@ static bool wait_for_queue_space(void)
 #if RG_AUDIO_FRAME_PACING
     const uint32_t start = rg_system_timer();
 #endif
+    RG_PERF_BEGIN(wait);
     const bool ready = xSemaphoreTake(state.queue_space, pdMS_TO_TICKS(RG_AUDIO_I2S_WRITE_TIMEOUT_MS)) == pdTRUE;
+    RG_PERF_END(WAIT, wait);
+#ifdef RG_PERF_PROFILE
+    if (!ready)
+        __atomic_fetch_add(&state.queue_overruns, 1, __ATOMIC_RELAXED);
+#endif
 #if RG_AUDIO_FRAME_PACING
     rg_system_record_audio_wait((uint32_t)rg_system_timer() - start);
 #endif
@@ -1177,6 +1192,31 @@ static bool write_frames(const rg_audio_frame_t *frames, size_t count)
     // driver_submit reserved this entire batch. Write directly to the ring
     // and publish once, so an EOF can never see a partially scaled batch.
     const uint32_t write = __atomic_load_n(&state.stream.write, __ATOMIC_RELAXED);
+#if RG_AUDIO_VOLUME_RAMP_MS && !RG_AUDIO_USE_INT_DAC && CONFIG_IDF_TARGET_ESP32P4
+    // At steady gain, gain/25600 is exactly volume/100. Split at the
+    // ring boundary once and keep the ramp and wrap checks out of the loop.
+    if (!state.ramp_remaining && state.ramp_gain == target)
+    {
+        const size_t offset = write & (RG_AUDIO_QUEUE_LENGTH - 1);
+        const size_t first = RG_MIN(count, RG_AUDIO_QUEUE_LENGTH - offset);
+        for (unsigned span = 0; span < 2; ++span)
+        {
+            const size_t length = span ? count - first : first;
+            rg_audio_frame_t *out = state.stream.frames + (span ? 0 : offset);
+            const rg_audio_frame_t *in = frames + (span ? first : 0);
+            if (!volume)
+                memset(out, 0, length * sizeof(*out));
+            else
+                for (size_t i = 0; i < length; ++i)
+                {
+                    out[i].left = (int32_t)in[i].left * volume / 100;
+                    out[i].right = (int32_t)in[i].right * volume / 100;
+                }
+        }
+        __atomic_store_n(&state.stream.write, write + count, __ATOMIC_RELEASE);
+        return true;
+    }
+#endif
 #else
     rg_audio_frame_t buffer[DMA_BUFFER_LEN];
     size_t pos = 0;
@@ -1340,6 +1380,10 @@ static rg_audio_queue_stats_t driver_get_queue_stats(void)
 #endif
     return (rg_audio_queue_stats_t){
         .queuedFrames = queued,
+#ifdef RG_PERF_PROFILE
+        .queueOverruns = __atomic_load_n(&state.queue_overruns, __ATOMIC_RELAXED),
+        .dmaFrames = __atomic_load_n(&state.dma_frames, __ATOMIC_RELAXED),
+#endif
         .capacityFrames = RG_AUDIO_QUEUE_LENGTH,
         .producerWaits = __atomic_load_n(&state.producer_waits, __ATOMIC_RELAXED),
         .writeErrors = __atomic_load_n(&state.write_errors, __ATOMIC_RELAXED),

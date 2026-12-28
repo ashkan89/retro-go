@@ -100,6 +100,7 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
 {
     if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || width != 240 || height != 160)
         return;
+    RG_PERF_RASTER();
 #if RG_GBA_SELFTEST
     selftest_video_frames++;
 #endif
@@ -320,7 +321,7 @@ void app_main(void)
     // clock corrections applied by the system.
     if (app->sampleRate != (int)av.timing.sample_rate)
         rg_system_reinit((int)av.timing.sample_rate, NULL, NULL);
-    rg_system_set_tick_rate((int)(av.timing.fps + 0.5));
+    rg_system_set_native_rate(av.timing.fps);
     void *data = NULL;
     size_t size = 0, capacity = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     void *sram = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -384,7 +385,24 @@ void app_main(void)
         if (skipRaster)
             gpsp_screen_skip_frame();
 #endif
+        RG_PERF_BEGIN(guest);
         retro_run();
+        RG_PERF_END(CPU, guest);
+#ifdef RG_PERF_PROFILE
+        static uint32_t old_blocks, old_translation, old_loads, old_page_cycles, old_video;
+        uint32_t blocks, translation, loads, reloads, remaps, page_cycles;
+        gpsp_jit_translation_stats(&blocks, &translation);
+        gpsp_rom_page_stats(&loads, &reloads, &remaps, &page_cycles);
+        const uint32_t video_cycles = gpsp_video_render_cycles();
+        rg_perf_accumulate(RG_PERF_JIT, translation - old_translation, blocks - old_blocks);
+        rg_perf_accumulate(RG_PERF_PAGING, page_cycles - old_page_cycles, loads - old_loads);
+        rg_perf_accumulate(RG_PERF_PPU, video_cycles - old_video, 1);
+        old_blocks = blocks;
+        old_translation = translation;
+        old_loads = loads;
+        old_page_cycles = page_cycles;
+        old_video = video_cycles;
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4 && RG_AUDIO_FRAME_PACING
         const int budget = nativeFrameUs / app->speed;
         // Grow the ROM lookup table between frames with spare time. Doing

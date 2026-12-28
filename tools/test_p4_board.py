@@ -195,6 +195,7 @@ def check_target(target):
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y' in settings, target
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400' in settings, target
     assert 'CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3=y' in settings, target
+    assert 'CONFIG_SPIRAM_SPEED_200M=y' in settings, target
     assert 'CONFIG_ESP32P4_REV_MIN_100=y' in sdk
     assert 'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y' in sdk
     assert 'CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y' in settings, target

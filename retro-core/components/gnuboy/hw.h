@@ -294,9 +294,12 @@ static inline uint16_t readw(unsigned a)
 	const byte *p = GB.rmap[a >> 12];
 	if ((a & 0xFFF) == 0xFFF || !p) // Page crossed or not mapped
 	{
-		return readb(a) | (readb(a + 1) << 8);
+		const byte low = readb(a);
+		return low | (readb((uint16_t)(a + 1)) << 8);
 	}
-	return *(uint16_t *)(p + a);
+	uint16_t value;
+	__builtin_memcpy(&value, p + a, sizeof(value));
+	return value;
 }
 
 static inline void writew(unsigned a, uint16_t w)
@@ -305,10 +308,10 @@ static inline void writew(unsigned a, uint16_t w)
 	if ((a & 0xFFF) == 0xFFF || !p) // Page crossed or not mapped
 	{
 		writeb(a, w);
-		writeb(a + 1, w >> 8);
+		writeb((uint16_t)(a + 1), w >> 8);
 	}
 	else
 	{
-		*(uint16_t *)(p + a) = w;
+		__builtin_memcpy(p + a, &w, sizeof(w));
 	}
 }

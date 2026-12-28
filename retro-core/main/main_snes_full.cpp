@@ -17,6 +17,7 @@ unsigned snes_profile_ppu;
 unsigned snes_profile_apu;
 unsigned snes_profile_dsp;
 unsigned snes_profile_spc;
+#ifndef RG_PERF_PROFILE
 static unsigned audio_submit_cycles;
 static unsigned frame_cycles;
 static unsigned present_cycles;
@@ -28,6 +29,7 @@ static int profile_lcd_skips;
 static int64_t profile_start;
 static rg_display_transfer_stats_t profile_display;
 static rg_audio_queue_stats_t profile_audio;
+#endif
 #endif
 
 static rg_surface_t *picture;
@@ -90,7 +92,7 @@ static void submit_audio(void *)
         int count = std::min(available, static_cast<int>(RG_COUNT(samples)));
         if (!S9xMixSamples(reinterpret_cast<uint8 *>(samples), count * 2))
             break;
-#ifdef RG_SNES_PROFILE
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
         {
             SnesProfileScope profile(audio_submit_cycles);
             rg_audio_submit(samples, count);
@@ -235,7 +237,7 @@ void snes_main()
     int skip = 0;
     int render_debt = 0;
     int unpresented = 0;
-#ifdef RG_SNES_PROFILE
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
     profile_start = rg_system_timer();
     profile_display = rg_display_get_transfer_stats();
     profile_audio = rg_audio_get_queue_stats();
@@ -268,30 +270,42 @@ void snes_main()
 
         int64_t start = rg_system_timer();
         const uint32_t audioWaitStart = rg_system_get_audio_wait_time();
-#ifdef RG_SNES_PROFILE
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
         unsigned profile_frame_start = esp_cpu_get_cycle_count();
 #endif
         rendered_width = rendered_height = 0;
         bool manual = app->frameskipManual;
         IPPU.RenderThisFrame = manual ? skip == 0 : render_debt <= 0 || unpresented >= 5;
-#ifdef RG_SNES_PROFILE
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
         profile_budget_skips += !manual && !IPPU.RenderThisFrame;
 #endif
         update_controls();
+        RG_PERF_BEGIN(guest);
         S9xMainLoop();
-#ifdef RG_SNES_PROFILE
+        RG_PERF_END(CPU, guest);
+        if (rendered_width)
+            RG_PERF_RASTER();
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
         const unsigned present_start = esp_cpu_get_cycle_count();
         frame_cycles += present_start - profile_frame_start;
 #endif
+        RG_PERF_BEGIN(present);
         bool presented = present_frame();
-#ifdef RG_SNES_PROFILE
+        RG_PERF_END(VIDEO, present);
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
         present_cycles += esp_cpu_get_cycle_count() - present_start;
         profile_presents += presented;
         ++profile_frames;
         profile_draws += rendered_width != 0;
 #endif
         int elapsed = rg_system_timer() - start;
-#ifdef RG_SNES_PROFILE
+#ifdef RG_PERF_PROFILE
+        rg_perf_accumulate(RG_PERF_PPU, snes_profile_ppu, 1);
+        rg_perf_accumulate(RG_PERF_APU, snes_profile_apu, 1);
+        rg_perf_accumulate(RG_PERF_DSP, snes_profile_dsp, 1);
+        rg_perf_accumulate(RG_PERF_SPC, snes_profile_spc, 1);
+        snes_profile_ppu = snes_profile_apu = snes_profile_dsp = snes_profile_spc = 0;
+#elif defined(RG_SNES_PROFILE)
         const int64_t now = start + elapsed;
         if (now - profile_start >= 3000000)
         {
@@ -351,7 +365,7 @@ bool8 S9xInitUpdate()
     // the CPU/PPU work, when the previous frame can already have been staged.
     const bool ready = CONFIG_IDF_TARGET_ESP32P4 || rg_system_get_app()->frameskipManual ||
                        IPPU.Interlace || GFX.DoInterlace || rg_display_sync(false);
-#ifdef RG_SNES_PROFILE
+#if defined(RG_SNES_PROFILE) && !defined(RG_PERF_PROFILE)
     profile_lcd_skips += !ready;
 #endif
     return ready;

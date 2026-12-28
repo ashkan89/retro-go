@@ -2,18 +2,22 @@
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "rg_p4.h"
 #include <stdint.h>
 #include <stdio.h>
 
-#if CONFIG_ESP_SYSTEM_PMP_IDRAM_SPLIT && CONFIG_SPIRAM_XIP_FROM_PSRAM && CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION
-#error "gpSP JIT requires executable PSRAM: disable SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION for this app"
-#endif
-
 static void *exec_alloc(size_t alignment, size_t size)
 {
+#if !CONFIG_SPIRAM_XIP_FROM_PSRAM || CONFIG_SPIRAM_PRE_CONFIGURE_MEMORY_PROTECTION
+    // Let gpSP select its interpreter when the heap is non-executable.
+    return NULL;
+#else
+    if (!rg_p4_caps()->psram_bytes)
+        return NULL;
     if (alignment < 256)
         alignment = 256;
     return heap_caps_aligned_alloc(alignment, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
 }
 
 static void exec_free(void *code)
@@ -23,7 +27,8 @@ static void exec_free(void *code)
 
 static bool exec_publish(void *code, size_t size)
 {
-    if (!code || size > UINTPTR_MAX - (uintptr_t)code)
+    if (!code || size > UINTPTR_MAX - (uintptr_t)code ||
+        (uintptr_t)code + size > UINTPTR_MAX - 63)
         return false;
     if (!size)
         return true;

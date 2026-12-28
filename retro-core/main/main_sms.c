@@ -282,7 +282,11 @@ void sms_main(void)
         // Audio is queued incrementally via sms_audio_flush() as system_frame()
         // progresses through scanlines, so a slow scanline can't delay a whole
         // frame's worth of audio behind it.
+        RG_PERF_BEGIN(guest);
         system_frame(!drawFrame);
+        RG_PERF_END(CPU, guest);
+        if (drawFrame)
+            RG_PERF_RASTER();
 
         if (drawFrame && rg_display_sync(app->frameskipManual || !rg_display_uses_frame_copy()))
         {

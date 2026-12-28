@@ -73,6 +73,7 @@
 #include "r_main.h"
 #include "r_fps.h"
 #include "d_main.h"
+#include "rg_perf.h"
 #include "d_deh.h"  // Ty 04/08/98 - Externalizations
 #include "lprintf.h"  // jff 08/03/98 - declaration of lprintf
 #include "am_map.h"
@@ -224,6 +225,7 @@ void D_Display (void)
   if (!I_StartDisplay())
     return;
 
+  RG_PERF_BEGIN(raster);
   // save the current screen if about to wipe
   if (wipe)
     wipe_StartScreen();
@@ -308,6 +310,7 @@ void D_Display (void)
 #endif
 
   // normal update
+  RG_PERF_END(VIDEO, raster);
   if (!wipe)
     I_FinishUpdate ();              // page flip or blit buffer
   else {

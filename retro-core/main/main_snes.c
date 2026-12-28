@@ -508,7 +508,11 @@ void snes_main(void)
         // once in a lump here after the whole frame's emulation finishes.
         frame_buttons[RG_PLAYER_1] = rg_input_read_gamepad_gameplay(RG_PLAYER_1);
         frame_buttons[RG_PLAYER_2] = rg_input_read_gamepad_gameplay(RG_PLAYER_2);
+        RG_PERF_BEGIN(guest);
         S9xMainLoop();
+        RG_PERF_END(CPU, guest);
+        if (drawFrame)
+            RG_PERF_RASTER();
 
 #ifdef RG_SNES_PROFILE
         const int64_t present_start = rg_system_timer();

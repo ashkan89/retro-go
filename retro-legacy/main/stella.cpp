@@ -1,4 +1,5 @@
 #include "legacy.h"
+#include "rg_pixels.h"
 #include "Console.hxx"
 #include "Cart.hxx"
 #include "MD5.hxx"
@@ -80,7 +81,7 @@ static void step(uint32_t keys, rg_surface_t *surface)
     if (RenderFlag) {
         const uInt8 *pixels = console->tia().currentFrameBuffer();
         uint16_t *dest = (uint16_t *)surface->data;
-        for (int i = 0; i < surface->width * surface->height; i++) dest[i] = palette[pixels[i]];
+        rg_expand_rgb565(dest, pixels, surface->width * surface->height, palette);
     }
 }
 

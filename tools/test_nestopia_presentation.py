@@ -22,6 +22,7 @@ code = r'''
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include "rg_perf.h"
 struct rg_surface_t { int width, height, stride, offset; void *data; int format; };
 struct App { bool frameskipManual; } appValue, *app=&appValue;
 static rg_surface_t surfaces[2], *updates[2], *currentUpdate;
@@ -196,5 +197,6 @@ with tempfile.TemporaryDirectory() as directory:
     src, executable = temp / 'presentation.cpp', temp / 'presentation.exe'
     src.write_text(code)
     command = [args.cxx] + (['c++'] if Path(args.cxx).stem == 'zig' else [])
-    subprocess.run(command + ['-std=c++11', '-O2', '-UNDEBUG', str(src), '-o', str(executable)], check=True)
+    subprocess.run(command + ['-std=c++11', '-O2', '-UNDEBUG', '-I', str(ROOT / 'components/retro-go'),
+                              str(src), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

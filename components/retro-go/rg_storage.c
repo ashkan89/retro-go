@@ -926,7 +926,10 @@ bool rg_storage_read_file(const char *path, void **data_out, size_t *data_len, u
         return false;
     }
 
-    if (output_buffer_size && !rg_storage_read_at(&fp, path, 0, output_buffer, output_buffer_size))
+    RG_PERF_BEGIN(read);
+    const bool read_ok = !output_buffer_size || rg_storage_read_at(&fp, path, 0, output_buffer, output_buffer_size);
+    RG_PERF_END(STORAGE, read);
+    if (!read_ok)
     {
         if (fp) fclose(fp);
         if (!(flags & RG_FILE_USER_BUFFER))
@@ -975,9 +978,11 @@ bool rg_storage_write_file(const char *path, const void *data_ptr, size_t data_l
     {
         FILE *fp = rg_storage_open_file(target, "wb");
         if (!fp) break;
+        RG_PERF_BEGIN(write);
         success = !data_len || fwrite(data_ptr, 1, data_len, fp) == data_len;
         if (ferror(fp)) success = false;
         if (fclose(fp) != 0) success = false;
+        RG_PERF_END(STORAGE, write);
         if (!success)
         {
             RG_LOGW("Write retry %d for '%s' (errno %d)", attempt + 1, target, errno);

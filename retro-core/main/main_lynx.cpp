@@ -269,7 +269,11 @@ extern "C" void lynx_main(void)
 
         lynx->SetButtonData(buttons);
         audioFrames = 0;
+        RG_PERF_BEGIN(guest);
         lynx->UpdateFrame(drawFrame);
+        RG_PERF_END(CPU, guest);
+        if (drawFrame)
+            RG_PERF_RASTER();
 
         // The APU block is complete at UpdateFrame return. Queue it before
         // display synchronization so a slow SPI transfer cannot starve I2S.
@@ -284,7 +288,13 @@ extern "C" void lynx_main(void)
 
         // The Lynx has a variable tick rate, I don't know of a better way to guess than from audio stream
         if (audioFrames)
+        {
+#if CONFIG_IDF_TARGET_ESP32P4
+            rg_system_set_native_rate(RG_MIN((double)AUDIO_SAMPLE_RATE / audioFrames, RG_MAX_FPS));
+#else
             rg_system_set_tick_rate(AUDIO_SAMPLE_RATE / audioFrames);
+#endif
+        }
         const int work = rg_system_get_frame_work(rg_system_timer() - startTime, audioWaitStart);
         rg_system_tick(work);
 
