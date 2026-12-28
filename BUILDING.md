@@ -147,8 +147,14 @@ git push origin v4.5
 Tags accept `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`, without leading zeroes or prerelease suffixes.
 The Release workflow removes the `v` for the build version, runs tests, and builds the
 configurations in `tools/release-targets.json` using ESP-IDF 5.5.5.
-All images contain the factory updater, launcher, and all emulator apps.
+All images contain the factory updater, launcher, and the emulator apps supported by the target.
 The workflow checks targets, app versions, partition bounds, flash capacity, and image CRCs.
+P4 and P4X use the performance profile. CMake selects the matching clock driver
+within the build. The verifier checks 400 MHz, PSRAM settings, bootloader and
+app revision headers, and the packed bytes against the original binaries.
+Each P4 build uploads a separate JSON report with hashes and memory sizes.
+CI also builds both ILI9488 profiling images. The release job collects only
+`image-*` artifacts and rejects P4 apps containing the profiler.
 Publication waits for every build to succeed. It creates a draft titled **Retro-Go v4.5**,
 uploads the `.img` assets, `sdcard_structure.zip`, `SHA256SUMS`, and `release-manifest.json`, and publishes it as latest.
 A failed upload leaves the draft unpublished; rerunning retries the upload. Already published

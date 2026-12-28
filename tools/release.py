@@ -33,7 +33,25 @@ def release_targets():
     return targets
 
 
-def validate_image(path, version, target):
+def p4_revisions(target):
+    if target.startswith("esp32-p4x-"):
+        return (301, 399)
+    if target.startswith("esp32-p4-"):
+        return (100, 199)
+    return None
+
+
+def check_header(data, name, revision_range):
+    # ESP-IDF 5.5.5 esp_image_header_t stores the chip ID, legacy
+    # minimum revision and the full minimum and maximum revisions.
+    if len(data) < 24 or data[0] != 0xE9:
+        raise ValueError(f"{name}: invalid image header")
+    chip, minimum, maximum = struct.unpack_from("<HxHH", data, 12)
+    if chip != 0x12 or (minimum, maximum) != revision_range:
+        raise ValueError(f"{name}: wrong chip or revision range")
+
+
+def validate_image(path, version, target, *, profiling=False):
     data = Path(path).read_bytes()
     if len(data) <= 0x10000 + 256:
         raise ValueError(f"{path}: truncated image")
@@ -50,6 +68,9 @@ def validate_image(path, version, target):
     capacity = (int(memory[1]) if memory else 8) * 1024 * 1024
     if len(data) > capacity:
         raise ValueError(f"{path}: image exceeds flash capacity")
+    revisions = p4_revisions(target)
+    if revisions:
+        check_header(image[0x2000:0x2018], f"{path}: bootloader", revisions)
     apps = []
     end = 0x9000
     for offset in range(0x8000, 0x8C00, 32):
@@ -67,6 +88,10 @@ def validate_image(path, version, target):
                 raise ValueError(f"{path}: invalid app partition {label}")
             if label == "factory" and subtype != 0:
                 raise ValueError(f"{path}: factory must use the factory subtype")
+            if revisions:
+                check_header(image[start:start + 24], f"{path}: {label}", revisions)
+                if (image.find(b"RG-PERF v=1", start, end) >= 0) != profiling:
+                    raise ValueError(f"{path}: {label} has an unexpected profiling configuration")
             # ESP-IDF app descriptor follows the image and first segment headers.
             if struct.unpack_from("<I", image, start + 32)[0] != 0xABCD5432 or \
                     decode(image[start + 48:start + 80]) != version:
@@ -132,12 +157,15 @@ def release_notes(tag):
                       changelog, re.MULTILINE | re.DOTALL)
     changes = match.group(1).strip() + "\n\n" if match else ""
     return changes + (
-        "Images include the factory updater and all emulator apps. Devices automatically select "
+        "Images include the factory updater and the emulator apps for each target. Devices automatically select "
         "the image for their exact hardware target from the latest stable release.\n\n"
         "For a first installation, choose the image matching your board and flash it over USB. "
         "For later updates, use **Check for updates** on wireless targets, or copy the "
         "matching image to retro-go/firmware on the SD card and install it locally. "
         "Keep the device powered during installation.\n\n"
+        "The original P4 rev 1.x targets use the experimental 400 MHz clock patch and require "
+        "qualified hardware. P4X targets require rev 3.1 or later and use the stock 400 MHz clock. "
+        "Check the board revision and panel before installing.\n\n"
         "`SHA256SUMS` and `release-manifest.json` contain checksums and image metadata.\n\n"
     )
 

@@ -10,34 +10,25 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from release import APPS, validate_image
-
-
-def check_header(data, name, revision_range):
-    # ESP-IDF 5.5.5 esp_image_header_t stores the chip ID, legacy
-    # minimum revision and the full minimum and maximum revisions.
-    if len(data) < 24 or data[0] != 0xE9:
-        raise ValueError(f"{name}: invalid image header")
-    chip, minimum, maximum = struct.unpack_from("<HxHH", data, 12)
-    if chip != 0x12 or (minimum, maximum) != revision_range:
-        raise ValueError(f"{name}: wrong chip or revision range")
+from release import APPS, p4_revisions, validate_image
 
 
 def inspect(directory, target, profile, version, size_tool):
-    p4x = target.startswith("esp32-p4x-")
+    revisions = p4_revisions(target)
+    if not revisions:
+        raise ValueError(f"{target}: expected a P4 target")
+    p4x = revisions[0] == 301
     expected = {
-        "CONFIG_ESP32P4_REV_MIN_FULL": "301" if p4x else "100",
-        "CONFIG_ESP32P4_REV_MAX_FULL": "399" if p4x else "199",
+        "CONFIG_ESP32P4_REV_MIN_FULL": str(revisions[0]),
+        "CONFIG_ESP32P4_REV_MAX_FULL": str(revisions[1]),
         "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ": "400",
         "CONFIG_SPIRAM_SPEED": "250" if p4x else "200",
         "CONFIG_CACHE_L2_CACHE_LINE_SIZE": "64",
     }
     image = directory / f"retro-go_{version}_{target}.img"
-    result = validate_image(image, version, target)
+    result = validate_image(image, version, target, profiling=profile == "profiling")
     packed = image.read_bytes()
-    revisions = (int(expected["CONFIG_ESP32P4_REV_MIN_FULL"]), int(expected["CONFIG_ESP32P4_REV_MAX_FULL"]))
     bootloader = (directory / "factory/bootloader/bootloader.bin").read_bytes()
-    check_header(bootloader, "bootloader", revisions)
     if packed[0x2000:0x2000 + len(bootloader)] != bootloader:
         raise ValueError("Bootloader differs from the built binary")
     result["bootloader_sha256"] = hashlib.sha256(bootloader).hexdigest()
@@ -69,12 +60,9 @@ def inspect(directory, target, profile, version, size_tool):
         if (sdk.get("CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS") == "y") != (profile == "profiling"):
             raise ValueError(f"{app}: wrong FreeRTOS profiling configuration")
         data = (folder / (app + ".bin")).read_bytes()
-        check_header(data, app, revisions)
         start, capacity = partitions[app]
         if len(data) > capacity or packed[start:start + len(data)] != data:
             raise ValueError(f"{app}: partition differs from the built binary")
-        if (b"RG-PERF v=1" in data) != (profile == "profiling"):
-            raise ValueError(f"{app}: unexpected profiler presence")
         sections = subprocess.check_output([size_tool, "-A", folder / (app + ".elf")], text=True)
         sizes = {}
         for line in sections.splitlines():
@@ -93,13 +81,14 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--size", default="riscv32-esp-elf-size")
     parser.add_argument("--target", action="append")
+    parser.add_argument("--profile", choices=("performance", "profiling"), action="append")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--build", action="store_true", help="Build before checking the images")
     actions.add_argument("--pack", action="store_true", help="Repack existing binaries before checking")
     args = parser.parse_args()
     targets = args.target or ["esp32-p4-n16r32-ili9488", "esp32-p4x-n16r32-ili9488"]
     for target in targets:
-        for profile in ("performance", "profiling"):
+        for profile in args.profile or ("performance", "profiling"):
             directory = ROOT / "build/performance" / target / profile
             if args.build or args.pack:
                 subprocess.run([sys.executable, "rg_tool.py", "--target", target,

@@ -8,6 +8,9 @@ on:
       targets:
         required: true
         type: string
+      profile:
+        type: string
+        default: performance
 permissions:
   contents: read
 jobs:
@@ -22,30 +25,41 @@ jobs:
     env:
       PROJECT_VER: ${{ inputs.version }}
       PROJECT_NAME: Retro-Go
+      BUILD_PROFILE: ${{ inputs.profile }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Apply ESP-IDF 5.5.5 P4 clock patch
-        if: startsWith(matrix.target, 'esp32-p4-')
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f "$IDF_PATH/components/esp_hw_support/port/esp32p4/rtc_clk.c"
-          cp esp-idf-patch/v5.5.5/rtc_clk.c "$IDF_PATH/components/esp_hw_support/port/esp32p4/rtc_clk.c"
       - name: Build complete image with factory updater
         shell: bash
         env:
           BUILD_TARGET: ${{ matrix.target }}
         run: |
+          set -eo pipefail
           . "$IDF_PATH/export.sh"
-          python rg_tool.py --target "$BUILD_TARGET" release
-          python tools/release.py check "retro-go_${PROJECT_VER}_${BUILD_TARGET}.img" "$PROJECT_VER" "$BUILD_TARGET"
+          image="retro-go_${PROJECT_VER}_${BUILD_TARGET}.img"
+          if [[ "$BUILD_TARGET" == esp32-p4-* || "$BUILD_TARGET" == esp32-p4x-* ]]; then
+            python tools/performance/firmware.py --build --target "$BUILD_TARGET" \
+              --profile "$BUILD_PROFILE" --version "$PROJECT_VER"
+            cp "build/performance/$BUILD_TARGET/$BUILD_PROFILE/$image" "$image"
+          else
+            [[ "$BUILD_PROFILE" == performance ]]
+            python rg_tool.py --target "$BUILD_TARGET" release
+            python tools/release.py check "$image" "$PROJECT_VER" "$BUILD_TARGET"
+          fi
       - name: Upload validated image
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: image-${{ matrix.target }}
+          name: ${{ inputs.profile == 'profiling' && 'profiling' || 'image' }}-${{ matrix.target }}
           path: retro-go_${{ inputs.version }}_${{ matrix.target }}.img
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload P4 build report
+        if: startsWith(matrix.target, 'esp32-p4-') || startsWith(matrix.target, 'esp32-p4x-')
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-${{ inputs.profile }}-${{ matrix.target }}
+          path: build/performance/${{ matrix.target }}/${{ inputs.profile }}/report.json
           if-no-files-found: error
           retention-days: 14

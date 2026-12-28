@@ -14,10 +14,10 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       targets: ${{ steps.metadata.outputs.targets }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements-tools.txt
@@ -33,8 +33,14 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "targets=$TARGETS" >> "$GITHUB_OUTPUT"
           python -m unittest discover -s tools/tests -v
+          python -m unittest discover -s retro-legacy/tests -p test_targets.py -v
           python tools/test_display_render.py --cc cc
           python tools/test_frame_submission.py --cc cc
+          python tools/test_frameskip.py --cc cc
+          python tools/test_emulator_audio.py --cc cc
+          python tools/test_p4x_audio_stream.py --cc cc
+          python tools/performance/test.py --cc cc
+          python tools/performance/test_profile.py --cc cc
           python tools/test_i2s_gain.py --cc cc
           python tools/test_audio_dma.py --cc cc
           python tools/test_audio_queue.py --cc cc
@@ -46,6 +52,8 @@ jobs:
           python tools/test_webui.py --cc cc
           python tools/test_storage_recovery.py --cc cc
           python tools/test_p4_board.py --cc cc
+          python tools/test_p4_scaling.py --cc cc
+          python tools/test_p4_acceleration.py --cc cc
           python tools/test_battery.py --cc cc
           cc -std=c99 -Wall -Wextra -Werror tools/tests/test_update_version.c -o /tmp/test-update-version
           /tmp/test-update-version
@@ -55,6 +63,7 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
       targets: ${{ needs.prepare.outputs.targets }}
+      profile: performance
   publish:
     needs: [prepare, build]
     runs-on: ubuntu-24.04
@@ -66,13 +75,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: image-*
           path: release-assets

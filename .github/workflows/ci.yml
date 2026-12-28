@@ -13,11 +13,11 @@ jobs:
   tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements-tools.txt
@@ -25,6 +25,12 @@ jobs:
       - run: python -m unittest discover -s tools/tests -v
       - run: python -m unittest discover -s retro-legacy/tests -p test_targets.py -v
       - run: python tools/test_display_render.py --cc cc
+      - run: python tools/test_frame_submission.py --cc cc
+      - run: python tools/test_frameskip.py --cc cc
+      - run: python tools/test_emulator_audio.py --cc cc
+      - run: python tools/test_p4x_audio_stream.py --cc cc
+      - run: python tools/performance/test.py --cc cc
+      - run: python tools/performance/test_profile.py --cc cc
       - run: python tools/test_i2s_gain.py --cc cc
       - run: python tools/test_audio_queue.py --cc cc
       - run: python tools/test_audio_dma.py --cc cc
@@ -56,10 +62,10 @@ jobs:
   webui:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -72,4 +78,11 @@ jobs:
     uses: ./.github/workflows/build-images.yml
     with:
       version: '0.0.0'
-      targets: '["esp32-s3-n16r8-ili9341", "esp32-s3-n8r2-st7796", "esp32-s3-n8r2-ili9341", "esp32-p4-n16r32-st7796", "esp32-p4-n16r32-ili9341", "esp32-p4-n16r32-ili9488", "esp32-p4-n16r32-st7796s", "esp32-p4x-n16r32-st7796", "esp32-p4x-n16r32-st7796s"]'
+      targets: '["esp32-s3-n16r8-ili9341", "esp32-s3-n8r2-st7796", "esp32-s3-n8r2-ili9341", "esp32-p4-n16r32-st7796", "esp32-p4-n16r32-ili9341", "esp32-p4-n16r32-ili9488", "esp32-p4-n16r32-st7796s", "esp32-p4x-n16r32-st7796", "esp32-p4x-n16r32-st7796s", "esp32-p4x-n16r32-ili9488"]'
+  profiling:
+    needs: [tests, webui]
+    uses: ./.github/workflows/build-images.yml
+    with:
+      version: '0.0.0'
+      profile: profiling
+      targets: '["esp32-p4-n16r32-ili9488", "esp32-p4x-n16r32-ili9488"]'

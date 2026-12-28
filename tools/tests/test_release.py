@@ -17,19 +17,23 @@ mkfw = importlib.util.module_from_spec(image_spec)
 image_spec.loader.exec_module(mkfw)
 
 
-def image_bytes(version, target, apps=None, chip_type="esp32s3", partition_size=0x10000):
+def image_bytes(version, target, apps=None, chip_type=None, partition_size=0x10000):
     if apps is None:
         apps = release.APPS + (("gbsp",) if target.startswith((
             "esp32-p4-n16r32-", "esp32-p4x-n16r32-", "esp32-s3-n16r8-")) else ())
     payload = bytearray(256)
     payload[0] = 0xE9
+    revisions = release.p4_revisions(target)
+    if revisions:
+        struct.pack_into("<HxHH", payload, 12, 0x12, *revisions)
+    chip_type = chip_type or ("esp32p4" if revisions else "esp32s3")
     struct.pack_into("<I", payload, 32, 0xABCD5432)
     payload[48:48 + len(version)] = version.encode()
     partitions = [(0, 0 if label == "factory" else 16, label,
                    0x10000 + partition_size * i, partition_size, payload) for i, label in enumerate(apps)]
     with tempfile.TemporaryDirectory() as folder:
         bootloader = Path(folder) / "bootloader.bin"
-        bootloader.write_bytes(b"\xe9\x00")
+        bootloader.write_bytes(payload[:24])
         return mkfw.create_image(chip_type, partitions, str(bootloader), "Retro-Go", version, target)
 
 
@@ -92,6 +96,25 @@ class ReleaseTests(unittest.TestCase):
                 path.write_bytes(image_bytes("5.2.1", target, release.APPS, chip_type="esp32p4"))
                 with self.assertRaisesRegex(ValueError, "missing or unexpected applications"):
                     release.validate_image(path, "5.2.1", target)
+
+    def test_p4_revision_and_profiling_guards(self):
+        target = "esp32-p4x-n16r32-ili9488"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "p4x.img"
+            for offset in (0x2000, 0x10000, 0x20000):
+                for field, value in ((12, 9), (15, 100), (17, 199)):
+                    image = bytearray(image_bytes("4.5", target))
+                    struct.pack_into("<H", image, offset + field, value)
+                    struct.pack_into("<I", image, len(image) - 160, zlib.crc32(image[:-256]))
+                    path.write_bytes(image)
+                    with self.assertRaisesRegex(ValueError, "wrong chip or revision"):
+                        release.validate_image(path, "4.5", target)
+            image = bytearray(image_bytes("4.5", target))
+            image[0x10080:0x1008c] = b"RG-PERF v=1\0"
+            struct.pack_into("<I", image, len(image) - 160, zlib.crc32(image[:-256]))
+            path.write_bytes(image)
+            with self.assertRaisesRegex(ValueError, "unexpected profiling"):
+                release.validate_image(path, "4.5", target)
 
     def test_tags(self):
         for tag in ("v4.5", "v4.5.1", "v0.0.0"):

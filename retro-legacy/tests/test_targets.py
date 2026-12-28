@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import re
 import runpy
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 partition_bounds = runpy.run_path(str(ROOT / "tools/mkfw.py"))["partition_bounds"]
 source = ast.parse((ROOT / "rg_tool.py").read_text())
-names = {"read_sdkconfig", "parse_size", "image_partitions", "image_size"}
+names = {"read_sdkconfig", "parse_size", "image_partitions", "image_size", "build_dir"}
 functions = ast.Module(body=[n for n in source.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
 base = next(ast.literal_eval(n.value) for n in source.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "PROJECT_APPS" for t in n.targets))
 # Recorded full-feature ESP-IDF 5.5.5 binary sizes; exercise real alignment and headroom.
@@ -26,7 +27,8 @@ class Targets(unittest.TestCase):
     def tearDown(self):
         os.chdir(self.previous)
     def context(self, target):
-        ctx = dict(os=os, re=re, partition_bounds=partition_bounds, PROJECT_APPS=copy.deepcopy(base))
+        ctx = dict(os=os, re=re, partition_bounds=partition_bounds, PROJECT_APPS=copy.deepcopy(base),
+                   args=SimpleNamespace(target=target, perf_profile=None))
         exec(compile(functions, "rg_tool.py", "exec"), ctx)
         exec((ROOT / "components/retro-go/targets" / target / "env.py").read_text(), ctx)
         return ctx

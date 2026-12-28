@@ -1,13 +1,11 @@
 """Verify replay, fractional clocks, histograms and comparison rules on the host."""
 import argparse
 from pathlib import Path
-import struct
 import subprocess
 import tempfile
 import unittest
 
 import bench
-import firmware
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = r"""
@@ -90,20 +88,6 @@ int main(void)
 
 
 class BenchTests(unittest.TestCase):
-    def test_revision_headers(self):
-        image = bytearray(24)
-        image[0] = 0xE9
-        for revisions in ((100, 199), (301, 399)):
-            struct.pack_into("<HxHH", image, 12, 0x12, *revisions)
-            firmware.check_header(image, "factory", revisions)
-            with self.assertRaises(ValueError):
-                firmware.check_header(image, "factory", (300, 399))
-            with self.assertRaises(ValueError):
-                firmware.check_header(image[:23], "factory", revisions)
-            image[12] = 0
-            with self.assertRaises(ValueError):
-                firmware.check_header(image, "factory", revisions)
-
     def test_device_capture(self):
         data = ["RG-PERF v=1 app=gbsp core=gba target=ESP32-P4 rev=103 mhz=400 mode=0 "
                 "frames=60 elapsed_us=1000000 raster=58 completed=52 submitted=56 unchanged=3 "
