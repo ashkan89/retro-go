@@ -1,0 +1,37 @@
+# A saved sdkconfig can override the board defaults. Check the resolved
+# ESP-Hosted settings before the radio can claim the card's pins or supply.
+if(CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE)
+    if(NOT CONFIG_ESP_HOSTED_SDIO_SLOT EQUAL 1 OR CONFIG_ESP_HOSTED_SD_PWR_CTRL_LDO_INTERNAL_IO)
+        message(FATAL_ERROR "P4 SDIO requires slot 1 and fixed 3.3 V storage power on LDO4. Use a fresh board sdkconfig.")
+    endif()
+    if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_")
+        if(NOT CONFIG_ESP_HOSTED_CP_TARGET_ESP32C61 OR NOT CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH EQUAL 4)
+            message(FATAL_ERROR "P4X requires the onboard ESP32-C61 with 4-bit SDIO. Use a fresh board sdkconfig.")
+        endif()
+        set(radio_pins CLK CMD D0 D1 D2 D3)
+    else()
+        if(NOT CONFIG_ESP_HOSTED_CP_TARGET_ESP32 OR NOT CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH EQUAL 1)
+            message(FATAL_ERROR "P4 requires the ESP32-WROOM-32D with 1-bit SDIO. Use a fresh board sdkconfig.")
+        endif()
+        set(radio_pins CLK CMD D0 D1)
+    endif()
+
+    set(radio_gpios ${CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE})
+    foreach(pin IN LISTS radio_pins)
+        list(APPEND radio_gpios ${CONFIG_ESP_HOSTED_SDIO_PIN_${pin}})
+    endforeach()
+    foreach(gpio IN LISTS radio_gpios)
+        if(gpio GREATER_EQUAL 39 AND gpio LESS_EQUAL 44)
+            message(FATAL_ERROR "SDIO GPIO${gpio} conflicts with the slot 0 SD card on GPIO39-44. Use a fresh board sdkconfig.")
+        endif()
+    endforeach()
+endif()
+
+# All P4 and P4X panels use the same slot 0 write workaround. The hooks
+# use the ESP-IDF 5.5 legacy driver ABI, including in exclusive USB mode.
+if(IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 5)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_SDMMC_EXPLICIT_WRITE_STOP=1)
+    foreach(operation do_transaction start_command init_slot deinit_slot set_card_clk set_cclk_always_on set_bus_width)
+        target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=sdmmc_host_${operation}")
+    endforeach()
+endif()

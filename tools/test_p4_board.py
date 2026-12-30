@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -308,9 +309,46 @@ def check_p4x_target(target, compiler):
     return component / 'targets' / target
 
 
+def check_sdmmc_build(cmake, work, targets):
+    # Run the production module in script mode so the test needs no IDF toolchain.
+    module = ROOT / 'components/retro-go/p4_sdmmc.cmake'
+    script = work / 'check_sdmmc.cmake'
+    lines = ['cmake_minimum_required(VERSION 3.16)',
+             'set(IDF_VERSION_MAJOR 5)', 'set(IDF_VERSION_MINOR 5)',
+             'function(target_compile_definitions target scope)',
+             '    file(APPEND "${target}.txt" "${ARGN}\\n")',
+             'endfunction()',
+             'function(target_link_options target scope)',
+             '    file(APPEND "${target}.txt" "${ARGN}\\n")',
+             'endfunction()']
+    for folder in targets:
+        target = 'RG_TARGET_' + folder.name.upper().replace('-', '_')
+        sdk = (folder / 'sdkconfig').read_text()
+        width = 4 if 'CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y' in sdk else 1
+        lines.extend([f'set(RG_BUILD_TARGET {target})', f'set(COMPONENT_LIB {target})',
+                      'unset(CONFIG_ESP_HOSTED_CP_TARGET_ESP32)', 'unset(CONFIG_ESP_HOSTED_CP_TARGET_ESP32C61)',
+                      'set(CONFIG_ESP_HOSTED_SDIO_SLOT 1)', f'set(CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH {width})'])
+        for key, value in re.findall(r'^(CONFIG_ESP_HOSTED_\w+)=(\w+)$', sdk, re.M):
+            if key.startswith('CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_'):
+                key = re.sub(r'_(?:[14]BIT_BUS_)?SLOT_1$', '', key.replace('PRIV_', ''))
+            lines.append(f'set({key} {value})')
+        lines.append(f'include("{module.as_posix()}")')
+    script.write_text('\n'.join(lines))
+    subprocess.run([cmake, '-P', str(script)], cwd=work, check=True)
+    for folder in targets:
+        target = 'RG_TARGET_' + folder.name.upper().replace('-', '_')
+        options = (work / f'{target}.txt').read_text().splitlines()
+        assert 'RG_SDMMC_EXPLICIT_WRITE_STOP=1' in options, target
+        for operation in ('do_transaction', 'start_command', 'init_slot', 'deinit_slot',
+                          'set_card_clk', 'set_cclk_always_on', 'set_bus_width'):
+            assert f'-Wl,--wrap=sdmmc_host_{operation}' in options, (target, operation)
+    print(f'PASS: SDMMC write protection and controller hooks for all {len(targets)} targets')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default='cc')
+    parser.add_argument('--cmake', default=shutil.which('cmake'))
     args = parser.parse_args()
     compiler = [args.cc] + (['cc'] if Path(args.cc).stem.lower() == 'zig' else [])
     p4x_targets = [check_p4x_target(target.replace('esp32-p4-', 'esp32-p4x-', 1), compiler)
@@ -326,9 +364,12 @@ def main():
         (work / 'driver').mkdir()
         (work / 'driver/sdmmc_host.h').write_text(STUBS)
         gpio = '\n'.join(f'#define GPIO_NUM_{n} {n}' for n in range(55))
-        modes = [(check_target(target), False) for target in TARGETS]
-        # All P4X panels use the same storage header.
-        modes += [(p4x_targets[0], False), (None, True)]
+        targets = [check_target(target) for target in TARGETS] + p4x_targets
+        if args.cmake:
+            check_sdmmc_build(args.cmake, work, targets)
+        else:
+            print('SKIP: SDMMC build checks require CMake (use --cmake to set the path)')
+        modes = [(folder, False) for folder in targets] + [(None, True)]
         for folder, legacy in modes:
             config = (f'#include "{(folder / "config.h").as_posix()}"\n' if folder else
                       '#define RG_STORAGE_SDMMC_HOST 1\n#define RG_STORAGE_SDMMC_SPEED 20000\n'
