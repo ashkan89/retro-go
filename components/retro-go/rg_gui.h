@@ -134,6 +134,14 @@ void rg_gui_copy_buffer(int left, int top, int width, int height, int stride, co
 
 rg_rect_t rg_gui_draw_text(int x_pos, int y_pos, int width, const char *text, // const rg_font_t *font,
                            rg_color_t color_fg, rg_color_t color_bg, uint32_t flags);
+typedef struct {
+    int x, y, wheel, pan;
+    uint32_t pressed;
+    bool visible;
+} rg_gui_pointer_t;
+
+bool rg_gui_poll_pointer(rg_gui_pointer_t *pointer);
+void rg_gui_draw_pointer(const rg_gui_pointer_t *pointer);
 rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, size_t options_count, int sel);
 rg_rect_t rg_gui_draw_message_flags(int flags, const char *format, ...);
 rg_rect_t rg_gui_draw_message(const char *format, ...);

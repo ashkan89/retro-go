@@ -45,10 +45,10 @@ static const keymap_t KEYMAPS[] = {
 	{"Type C", {
 		{SNES_A_MASK, RG_KEY_A, 0},
 		{SNES_B_MASK, RG_KEY_B, 0},
-		{SNES_X_MASK, 0, 0},
-		{SNES_Y_MASK, 0, 0},
-		{SNES_TL_MASK, 0, 0},
-		{SNES_TR_MASK, 0, 0},
+		{SNES_X_MASK, RG_KEY_X, 0},
+		{SNES_Y_MASK, RG_KEY_Y, 0},
+		{SNES_TL_MASK, RG_KEY_L, 0},
+		{SNES_TR_MASK, RG_KEY_R, 0},
 		{SNES_START_MASK, RG_KEY_START, 0},
 		{SNES_SELECT_MASK, RG_KEY_SELECT, 0},
 		{SNES_UP_MASK, RG_KEY_UP, 0},
@@ -89,7 +89,7 @@ static const char *SETTING_APU_EMULATION = "apu";
 
 static void update_keymap(int id)
 {
-    keymap_id = id % KEYMAPS_COUNT;
+    keymap_id = id >= 0 && id < KEYMAPS_COUNT ? id : 2;
     keymap = KEYMAPS[keymap_id];
 }
 
@@ -176,7 +176,8 @@ static rg_gui_event_t change_keymap_cb(rg_gui_option_t *option, rg_gui_event_t e
     {
         int local_button = keymap.keys[option->arg].local_mask;
         int mod_button = keymap.keys[option->arg].mod_mask;
-        int snes9x_button = log2(keymap.keys[option->arg].snes9x_mask); // convert bitmask to bit number
+        uint16_t mask = keymap.keys[option->arg].snes9x_mask;
+        int snes9x_button = mask ? __builtin_ctz(mask) : 0;
 
         if (snes9x_button < 4 || (local_button & (RG_KEY_UP|RG_KEY_DOWN|RG_KEY_LEFT|RG_KEY_RIGHT)))
         {
@@ -267,7 +268,13 @@ uint32_t S9xReadJoypad(int32_t port)
 
 bool S9xReadMousePosition(int32_t which1, int32_t *x, int32_t *y, uint32_t *buttons)
 {
-    return false;
+    if (which1 != 1) return false;
+    rg_mouse_t mouse;
+    rg_input_mouse(&mouse);
+    *x = IPPU.PrevMouseX[1] + mouse.dx;
+    *y = IPPU.PrevMouseY[1] + mouse.dy;
+    *buttons = (mouse.buttons | mouse.pressed) & 3;
+    return true;
 }
 
 bool S9xReadSuperScopePosition(int32_t *x, int32_t *y, uint32_t *buttons)
@@ -366,8 +373,23 @@ void S9xAudioTick(int v_counter, int v_counter_max)
 }
 #endif
 
+static rg_gui_event_t mouse_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_NEXT || event == RG_DIALOG_PREV || event == RG_DIALOG_ENTER)
+    {
+        Settings.Mouse = Settings.MouseMaster = !Settings.Mouse;
+        Settings.ControllerOption = Settings.Mouse ? SNES_MOUSE : SNES_JOYPAD;
+        IPPU.Controller = Settings.ControllerOption;
+        rg_input_native_devices(false, Settings.Mouse);
+        rg_settings_set_number(NS_APP, "MousePort", Settings.Mouse ? 2 : 0);
+    }
+    strcpy(option->value, Settings.Mouse ? "P2" : _("Off"));
+    return RG_DIALOG_VOID;
+}
+
 static void options_handler(rg_gui_option_t *dest)
 {
+    *dest++ = (rg_gui_option_t){0, "SNES Mouse", "-", RG_DIALOG_FLAG_NORMAL, &mouse_cb};
     *dest++ = (rg_gui_option_t){0, _("Audio enable"), "-", RG_DIALOG_FLAG_NORMAL, &apu_toggle_cb};
     *dest++ = (rg_gui_option_t){0, _("Audio filter"), "-", RG_DIALOG_FLAG_NORMAL, &lowpass_filter_cb};
     *dest++ = (rg_gui_option_t){0, _("Controls"),     "-", RG_DIALOG_FLAG_NORMAL, &menu_keymap_cb};
@@ -394,13 +416,15 @@ void snes_main(void)
 
     audioBuffer = (rg_audio_sample_t *)malloc(AUDIO_BUFFER_LENGTH * 4);
 
-    update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 0));
+    update_keymap(rg_settings_get_number(NS_APP, SETTING_KEYMAP, 2));
 
     Settings.CyclesPercentage = 100;
     Settings.H_Max = SNES_CYCLES_PER_SCANLINE;
     Settings.FrameTimePAL = 20000;
     Settings.FrameTimeNTSC = 16667;
-    Settings.ControllerOption = SNES_JOYPAD;
+    Settings.Mouse = rg_settings_get_number(NS_APP, "MousePort", 0) == 2;
+    Settings.ControllerOption = Settings.Mouse ? SNES_MOUSE : SNES_JOYPAD;
+    rg_input_native_devices(false, Settings.Mouse);
     Settings.HBlankStart = (256 * Settings.H_Max) / SNES_HCOUNTER_MAX;
     Settings.SoundPlaybackRate = AUDIO_SAMPLE_RATE;
     Settings.SoundInputRate = AUDIO_SAMPLE_RATE;

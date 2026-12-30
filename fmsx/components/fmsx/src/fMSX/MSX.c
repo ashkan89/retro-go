@@ -14,6 +14,7 @@
 /*************************************************************/
 
 #include "MSX.h"
+#include <stdint.h>
 #include "Sound.h"
 #include "Floppy.h"
 #include "SHA1.h"
@@ -1171,10 +1172,10 @@ case 0xA2: /* PSG input port */
       DX=MouState[Port]&0xFF;
       DY=(MouState[Port]>>8)&0xFF;
       /* Compute offsets and store coordinates  */
-      J=OldMouseX[Port]-DX;OldMouseX[Port]=DX;DX=J;
-      J=OldMouseY[Port]-DY;OldMouseY[Port]=DY;DY=J;
+      J=(int8_t)(OldMouseX[Port]-DX);OldMouseX[Port]=DX;DX=J;
+      J=(int8_t)(OldMouseY[Port]-DY);OldMouseY[Port]=DY;DY=J;
       /* For 512-wide mode, double horizontal offset */
-      if((ScrMode==6)||((ScrMode==7)&&!ModeYJK)||(ScrMode==MAXSCREEN+1)) DX<<=1;
+      if((ScrMode==6)||((ScrMode==7)&&!ModeYJK)||(ScrMode==MAXSCREEN+1)) DX*=2;
       /* Adjust offsets */
       MouseDX[Port]=(DX>127? 127:(DX<-127? -127:DX))&0xFF;
       MouseDY[Port]=(DY>127? 127:(DY<-127? -127:DY))&0xFF;

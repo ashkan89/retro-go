@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rg_input.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,6 +21,8 @@ void rg_usb_hid_load_settings(void);
 uint32_t rg_usb_hid_get_gamepad_state(int instance);
 uint32_t rg_usb_hid_get_keyboard_state(void);
 uint32_t rg_usb_hid_get_mouse_state(void);
+bool rg_usb_hid_keyboard(uint32_t keys[8]);
+bool rg_usb_hid_mouse(rg_mouse_t *mouse);
 
 bool rg_usb_hid_get_enabled(void);
 void rg_usb_hid_set_enabled(bool enabled);

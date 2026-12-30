@@ -177,6 +177,7 @@ void gui_update_theme(void);
 void gui_save_config(void);
 void gui_event(gui_event_t event, tab_t *tab);
 void gui_redraw(void);
+bool gui_pointer_input(tab_t *tab, int *joystick);
 void gui_set_preview(tab_t *tab, rg_image_t *preview);
 void gui_load_preview(tab_t *tab);
 void gui_draw_background(tab_t *tab, int shade);

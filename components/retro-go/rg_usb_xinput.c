@@ -13,9 +13,7 @@
 
 #define XINPUT_SETTING_ENABLE "USBXInputEnabled"
 #define XINPUT_REPORT_MAX 20
-#define XINPUT_AXIS_CAPTURE_THRESHOLD 24
 #define XINPUT_AXIS_DEADZONE 16
-#define XINPUT_CAPTURE_CONFIRM_REPORTS 3
 
 // Xbox One/Series controllers expose a vendor-specific "GIP" interface, not a
 // standard HID one. Class/subclass/protocol and the power-on handshake below
@@ -25,12 +23,17 @@
 #define XINPUT_IFACE_CLASS    0xFF
 #define XINPUT_IFACE_SUBCLASS 0x47
 #define XINPUT_IFACE_PROTOCOL 0xD0
+#define X360_IFACE_SUBCLASS 0x5d
+#define X360_IFACE_PROTOCOL 0x01
 #define GIP_CMD_POWER 0x05
 #define GIP_CMD_INPUT 0x20
+#define GIP_CMD_GUIDE 0x07
 
 #define SOURCE_TYPE(v) ((uint8_t)((v) >> 28))
 #define SOURCE_BUTTON 1
 #define SOURCE_AXIS 2
+#define SOURCE_CONTROL 3
+#define SOURCE_DEFAULT 4
 
 typedef struct
 {
@@ -41,7 +44,7 @@ typedef struct
     uint8_t ep_in;
     uint8_t ep_out;
     uint8_t seq;
-    bool connected;
+    bool connected, xbox360;
 } xinput_device_t;
 
 static usb_host_client_handle_t client_handle;
@@ -51,36 +54,21 @@ static volatile bool xinput_enabled;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 
 static uint32_t mapping[RG_KEY_COUNT];
-static uint16_t buttons[RG_USB_XINPUT_MAX_DEVICES];
+static uint32_t buttons[RG_USB_XINPUT_MAX_DEVICES];
 static uint8_t report[RG_USB_XINPUT_MAX_DEVICES][XINPUT_REPORT_MAX];
 static size_t report_len[RG_USB_XINPUT_MAX_DEVICES];
 
 static volatile bool capture_active;
 static volatile uint32_t capture_result;
-static bool capture_valid[RG_USB_XINPUT_MAX_DEVICES];
-static uint16_t capture_baseline_buttons[RG_USB_XINPUT_MAX_DEVICES];
-static uint8_t capture_baseline_report[RG_USB_XINPUT_MAX_DEVICES][XINPUT_REPORT_MAX];
-static size_t capture_baseline_len[RG_USB_XINPUT_MAX_DEVICES];
-static uint32_t capture_candidate[RG_USB_XINPUT_MAX_DEVICES];
-static uint8_t capture_candidate_count[RG_USB_XINPUT_MAX_DEVICES];
-
-// Bit index within the GIP button mask (see process_input_report) for each RG_KEY_*,
-// in RG_KEY_UP..RG_KEY_TURBO_B order. -1 means "no default, map it manually".
-static const int8_t default_button_bits[RG_KEY_COUNT] = {
-    8, 11, 9, 10, /* UP RIGHT DOWN LEFT -> D-pad */
-    3, 2,         /* SELECT -> View, START -> Menu */
-    -1, -1,       /* MENU, OPTION: unmapped by default */
-    4, 5, 6, 7,   /* A B X Y */
-    12, 13,       /* L -> LB, R -> RB */
-    -1, -1,       /* Turbo A/B: unmapped by default */
+// Bits 0..15 are GIP buttons. Triggers, stick directions, Guide and
+// Share use separate bits so that they can be captured independently.
+static const uint8_t default_button_bits[RG_KEY_COUNT] = {
+    8, 11, 9, 10, 3, 2, 26, 27, 4, 5, 6, 7, 12, 13, 14, 15,
 };
 
 static uint32_t default_mapping(int key_index)
 {
-    int bit = default_button_bits[key_index];
-    if (bit < 0)
-        return 0;
-    return ((uint32_t)SOURCE_BUTTON << 28) | (uint32_t)bit;
+    return ((uint32_t)SOURCE_DEFAULT << 28) | default_button_bits[key_index];
 }
 
 static void load_mappings(void)
@@ -99,67 +87,76 @@ static void finish_capture(uint32_t source)
         capture_result = source;
 }
 
+static uint16_t read_u16(const uint8_t *data)
+{
+    return data[0] | ((uint16_t)data[1] << 8);
+}
+
+static uint32_t decode_sticks(const uint8_t *data)
+{
+    uint32_t result = 0;
+    for (int axis = 0; axis < 4; ++axis)
+    {
+        int value = (int16_t)read_u16(data + axis * 2);
+        if (value < -16384) result |= 1u << (18 + 2 * axis);
+        if (value > 16384) result |= 1u << (19 + 2 * axis);
+    }
+    return result;
+}
+
+static uint32_t decode_controls(const uint8_t *payload, size_t length)
+{
+    uint32_t result = read_u16(payload);
+    if (length < 14) return result;
+    if (read_u16(payload + 2) > 512) result |= 1u << 16;
+    if (read_u16(payload + 4) > 512) result |= 1u << 17;
+    result |= decode_sticks(payload + 6);
+    if (length >= 15 && (payload[14] & 1)) result |= 1u << 27;
+    return result;
+}
+
+static uint32_t decode_xbox360(const uint8_t *data)
+{
+    // Wired 360 reports have a two-byte header, two 8-bit triggers and
+    // four signed 16-bit axes. Normalize their button order to GIP.
+    static const uint8_t bits[] = {8,9,10,11,2,3,14,15,12,13,26,0,4,5,6,7};
+    uint16_t raw = read_u16(data + 2);
+    uint32_t result = 0;
+    for (int i = 0; i < 16; ++i)
+        if (raw & (1u << i)) result |= 1u << bits[i];
+    if (data[4] > 127) result |= 1u << 16;
+    if (data[5] > 127) result |= 1u << 17;
+    return result | decode_sticks(data + 6);
+}
+
 static void process_input_report(int instance, const uint8_t *data, size_t length)
 {
-    if (length < 4 || data[0] != GIP_CMD_INPUT)
+    bool xbox360 = devs[instance].xbox360;
+    if (xbox360)
+    {
+        if (length < 20 || data[0] != 0 || data[1] != 20) return;
+    }
+    else if (length < 5 || (data[0] != GIP_CMD_INPUT && data[0] != GIP_CMD_GUIDE))
         return;
     const uint8_t *payload = data + 4;
     size_t payload_len = RG_MIN(length - 4, XINPUT_REPORT_MAX);
-    if (payload_len < 2)
-        return;
+    if (data[0] == GIP_CMD_INPUT && payload_len < 2) return;
 
     portENTER_CRITICAL(&lock);
-    memcpy(report[instance], payload, payload_len);
-    report_len[instance] = payload_len;
-    buttons[instance] = payload[0] | ((uint16_t)payload[1] << 8);
-
-    if (capture_active)
+    uint32_t previous = buttons[instance];
+    if (xbox360)
+        buttons[instance] = decode_xbox360(data);
+    else if (data[0] == GIP_CMD_GUIDE)
+        buttons[instance] = (previous & ~(1u << 26)) | ((payload[0] & 1u) << 26);
+    else
     {
-        if (!capture_valid[instance])
-        {
-            capture_baseline_buttons[instance] = buttons[instance];
-            memcpy(capture_baseline_report[instance], payload, payload_len);
-            capture_baseline_len[instance] = payload_len;
-            capture_valid[instance] = true;
-        }
-        else
-        {
-            uint16_t pressed = buttons[instance] & (uint16_t)~capture_baseline_buttons[instance];
-            uint32_t candidate = 0;
-            if (pressed)
-            {
-                candidate = ((uint32_t)SOURCE_BUTTON << 28) | (uint32_t)__builtin_ctz(pressed);
-            }
-            else
-            {
-                size_t count = RG_MIN(payload_len, capture_baseline_len[instance]);
-                int best_axis = -1, best_delta = 0;
-                for (size_t i = 2; i < count; ++i)
-                {
-                    int delta = (int)payload[i] - (int)capture_baseline_report[instance][i];
-                    int magnitude = abs(delta);
-                    if (magnitude > best_delta)
-                    {
-                        best_delta = magnitude;
-                        best_axis = (int)i;
-                    }
-                }
-                if (best_axis >= 0 && best_delta >= XINPUT_AXIS_CAPTURE_THRESHOLD)
-                    candidate = ((uint32_t)SOURCE_AXIS << 28) | ((uint32_t)best_axis << 16) |
-                                ((uint32_t)capture_baseline_report[instance][best_axis] << 8) | payload[best_axis];
-            }
-            if (candidate == capture_candidate[instance])
-            {
-                if (++capture_candidate_count[instance] >= XINPUT_CAPTURE_CONFIRM_REPORTS)
-                    finish_capture(candidate);
-            }
-            else
-            {
-                capture_candidate[instance] = candidate;
-                capture_candidate_count[instance] = candidate ? 1 : 0;
-            }
-        }
+        memcpy(report[instance], payload, payload_len);
+        report_len[instance] = payload_len;
+        buttons[instance] = decode_controls(payload, payload_len) | (previous & (1u << 26));
     }
+    uint32_t pressed = buttons[instance] & ~previous;
+    if (capture_active && pressed)
+        finish_capture(((uint32_t)SOURCE_CONTROL << 28) | __builtin_ctz(pressed));
     portEXIT_CRITICAL(&lock);
 }
 
@@ -172,6 +169,10 @@ static void in_xfer_done(usb_transfer_t *xfer)
         usb_host_transfer_submit(xfer);
         return;
     }
+    portENTER_CRITICAL(&lock);
+    buttons[instance] = 0;
+    report_len[instance] = 0;
+    portEXIT_CRITICAL(&lock);
     if (xfer->status == USB_TRANSFER_STATUS_NO_DEVICE || xfer->status == USB_TRANSFER_STATUS_CANCELED)
         return;
     RG_LOGE("Xbox controller IN transfer failed, status=%d", xfer->status);
@@ -212,8 +213,8 @@ static const usb_intf_desc_t *find_xinput_interface(const usb_config_desc_t *con
         if (*offset + (int)sizeof(*iface) > config_desc->wTotalLength)
             return NULL;
         if (iface->bAlternateSetting == 0 && iface->bInterfaceClass == XINPUT_IFACE_CLASS &&
-            iface->bInterfaceSubClass == XINPUT_IFACE_SUBCLASS &&
-            iface->bInterfaceProtocol == XINPUT_IFACE_PROTOCOL)
+            ((iface->bInterfaceSubClass == XINPUT_IFACE_SUBCLASS && iface->bInterfaceProtocol == XINPUT_IFACE_PROTOCOL) ||
+             (iface->bInterfaceSubClass == X360_IFACE_SUBCLASS && iface->bInterfaceProtocol == X360_IFACE_PROTOCOL)))
             return iface;
         iface = next_interface(iface, config_desc->wTotalLength, offset);
     }
@@ -303,10 +304,10 @@ static void try_open_device(uint8_t dev_addr)
     dev->in_xfer = in_xfer;
     dev->out_xfer = out_xfer;
     dev->seq = 0;
+    dev->xbox360 = xinput_iface->bInterfaceSubClass == X360_IFACE_SUBCLASS;
     dev->connected = true;
     buttons[instance] = 0;
     report_len[instance] = 0;
-    capture_valid[instance] = false;
     portEXIT_CRITICAL(&lock);
 
     in_xfer->device_handle = dev_hdl;
@@ -322,7 +323,7 @@ static void try_open_device(uint8_t dev_addr)
         return;
     }
 
-    send_power_on(instance);
+    if (!dev->xbox360) send_power_on(instance);
 
     RG_LOGI("Xbox controller connected (addr=%d, iface=%d, instance=%d)", dev_addr, dev->iface_num, instance);
 }
@@ -412,7 +413,7 @@ void rg_usb_xinput_deinit(void)
 void rg_usb_xinput_load_settings(void)
 {
     load_mappings();
-    xinput_enabled = rg_settings_get_boolean(NS_GLOBAL, XINPUT_SETTING_ENABLE, false);
+    xinput_enabled = rg_settings_get_boolean(NS_GLOBAL, XINPUT_SETTING_ENABLE, true);
     RG_LOGI("USB Xbox controller settings loaded (input %s)", xinput_enabled ? "enabled" : "disabled");
 }
 
@@ -421,6 +422,21 @@ static bool source_active(int instance, uint32_t source)
     uint8_t type = SOURCE_TYPE(source);
     if (type == SOURCE_BUTTON)
         return (buttons[instance] & (1U << (source & 0xF))) != 0;
+    if (type == SOURCE_CONTROL || type == SOURCE_DEFAULT)
+    {
+        unsigned index = source & 31;
+        uint32_t mask = 1u << index;
+        if (type == SOURCE_DEFAULT)
+        {
+            if (index == 8) mask |= 1u << 21;
+            if (index == 9) mask |= 1u << 20;
+            if (index == 10) mask |= 1u << 18;
+            if (index == 11) mask |= 1u << 19;
+            if (index == 12) mask |= 1u << 16;
+            if (index == 13) mask |= 1u << 17;
+        }
+        return (buttons[instance] & mask) != 0;
+    }
     if (type == SOURCE_AXIS)
     {
         uint8_t index = (source >> 16) & 0xFF;
@@ -479,7 +495,9 @@ void rg_usb_xinput_set_mapping(int key_index, uint32_t source)
 {
     if (key_index < 0 || key_index >= RG_KEY_COUNT)
         return;
+    portENTER_CRITICAL(&lock);
     mapping[key_index] = source;
+    portEXIT_CRITICAL(&lock);
     char key[24];
     snprintf(key, sizeof(key), "XInputMap_%02d", key_index);
     rg_settings_set_number(NS_GLOBAL, key, source);
@@ -488,8 +506,17 @@ void rg_usb_xinput_set_mapping(int key_index, uint32_t source)
 
 void rg_usb_xinput_reset_mappings(void)
 {
+    char key[24];
     for (int i = 0; i < RG_KEY_COUNT; ++i)
-        rg_usb_xinput_set_mapping(i, default_mapping(i));
+    {
+        uint32_t source = default_mapping(i);
+        portENTER_CRITICAL(&lock);
+        mapping[i] = source;
+        portEXIT_CRITICAL(&lock);
+        snprintf(key, sizeof(key), "XInputMap_%02d", i);
+        rg_settings_set_number(NS_GLOBAL, key, source);
+    }
+    rg_settings_commit();
 }
 
 bool rg_usb_xinput_capture_source(uint32_t *source, int timeout_ms)
@@ -498,15 +525,6 @@ bool rg_usb_xinput_capture_source(uint32_t *source, int timeout_ms)
         return false;
     portENTER_CRITICAL(&lock);
     capture_result = 0;
-    for (int i = 0; i < RG_USB_XINPUT_MAX_DEVICES; ++i)
-    {
-        capture_valid[i] = report_len[i] > 0;
-        capture_baseline_buttons[i] = buttons[i];
-        memcpy(capture_baseline_report[i], report[i], report_len[i]);
-        capture_baseline_len[i] = report_len[i];
-        capture_candidate[i] = 0;
-        capture_candidate_count[i] = 0;
-    }
     capture_active = true;
     portEXIT_CRITICAL(&lock);
 
@@ -530,14 +548,17 @@ void rg_usb_xinput_source_name(uint32_t source, char *out, size_t out_size)
         return;
     }
     uint8_t type = SOURCE_TYPE(source);
-    if (type == SOURCE_BUTTON)
+    if (type == SOURCE_BUTTON || type == SOURCE_CONTROL || type == SOURCE_DEFAULT)
     {
-        static const char *names[16] = {
+        static const char *names[] = {
             "Sync", "Button 1", "Menu", "View", "A", "B", "X", "Y",
             "D-pad up", "D-pad down", "D-pad left", "D-pad right",
             "LB", "RB", "Left stick click", "Right stick click",
+            "LT", "RT", "Left stick left", "Left stick right", "Left stick down", "Left stick up",
+            "Right stick left", "Right stick right", "Right stick down", "Right stick up", "Guide", "Share",
         };
-        snprintf(out, out_size, "%s", names[source & 0xF]);
+        unsigned index = source & (type == SOURCE_BUTTON ? 15 : 31);
+        snprintf(out, out_size, "%s", index < RG_COUNT(names) ? names[index] : "Unknown");
     }
     else if (type == SOURCE_AXIS)
     {

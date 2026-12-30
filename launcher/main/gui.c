@@ -579,6 +579,8 @@ bool gui_has_animation(void)
 /* Drawing                                                                                  */
 /* -------------------------------------------------------------------------------------- */
 
+static rg_gui_pointer_t pointer;
+
 void gui_redraw(void)
 {
     rg_display_sync(true);
@@ -611,6 +613,7 @@ void gui_redraw(void)
         rg_gui_draw_icons();
     }
 
+    rg_gui_draw_pointer(&pointer);
     rg_gui_set_surface(NULL);
     rg_display_submit(gui.surface, 0);
 }
@@ -783,6 +786,40 @@ void gui_draw_status(tab_t *tab)
     rg_gui_draw_icons();
 }
 
+static int list_offset(const listbox_t *list, const layout_t *layout)
+{
+    int rows = layout->list_rows;
+    int offset = gui.scroll_mode == SCROLL_MODE_PAGING ? list->cursor / rows * rows : list->cursor - rows / 2;
+    return RG_MAX(0, RG_MIN(offset, list->length - rows));
+}
+
+bool gui_pointer_input(tab_t *tab, int *joystick)
+{
+    if (!rg_gui_poll_pointer(&pointer)) return false;
+    layout_t layout = gui_layout(tab);
+    if (pointer.pressed & 2)
+        *joystick = RG_KEY_B;
+    else if (pointer.wheel)
+        *joystick = pointer.wheel > 0 ? RG_KEY_UP : RG_KEY_DOWN;
+    else if (pointer.pan)
+        *joystick = pointer.pan > 0 ? RG_KEY_RIGHT : RG_KEY_LEFT;
+    else if (!gui.browse && (pointer.pressed & 1))
+        *joystick = RG_KEY_A;
+    else if (gui.browse && pointer.x >= layout.list_x && pointer.x < layout.list_x + layout.list_w &&
+             pointer.y >= layout.list_y && pointer.y < layout.list_y + layout.list_h)
+    {
+        int index = list_offset(&tab->listbox, &layout) + (pointer.y - layout.list_y) / layout.row_h;
+        if (index < tab->listbox.length)
+        {
+            if (pointer.pressed & 1)
+                *joystick = RG_KEY_A;
+            if (index != tab->listbox.cursor)
+                gui_scroll_list(tab, SCROLL_SET, index);
+        }
+    }
+    return true;
+}
+
 void gui_draw_list(tab_t *tab)
 {
     const rg_gui_palette_t *pal = rg_gui_get_palette();
@@ -799,16 +836,7 @@ void gui_draw_list(tab_t *tab)
                          RG_TEXT_ALIGN_LEFT);
     }
 
-    if (gui.scroll_mode == SCROLL_MODE_PAGING)
-        line_offset = (list->cursor / l.list_rows) * l.list_rows;
-    else // (gui.scroll_mode == SCROLL_MODE_CENTER)
-        line_offset = list->cursor - (l.list_rows / 2);
-
-    // Keep the window inside the list so the last page is full instead of half empty
-    if (line_offset > list->length - l.list_rows)
-        line_offset = list->length - l.list_rows;
-    if (line_offset < 0)
-        line_offset = 0;
+    line_offset = list_offset(list, &l);
 
     if (list->length == 0)
     {

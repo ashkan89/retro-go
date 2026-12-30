@@ -49,6 +49,10 @@ static const struct
     {RG_KEY_L, "L"}, {RG_KEY_R, "R"}, {RG_KEY_START, "Start"}, {RG_KEY_SELECT, "Select"},
 };
 
+static int mouse_port;
+static int16 mouse_x, mouse_y;
+static constexpr unsigned mouse_id = 64;
+
 static void init_controls()
 {
     S9xUnmapAllControls();
@@ -67,11 +71,32 @@ static void init_controls()
     Settings.MultiPlayer5Master = true;
     S9xSetController(1, CTL_MP5, 1, 2, 3, -1);
 #endif
+    Settings.MouseMaster = true;
+    if (mouse_port)
+    {
+        S9xSetController(mouse_port - 1, CTL_MOUSE, 0, 0, 0, 0);
+        S9xMapPointer(mouse_id, S9xGetCommandT("Pointer Mouse1"), false);
+        S9xMapButton(mouse_id + 1, S9xGetCommandT("Mouse1 L"), false);
+        S9xMapButton(mouse_id + 2, S9xGetCommandT("Mouse1 R"), false);
+    }
+    rg_input_native_devices(false, mouse_port != 0);
     S9xVerifyControllers();
+    S9xControlsSoftReset();
 }
 
 static void update_controls()
 {
+    if (mouse_port)
+    {
+        rg_mouse_t mouse;
+        rg_input_mouse(&mouse);
+        // Snes9x subtracts the previous position using a signed 16-bit delta.
+        mouse_x += std::clamp(mouse.dx, -127, 127);
+        mouse_y += std::clamp(mouse.dy, -127, 127);
+        S9xReportPointer(mouse_id, mouse_x, mouse_y);
+        S9xReportButton(mouse_id + 1, (mouse.buttons | mouse.pressed) & 1);
+        S9xReportButton(mouse_id + 2, (mouse.buttons | mouse.pressed) & 2);
+    }
     for (int player = 0; player < RG_PLAYER_COUNT; ++player)
     {
         uint32_t keys = rg_input_read_gamepad_gameplay(static_cast<rg_player_t>(player));
@@ -172,6 +197,25 @@ static bool present_frame()
     return true;
 }
 
+static rg_gui_event_t mouse_port_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_NEXT || event == RG_DIALOG_PREV || event == RG_DIALOG_ENTER)
+    {
+        mouse_port = (mouse_port + (event == RG_DIALOG_PREV ? 2 : 1)) % 3;
+        rg_settings_set_number(NS_APP, "MousePort", mouse_port);
+        init_controls();
+    }
+    strcpy(option->value, mouse_port == 1 ? "P1" : mouse_port == 2 ? "P2" : _("Off"));
+    return RG_DIALOG_VOID;
+}
+
+static void options_handler(rg_gui_option_t *dest)
+{
+    static char value[] = "-";
+    *dest++ = {0, "SNES Mouse", value, RG_DIALOG_FLAG_NORMAL, mouse_port_cb};
+    *dest = RG_DIALOG_END;
+}
+
 void snes_main()
 {
     const rg_handlers_t handlers = {
@@ -180,6 +224,7 @@ void snes_main()
         .reset = reset_game,
         .screenshot = screenshot,
         .event = event_handler,
+        .options = options_handler,
     };
     rg_app_t *app = rg_system_reinit(AUDIO_SAMPLE_RATE, &handlers, nullptr);
     picture = rg_surface_create(MAX_SNES_WIDTH, MAX_SNES_HEIGHT, RG_PIXEL_565_LE, 0);
@@ -207,6 +252,7 @@ void snes_main()
         RG_PANIC("Snes9x initialization failed");
     S9xSetSoundMute(FALSE);
     S9xSetSamplesAvailableCallback(submit_audio, nullptr);
+    mouse_port = std::clamp(int(rg_settings_get_number(NS_APP, "MousePort", 0)), 0, 2);
     init_controls();
     S9xMovieInit();
 

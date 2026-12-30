@@ -252,6 +252,19 @@ void sms_main(void)
                 colecoKeyDecay--;
             }
 
+            uint32_t keyboard[8];
+            if (rg_input_keyboard(keyboard))
+            {
+                bool shift = rg_input_key_down(keyboard, 0xe1) || rg_input_key_down(keyboard, 0xe5);
+                for (int usage = 0x1e; usage <= 0x62; ++usage)
+                {
+                    if (!rg_input_key_down(keyboard, usage)) continue;
+                    int key = rg_input_key_character(usage, shift);
+                    if (key >= '0' && key <= '9') coleco.keypad[colecoKeypadPlayer] = key - '0';
+                    if (key == '*') coleco.keypad[colecoKeypadPlayer] = 10;
+                    if (key == '#') coleco.keypad[colecoKeypadPlayer] = 11;
+                }
+            }
             if (joystick & RG_KEY_START)
             {
                 rg_gui_draw_text(RG_GUI_CENTER, RG_GUI_CENTER, 0, _("To start, try: 1 or * or #"), C_YELLOW, C_BLACK, RG_TEXT_BIGGER);

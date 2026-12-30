@@ -11,18 +11,51 @@ to **P1**, **P2**, **Auto**, or **Off**. Enable and map the controller in
 Emulators read logical player states, not USB device numbers: USB gamepad 1 can
 be assigned to P2, and USB gamepad 2 can be assigned to P1.
 
-The built-in buttons default to P1. With no connected explicit P2 assignment,
-the first connected external source on Auto supplies P2. A connected explicit
-P2 assignment reserves P2, so other Auto sources stay off. Explicitly assigning
-multiple devices to the same player intentionally combines their buttons.
-If P1's controller is unplugged, the built-in buttons become P1 again so menus
-remain accessible. Menus and console-wide controls are operated by P1.
+The built-in buttons, USB keyboard and USB mouse default to P1. USB gamepads
+and Xbox controllers on Auto fill P1 and P2 in connection order. An explicit
+assignment reserves its port for that controller. Assigning multiple devices
+to the same player combines their buttons. For built-in controls plus one
+external controller, assign that controller to P2. Menus use P1.
 
-For two external controllers, assign one to P1 and one to P2; optionally set
-built-in input to Off. For built-in controls plus one external controller,
-leave built-in input on P1 and assign the external controller to P2. Keyboard
-and mouse sources also participate in Auto assignment, so use explicit player
-assignments when connecting several different peripheral types through a hub.
+## USB input on S3 N16R8, S3 N8R2, P4 and P4X
+
+USB HID and Xbox input start enabled on a fresh configuration. Existing
+settings take precedence. Use **Options > USB controllers** or **Xbox controller**
+to change bindings or restore defaults. Move a stick past halfway to capture
+a direction. The left stick and D-pad both steer by default. Both sticks,
+triggers and extra buttons can be assigned individually.
+
+| Action | Keyboard | Generic USB pad | Xbox 360 (wired) / One / Series |
+| --- | --- | --- | --- |
+| Direction | Arrows | D-pad or left stick | D-pad or left stick |
+| A / B / X / Y | Z / X / A / S | Buttons 1–4 | A / B / X / Y |
+| L / R | Q / W | Buttons 5 / 6, also 7 / 8 on larger pads | LB / RB or LT / RT |
+| Select / Start | Tab / Enter | 9 / 10, or 7 / 8 on eight-button pads | View / Menu |
+| Menu / Options | Esc / F1 | 13 / 14 | Guide / Share (where available) |
+| Turbo A / B | C / V | 11 / 12 | Stick clicks |
+
+In the launcher and dialogs, move the mouse to show the arrow. Left-click
+a row to activate it, right-click to go back and scroll to navigate. Enter
+confirms and Backspace goes back. Text fields accept direct US keyboard
+input. In games, mouse buttons 1–8 default to A, B, Menu, Select, Start,
+Option, X and Y. Wheel and horizontal scroll can also be mapped. HID reports
+can expose up to 32 mouse or controller buttons.
+
+- **SNES** and **MSX** have a mouse port setting in Options. Select the port
+  required by the game. The legacy SNES core supports mouse input on P2.
+- **MSX** and **ZX Spectrum** use physical keyboard keys directly. F11 opens
+  Options and F12 opens the game menu. Spectrum Shift is Caps Shift and
+  Ctrl or Alt is Symbol Shift.
+- **Doom** supports WASD, arrows, Space, Ctrl, Shift, Tab, weapon digits and
+  mouse movement. F11 and F12 open Retro-Go Options and the game menu.
+- **Genesis / Mega Drive** defaults to a six-button pad. X, Y, R and L map to
+  X, Y, Z and Mode. Use **Pad buttons** to select a three-button pad.
+
+**Options > Game controls** changes the logical button layout for the current
+emulator and both players. Select a row and press Left or Right to cycle
+through inputs, including None. For example, set A to B and B to A to swap
+them. **Reset mappings** restores the original layout. The Menu and Option
+buttons remain available, and USB bindings continue to work in the launcher.
 
 ## Turbo buttons on ESP32-S3 and ESP32-P4
 

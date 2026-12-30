@@ -245,8 +245,23 @@ static void event_handler(int event, void *arg)
     }
 }
 
+static bool six_button;
+
+static rg_gui_event_t pad_type_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_NEXT || event == RG_DIALOG_PREV || event == RG_DIALOG_ENTER)
+    {
+        six_button = !six_button;
+        gwenesis_io_set_six_button(six_button);
+        rg_settings_set_number(NS_APP, "SixButton", six_button);
+    }
+    strcpy(option->value, six_button ? "6" : "3");
+    return RG_DIALOG_VOID;
+}
+
 static void options_handler(rg_gui_option_t *dest)
 {
+    *dest++ = (rg_gui_option_t){0, "Pad buttons", "-", RG_DIALOG_FLAG_NORMAL, &pad_type_cb};
     *dest++ = (rg_gui_option_t){0, _("YM2612 audio "), "-", RG_DIALOG_FLAG_NORMAL, &yfm_update_cb};
     *dest++ = (rg_gui_option_t){0, _("SN76489 audio"), "-", RG_DIALOG_FLAG_NORMAL, &sn76489_update_cb};
     *dest++ = (rg_gui_option_t){0, _("Z80 emulation"), "-", RG_DIALOG_FLAG_NORMAL, &z80_update_cb};
@@ -266,6 +281,8 @@ void app_main(void)
 
     app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
 
+    six_button = rg_settings_get_number(NS_APP, "SixButton", 1);
+    gwenesis_io_set_six_button(six_button);
     yfm_enabled = rg_settings_get_number(NS_APP, SETTING_YFM_EMULATION, 1);
     sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 0);
     z80_enabled = rg_settings_get_number(NS_APP, SETTING_Z80_EMULATION, 1);
@@ -330,9 +347,13 @@ void app_main(void)
     extern unsigned int screen_width, screen_height;
     extern int hint_pending;
 
-    uint32_t keymap[8] = {RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT, RG_KEY_A, RG_KEY_B, RG_KEY_SELECT, RG_KEY_START};
-    uint32_t joystick = 0, joystick_old = 0;
-    uint32_t joystick2 = 0, joystick2_old = 0;
+    const uint32_t keymap[] = {
+        RG_KEY_UP, RG_KEY_DOWN, RG_KEY_LEFT, RG_KEY_RIGHT,
+        RG_KEY_A, RG_KEY_B, RG_KEY_SELECT, RG_KEY_START,
+        RG_KEY_R, RG_KEY_Y, RG_KEY_X, RG_KEY_L, // Z, Y, X, Mode
+    };
+    uint32_t joystick = 0, joystick_old = UINT32_MAX;
+    uint32_t joystick2 = 0, joystick2_old = UINT32_MAX;
 
     int skipFrames = 0;
 
@@ -353,7 +374,7 @@ void app_main(void)
         {
             if (joystick != joystick_old)
             {
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < RG_COUNT(keymap); i++)
                 {
                     if ((joystick & keymap[i]) == keymap[i])
                         gwenesis_io_pad_press_button(0, i);
@@ -364,7 +385,7 @@ void app_main(void)
             }
             if (joystick2 != joystick2_old)
             {
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < RG_COUNT(keymap); i++)
                 {
                     if ((joystick2 & keymap[i]) == keymap[i])
                         gwenesis_io_pad_press_button(1, i);

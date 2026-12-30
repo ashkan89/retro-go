@@ -100,6 +100,10 @@ static const struct {int mask; int *key;} keymap[] = {
     {RG_KEY_OPTION, &key_map},
     {RG_KEY_START, &key_use},
     {RG_KEY_SELECT, &key_weapontoggle},
+    {RG_KEY_L, &key_strafeleft},
+    {RG_KEY_R, &key_straferight},
+    {RG_KEY_X, &key_reverse},
+    {RG_KEY_Y, &key_autorun},
 };
 
 static const char *SETTING_GAMMA = "Gamma";
@@ -502,15 +506,68 @@ void I_SetSfxVolume(int volume)
     rg_mutex_give(soundLock);
 }
 
+static void keyboard_events(void)
+{
+    static const struct { uint8_t usage; int *key; } bindings[] = {
+        {0x1a, &key_up}, {0x16, &key_down}, {0x04, &key_strafeleft}, {0x07, &key_straferight},
+        {0x2c, &key_use}, {0xe0, &key_fire}, {0xe1, &key_speed}, {0xe2, &key_strafe},
+        {0x4f, &key_right}, {0x50, &key_left}, {0x51, &key_down}, {0x52, &key_up},
+        {0x29, &key_escape}, {0x28, &key_enter}, {0x2a, &key_backspace}, {0x2b, &key_map},
+        {0x1e, &key_weapon1}, {0x1f, &key_weapon2}, {0x20, &key_weapon3}, {0x21, &key_weapon4},
+        {0x22, &key_weapon5}, {0x23, &key_weapon6}, {0x24, &key_weapon7}, {0x25, &key_weapon8},
+        {0x26, &key_weapon9}, {0x27, &key_weapontoggle}, {0x48, &key_pause},
+    };
+    static uint32_t previous[8];
+    uint32_t keys[8];
+    rg_input_keyboard(keys);
+    if (!memcmp(keys, previous, sizeof(keys))) return;
+    for (int i = 0; i < RG_COUNT(bindings); ++i)
+    {
+        uint8_t usage = bindings[i].usage;
+        bool down = rg_input_key_down(keys, usage);
+        if (down == rg_input_key_down(previous, usage)) continue;
+        event_t event = {.type = down ? ev_keydown : ev_keyup, .data1 = *bindings[i].key};
+        D_PostEvent(&event);
+    }
+    memcpy(previous, keys, sizeof(keys));
+}
+
 void I_StartTic(void)
 {
     static int64_t last_time = 0;
     static int32_t prev_joystick = 0x0000;
+    static uint32_t old_buttons;
+    rg_mouse_t mouse;
+    rg_input_mouse(&mouse);
+    keyboard_events();
     static int32_t rg_menu_delay = 0;
     uint32_t joystick = rg_input_read_gamepad_player(RG_PLAYER_1);
     if (menuactive || gamestate != GS_LEVEL)
         joystick &= ~RG_KEY_TURBO;
     joystick = rg_input_apply_turbo(joystick, RG_PLAYER_1);
+    uint32_t buttons = mouse.buttons | mouse.pressed;
+    if (menuactive || gamestate != GS_LEVEL)
+    {
+        if (buttons & 1) joystick |= RG_KEY_A;
+        if (buttons & 2) joystick |= RG_KEY_B;
+        if (mouse.wheel) joystick |= mouse.wheel > 0 ? RG_KEY_UP : RG_KEY_DOWN;
+        buttons = 0;
+        mouse.dx = mouse.dy = 0;
+    }
+    else
+    {
+        if (mouse.wheel) joystick |= RG_KEY_SELECT;
+        if (buttons & 8) joystick |= RG_KEY_START;
+        if (buttons & 16) joystick |= RG_KEY_SELECT;
+    }
+    if (buttons != old_buttons || mouse.dx || mouse.dy)
+    {
+        event_t motion = {.type = ev_mouse, .data1 = buttons & 7,
+                          .data2 = RG_MAX(-2048, RG_MIN(mouse.dx, 2048)),
+                          .data3 = RG_MAX(-2048, RG_MIN(-mouse.dy, 2048))};
+        D_PostEvent(&motion);
+        old_buttons = buttons;
+    }
     uint32_t changed = prev_joystick ^ joystick;
     event_t event = {0};
 
@@ -623,6 +680,7 @@ static void options_handler(rg_gui_option_t *dest)
 
 void app_main()
 {
+    rg_input_native_devices(true, true);
     const rg_handlers_t handlers = {
         .loadState = &load_state_handler,
         .saveState = &save_state_handler,

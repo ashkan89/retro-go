@@ -223,18 +223,13 @@ fixed_t angleturn[3]   = {640, 1280, 320};  // + slow turn
 static byte gamekeydown[NUMKEYS];
 static int  turnheld;       // for accelerative turning
 
-// static boolean mousearray[4];
-// static boolean *mousebuttons = &mousearray[1];    // allow [-1]
+static int mousex, mousey;
+static unsigned mousebuttons;
 
-// mouse values are used once
-// static int   mousex;
-// static int   mousey;
-// static int   dclicktime;
-// static int   dclickstate;
-// static int   dclicks;
-// static int   dclicktime2;
-// static int   dclickstate2;
-// static int   dclicks2;
+static boolean mouse_pressed(int button)
+{
+  return button >= 0 && button < 3 && (mousebuttons & (1u << button));
+}
 
 // joystick values are repeated
 static int   joyxmove;
@@ -292,7 +287,7 @@ void G_BuildTiccmd(ticcmd_t* cmd)
   memset(cmd,0,sizeof*cmd);
   cmd->consistancy = consistancy[consoleplayer][maketic%BACKUPTICS];
 
-  strafe = gamekeydown[key_strafe] || joybuttons[joybstrafe];
+  strafe = gamekeydown[key_strafe] || joybuttons[joybstrafe] || mouse_pressed(mousebstrafe);
   //e6y: the "RUN" key inverts the autorun state
   speed = (gamekeydown[key_speed] || joybuttons[joybspeed] ? !autorun : autorun); // phares
 
@@ -344,7 +339,7 @@ void G_BuildTiccmd(ticcmd_t* cmd)
         cmd->angleturn += angleturn[tspeed];
     }
 
-  if (gamekeydown[key_up])
+  if (gamekeydown[key_up] || mouse_pressed(mousebforward))
     forward += forwardmove[speed];
   if (gamekeydown[key_down])
     forward -= forwardmove[speed];
@@ -360,7 +355,7 @@ void G_BuildTiccmd(ticcmd_t* cmd)
     // buttons
   cmd->chatchar = HU_dequeueChatChar();
 
-  if (gamekeydown[key_fire] || joybuttons[joybfire])
+  if (gamekeydown[key_fire] || joybuttons[joybfire] || mouse_pressed(mousebfire))
     cmd->buttons |= BT_ATTACK;
 
   if (gamekeydown[key_use] || joybuttons[joybuse])
@@ -447,8 +442,12 @@ void G_BuildTiccmd(ticcmd_t* cmd)
       cmd->buttons |= newweapon<<BT_WEAPONSHIFT;
     }
 
-  // mouse
-
+  forward += mousey;
+  if (strafe)
+    side += mousex * 2;
+  else
+    cmd->angleturn -= mousex * 8;
+  mousex = mousey = 0;
 
   if (forward > MAXPLMOVE)
     forward = MAXPLMOVE;
@@ -563,9 +562,9 @@ static void G_DoLoadLevel (void)
   // clear cmd building stuff
   memset (gamekeydown, 0, sizeof(gamekeydown));
   joyxmove = joyymove = 0;
-  // mousex = mousey = 0;
+  mousex = mousey = 0;
+  mousebuttons = 0;
   special_event = 0; paused = false;
-//  memset (mousebuttons, 0, sizeof(mousebuttons));
 //  memset (joybuttons, 0, sizeof(joybuttons));
 
   // killough 5/13/98: in case netdemo has consoleplayer other than green
@@ -659,22 +658,11 @@ boolean G_Responder (event_t* ev)
       if (ev->data1 <NUMKEYS)
         gamekeydown[ev->data1] = false;
       return false;   // always let key up events filter down
-#if 0
     case ev_mouse:
-      mousebuttons[0] = ev->data1 & 1;
-      mousebuttons[1] = ev->data1 & 2;
-      mousebuttons[2] = ev->data1 & 4;
-      /*
-       * bmead@surfree.com
-       * Modified by Barry Mead after adding vastly more resolution
-       * to the Mouse Sensitivity Slider in the options menu 1-9-2000
-       * Removed the mouseSensitivity "*4" to allow more low end
-       * sensitivity resolution especially for lsdoom users.
-       */
-      mousex += (ev->data2*(mouseSensitivity_horiz))/10;  /* killough */
-      mousey += (ev->data3*(mouseSensitivity_vert))/10;  /*Mead rm *4 */
-      return true;    // eat events
-#endif
+      mousebuttons = ev->data1;
+      mousex += ev->data2 * mouseSensitivity_horiz / 10;
+      mousey += ev->data3 * mouseSensitivity_vert / 10;
+      return true;
     case ev_joystick:
       joybuttons[0] = ev->data1 & 1;
       joybuttons[1] = ev->data1 & 2;

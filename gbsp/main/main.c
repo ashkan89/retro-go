@@ -384,7 +384,7 @@ void app_main(void)
 #endif
     while (true)
     {
-        keys = rg_input_read_gamepad_player(RG_PLAYER_1);
+        keys = rg_input_map_gameplay(rg_input_read_gamepad_player(RG_PLAYER_1));
         if (keys & (RG_KEY_MENU | RG_KEY_OPTION))
         {
             save_sram();

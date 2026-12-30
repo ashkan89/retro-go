@@ -910,6 +910,7 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
         rg_settings_commit();
     }
     app.configNs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_NAME, app.configNs);
+    if (strcmp(app.name, "launcher") != 0) rg_input_load_game_mapping();
     app.bootArgs = rg_settings_get_string(NS_BOOT, SETTING_BOOT_ARGS, app.bootArgs);
     app.bootFlags = rg_settings_get_number(NS_BOOT, SETTING_BOOT_FLAGS, app.bootFlags);
     app.frameskipManual = rg_settings_get_boolean(NS_APP, "FrameskipManual", false);

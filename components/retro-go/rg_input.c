@@ -289,6 +289,63 @@ static bool source_connected(rg_input_source_t source)
     }
 }
 
+static volatile bool native_keyboard, native_mouse;
+static volatile bool ui_active, typing;
+
+void rg_input_ui_mode(bool active, bool text)
+{
+    if (active && !ui_active)
+    {
+        // A game may have accumulated mouse movement while using pad bindings.
+        rg_mouse_t unused;
+        rg_usb_hid_mouse(&unused);
+    }
+    ui_active = active;
+    typing = text;
+}
+
+int rg_input_key_character(uint8_t usage, bool shift)
+{
+    if (usage >= 4 && usage <= 29)
+        return (shift ? 'A' : 'a') + usage - 4;
+    if (usage >= 0x1e && usage <= 0x27)
+        return (shift ? "!@#$%^&*()" : "1234567890")[usage - 0x1e];
+    if (usage >= 0x2c && usage <= 0x38)
+        return (shift ? " _+{}|~:\"~<>?" : " -=[]\\#;'`,./")[usage - 0x2c];
+    if (usage >= 0x59 && usage <= 0x62)
+        return "1234567890"[usage - 0x59];
+    if (usage >= 0x54 && usage <= 0x57)
+        return "/*-+"[usage - 0x54];
+    return usage == 0x63 ? '.' : 0;
+}
+
+bool rg_input_keyboard(uint32_t keys[8])
+{
+    if (source_resolved_player[RG_INPUT_SOURCE_USB_KEYBOARD] == RG_PLAYER_1)
+        return rg_usb_hid_keyboard(keys);
+    memset(keys, 0, sizeof(uint32_t) * 8);
+    return false;
+}
+
+bool rg_input_mouse(rg_mouse_t *mouse)
+{
+    if (source_resolved_player[RG_INPUT_SOURCE_USB_MOUSE] == RG_PLAYER_1)
+        return rg_usb_hid_mouse(mouse);
+    *mouse = (rg_mouse_t){0};
+    return false;
+}
+
+void rg_input_native_devices(bool keyboard, bool mouse)
+{
+    if (mouse && !native_mouse)
+    {
+        rg_mouse_t unused;
+        rg_usb_hid_mouse(&unused);
+    }
+    native_keyboard = keyboard;
+    native_mouse = mouse;
+}
+
 static void set_default_player_assignments(void)
 {
     for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
@@ -305,13 +362,14 @@ void rg_input_load_settings(void)
     {
         int default_assignment = (s == RG_INPUT_SOURCE_BUILTIN) ? RG_PLAYER_1 : RG_INPUT_PLAYER_AUTO;
         snprintf(key, sizeof(key), "InputPlayer_%d", s);
-        source_assignment[s] = (int8_t)rg_settings_get_number(NS_GLOBAL, key, default_assignment);
+        int assignment = rg_settings_get_number(NS_GLOBAL, key, default_assignment);
+        source_assignment[s] = assignment >= RG_INPUT_PLAYER_AUTO && assignment < RG_PLAYER_COUNT ?
+                               assignment : default_assignment;
     }
 }
 
-// Recomputes, for every source, which player (if any) it currently contributes to. Sources set
-// to RG_INPUT_PLAYER_AUTO resolve to: builtin -> player 1, and the first-connected (by connect
-// order) other auto source -> player 2. Explicit assignments always win.
+// Auto keyboards and mice share player 1. USB pads fill the first two
+// available ports in connection order. Explicit assignments reserve a port.
 static void update_source_resolution(void)
 {
     bool connected[RG_INPUT_SOURCE_COUNT];
@@ -326,31 +384,36 @@ static void update_source_resolution(void)
         source_was_connected[s] = connected[s];
     }
 
-    // An explicit P2 assignment reserves that port. Otherwise an unrelated
-    // Auto source would silently merge its buttons into the same player.
-    bool player2_reserved = false;
-    for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
-        if (connected[s] && source_assignment[s] == RG_PLAYER_2)
-            player2_reserved = true;
-
-    int auto_p2 = -1;
-    for (int s = 1; s < RG_INPUT_SOURCE_COUNT; ++s) // Skip RG_INPUT_SOURCE_BUILTIN
-    {
-        if (!player2_reserved && connected[s] && source_assignment[s] == RG_INPUT_PLAYER_AUTO)
-        {
-            if (auto_p2 < 0 || source_connect_seq[s] < source_connect_seq[auto_p2])
-                auto_p2 = s;
-        }
-    }
-
+    bool reserved[2] = {false, false};
     for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
     {
         int assignment = source_assignment[s];
         if (assignment == RG_INPUT_PLAYER_AUTO)
-            source_resolved_player[s] = (s == RG_INPUT_SOURCE_BUILTIN) ? RG_PLAYER_1 :
-                                         (s == auto_p2) ? RG_PLAYER_2 : RG_INPUT_PLAYER_OFF;
+        {
+            bool shared = s == RG_INPUT_SOURCE_BUILTIN || s == RG_INPUT_SOURCE_USB_KEYBOARD ||
+                          s == RG_INPUT_SOURCE_USB_MOUSE;
+            source_resolved_player[s] = shared ? RG_PLAYER_1 : RG_INPUT_PLAYER_OFF;
+        }
         else
+        {
             source_resolved_player[s] = assignment;
+            if (s != RG_INPUT_SOURCE_BUILTIN && connected[s] && assignment >= 0 && assignment < 2)
+                reserved[assignment] = true;
+        }
+    }
+    for (int player = 0; player < 2; ++player)
+    {
+        if (reserved[player]) continue;
+        int first = -1;
+        for (int s = 1; s < RG_INPUT_SOURCE_COUNT; ++s)
+        {
+            if (!connected[s] || source_assignment[s] != RG_INPUT_PLAYER_AUTO ||
+                source_resolved_player[s] != RG_INPUT_PLAYER_OFF)
+                continue;
+            if (first < 0 || source_connect_seq[s] < source_connect_seq[first])
+                first = s;
+        }
+        if (first >= 0) source_resolved_player[first] = player;
     }
 
     // Safety net: the built-in controls are the only source that's always physically present, so
@@ -417,6 +480,37 @@ static void input_task(void *arg)
         uint32_t source_state[RG_INPUT_SOURCE_COUNT];
         for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
             source_state[s] = read_source_state((rg_input_source_t)s);
+
+        // Direct peripheral input must not also generate gamepad actions.
+        if (source_resolved_player[RG_INPUT_SOURCE_USB_KEYBOARD] == RG_PLAYER_1)
+        {
+            if (typing)
+                source_state[RG_INPUT_SOURCE_USB_KEYBOARD] = 0;
+            else if (ui_active)
+            {
+                uint32_t keys[8];
+                rg_usb_hid_keyboard(keys);
+                if (rg_input_key_down(keys, 0x28) || rg_input_key_down(keys, 0x58))
+                    source_state[RG_INPUT_SOURCE_USB_KEYBOARD] = RG_KEY_A;
+                if (rg_input_key_down(keys, 0x2a))
+                    source_state[RG_INPUT_SOURCE_USB_KEYBOARD] = RG_KEY_B;
+            }
+            else if (native_keyboard)
+            {
+                uint32_t keys[8];
+                rg_usb_hid_keyboard(keys);
+                source_state[RG_INPUT_SOURCE_USB_KEYBOARD] = 0;
+                if (rg_input_key_down(keys, 0x44)) source_state[RG_INPUT_SOURCE_USB_KEYBOARD] |= RG_KEY_OPTION;
+                if (rg_input_key_down(keys, 0x45)) source_state[RG_INPUT_SOURCE_USB_KEYBOARD] |= RG_KEY_MENU;
+            }
+        }
+        if (source_resolved_player[RG_INPUT_SOURCE_USB_MOUSE] == RG_PLAYER_1)
+        {
+            if (ui_active)
+                source_state[RG_INPUT_SOURCE_USB_MOUSE] &= RG_KEY_MENU | RG_KEY_OPTION | RG_KEY_SELECT | RG_KEY_START;
+            else if (native_mouse)
+                source_state[RG_INPUT_SOURCE_USB_MOUSE] &= RG_KEY_MENU | RG_KEY_OPTION;
+        }
 
         uint32_t player_raw[RG_PLAYER_COUNT] = {0};
         for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
@@ -699,8 +793,62 @@ void rg_input_rumble(rg_player_t player, uint8_t strong, uint8_t weak, uint16_t 
 #endif
 }
 
+static uint16_t game_bindings[RG_KEY_COUNT];
+static uint32_t changed_bindings;
+
+static void set_game_binding(int index, rg_key_t key)
+{
+    game_bindings[index] = key;
+    if (key == (1u << index))
+        changed_bindings &= ~(1u << index);
+    else
+        changed_bindings |= 1u << index;
+}
+
+void rg_input_load_game_mapping(void)
+{
+    char name[16];
+    for (int i = 0; i < RG_KEY_COUNT; ++i)
+    {
+        if ((1u << i) & (RG_KEY_MENU | RG_KEY_OPTION)) continue;
+        snprintf(name, sizeof(name), "GameKey_%02d", i);
+        int value = rg_settings_get_number(NS_APP, name, 1u << i);
+        if (value < 0 || value > RG_KEY_ALL || (value & (value - 1)) || (value & (RG_KEY_MENU | RG_KEY_OPTION)))
+            value = 1u << i;
+        set_game_binding(i, value);
+    }
+}
+
+rg_key_t rg_input_game_binding(int index)
+{
+    return index >= 0 && index < RG_KEY_COUNT ? game_bindings[index] : RG_KEY_NONE;
+}
+
+void rg_input_set_game_binding(int index, rg_key_t key)
+{
+    if (index < 0 || index >= RG_KEY_COUNT || ((1u << index) & (RG_KEY_MENU | RG_KEY_OPTION)) ||
+        (unsigned)key > RG_KEY_ALL ||
+        (key & (key - 1)) || (key & (RG_KEY_MENU | RG_KEY_OPTION)))
+        return;
+    char name[16];
+    snprintf(name, sizeof(name), "GameKey_%02d", index);
+    set_game_binding(index, key);
+    rg_settings_set_number(NS_APP, name, key);
+}
+
+uint32_t rg_input_map_gameplay(uint32_t keys)
+{
+    if (!changed_bindings) return keys;
+    uint32_t result = keys & ~changed_bindings;
+    for (int i = 0; i < RG_KEY_COUNT; ++i)
+        if ((changed_bindings & (1u << i)) && (keys & game_bindings[i]))
+            result |= 1u << i;
+    return result;
+}
+
 uint32_t rg_input_apply_turbo(uint32_t keys, rg_player_t player)
 {
+    keys = rg_input_map_gameplay(keys);
     static uint8_t phase[RG_PLAYER_COUNT][2];
     static const rg_key_t triggers[] = {RG_KEY_TURBO_A, RG_KEY_TURBO_B};
     static const rg_key_t buttons[] = {RG_KEY_A, RG_KEY_B};

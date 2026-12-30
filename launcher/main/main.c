@@ -381,6 +381,7 @@ static void retro_loop(void)
             redraw_pending = true;
         }
 
+        rg_input_ui_mode(true, false);
         prev_joystick = gui.joystick;
         joystick = 0;
 
@@ -405,6 +406,9 @@ static void retro_loop(void)
                 next_repeat = rg_system_timer() + 400000 / (repeats + 1);
             }
         }
+
+        if (gui_pointer_input(tab, &joystick))
+            redraw_pending = true;
 
         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
         {

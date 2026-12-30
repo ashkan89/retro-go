@@ -23,6 +23,24 @@ __license__ = "GPLv3"
 #include "gwenesis_savestate.h"
 
 unsigned char button_state[3]= {0xff,0xff,0xff};
+static unsigned char extra_buttons[3] = {0x0f, 0x0f, 0x0f};
+static unsigned char th_edges[3];
+static int last_edge[3];
+static int six_button;
+extern int scan_line;
+
+void gwenesis_io_set_six_button(int enabled)
+{
+    six_button = enabled;
+    memset(th_edges, 0, sizeof(th_edges));
+}
+
+static void check_timeout(int pad)
+{
+    // A six-button pad forgets an incomplete TH sequence after ~1.5 ms.
+    if (scan_line < last_edge[pad] || scan_line - last_edge[pad] >= 24)
+        th_edges[pad] = 0;
+}
 
 /* Button mapping 
     7 6 5 4 3 2 1 0
@@ -135,21 +153,28 @@ unsigned char io_reg[16] = {GWENESIS_IO_VERSION, /* 0x1 Version */
 
 void gwenesis_io_pad_release_button(int pad, int button)
 {
-    button_state[pad] |= (1 << button);
+    if (button < 8) button_state[pad] |= 1 << button;
+    else extra_buttons[pad] |= 1 << (button - 8);
 }
 
 void gwenesis_io_pad_press_button(int pad, int button)
 {
-    button_state[pad] &= ~(1 << button);
+    if (button < 8) button_state[pad] &= ~(1 << button);
+    else extra_buttons[pad] &= ~(1 << (button - 8));
 }
 
 static inline void gwenesis_io_pad_write(int pad, int value)
 {
     unsigned char mask = io_reg[pad + 4];
 
-     gwenesis_io_pad_state[pad] &= ~mask;
-    gwenesis_io_pad_state[pad] |= value & mask;
- 
+    unsigned char previous = gwenesis_io_pad_state[pad];
+    gwenesis_io_pad_state[pad] = (previous & ~mask) | (value & mask);
+    if (six_button && pad < 2 && !(previous & 0x40) && (gwenesis_io_pad_state[pad] & 0x40))
+    {
+        check_timeout(pad);
+        last_edge[pad] = scan_line;
+        th_edges[pad] = (th_edges[pad] + 1) & 3;
+    }
 }
 
 static inline  unsigned char gwenesis_io_pad_read(int pad)
@@ -160,6 +185,14 @@ static inline  unsigned char gwenesis_io_pad_read(int pad)
     gwenesis_io_get_buttons();
 
     value = gwenesis_io_pad_state[pad] & 0x40;
+    if (six_button && pad < 2)
+    {
+        check_timeout(pad);
+        if (th_edges[pad] == 3 && value)
+            return value | (button_state[pad] & 0x30) | extra_buttons[pad];
+        if (!value && th_edges[pad] >= 2)
+            return ((button_state[pad] >> 2) & 0x30) | (th_edges[pad] == 3 ? 0x0f : 0);
+    }
     value |= 0x3f;
 
     if (value & 0x40)
@@ -233,6 +266,7 @@ void gwenesis_io_save_state() {
 
 void gwenesis_io_load_state() {
     SaveState* state = saveGwenesisStateOpenForRead("io");
+    memset(th_edges, 0, sizeof(th_edges));
     saveGwenesisStateGetBuffer(state, "button_state", button_state, sizeof(button_state));
     saveGwenesisStateGetBuffer(state, "gwenesis_io_pad_state", gwenesis_io_pad_state, sizeof(gwenesis_io_pad_state));
     saveGwenesisStateGetBuffer(state, "io_reg", io_reg, sizeof(io_reg));

@@ -16,7 +16,7 @@ static uint32_t audioWaitStart;
 #ifdef RG_PERF_PROFILE
 static rg_perf_mark_t frameMark;
 #endif
-static int KeyboardEmulation, CropPicture;
+static int KeyboardEmulation, CropPicture, MousePort;
 static char *PendingLoadSTA = NULL;
 
 #define BPS16
@@ -74,6 +74,32 @@ static inline void SubmitFrame(uint32_t flags)
     rg_display_submit(currentUpdate, flags);
 }
 
+static void physical_keyboard(void)
+{
+    // fMSX uses its own control codes and ASCII for the alphanumeric matrix.
+    static const uint8_t special[256] = {
+        [0x28] = KBD_ENTER, [0x29] = KBD_ESCAPE, [0x2a] = KBD_BS, [0x2b] = KBD_TAB,
+        [0x39] = KBD_CAPSLOCK, [0x3a] = KBD_F1, [0x3b] = KBD_F2, [0x3c] = KBD_F3,
+        [0x3d] = KBD_F4, [0x3e] = KBD_F5, [0x3f] = KBD_SELECT, [0x40] = KBD_COUNTRY,
+        [0x48] = KBD_STOP, [0x49] = KBD_INSERT, [0x4a] = KBD_HOME, [0x4c] = KBD_DELETE,
+        [0x4f] = KBD_RIGHT, [0x50] = KBD_LEFT, [0x51] = KBD_DOWN, [0x52] = KBD_UP,
+        [0x58] = KBD_ENTER, [0x59] = KBD_NUMPAD1, [0x5a] = KBD_NUMPAD2,
+        [0x5b] = KBD_NUMPAD3, [0x5c] = KBD_NUMPAD4, [0x5d] = KBD_NUMPAD5,
+        [0x5e] = KBD_NUMPAD6, [0x5f] = KBD_NUMPAD7, [0x60] = KBD_NUMPAD8,
+        [0x61] = KBD_NUMPAD9, [0x62] = KBD_NUMPAD0,
+        [0xe0] = KBD_CONTROL, [0xe1] = KBD_SHIFT, [0xe2] = KBD_GRAPH,
+        [0xe4] = KBD_CONTROL, [0xe5] = KBD_SHIFT, [0xe6] = KBD_GRAPH,
+    };
+    uint32_t keys[8];
+    if (!rg_input_keyboard(keys)) return;
+    for (int usage = 4; usage < 256; ++usage)
+    {
+        if (!rg_input_key_down(keys, usage)) continue;
+        int key = special[usage] ? special[usage] : rg_input_key_character(usage, false);
+        if (key) KBD_SET(key);
+    }
+}
+
 static void process_events(bool gameplay)
 {
     for (int i = 0; i < 16; ++i)
@@ -83,12 +109,12 @@ static void process_events(bool gameplay)
     uint32_t physical = rg_input_read_gamepad_player(RG_PLAYER_1);
     uint32_t joystick = physical & ~RG_KEY_TURBO;
 
-    if (joystick == RG_KEY_MENU)
+    if (joystick & RG_KEY_MENU)
     {
         rg_gui_game_menu();
         return;
     }
-    else if (joystick == RG_KEY_OPTION)
+    else if (joystick & RG_KEY_OPTION)
     {
         rg_gui_options_menu();
         return;
@@ -202,6 +228,7 @@ static void process_events(bool gameplay)
                                   : rg_input_read_gamepad_player(RG_PLAYER_2);
     uint16_t joy2State = 0;
 
+    if (MousePort == 2) joystick2 = 0;
     if (joystick2 & RG_KEY_LEFT)
         joy2State |= JST_LEFT;
     if (joystick2 & RG_KEY_RIGHT)
@@ -215,7 +242,10 @@ static void process_events(bool gameplay)
     if (joystick2 & RG_KEY_B)
         joy2State |= JST_FIREB;
 
+    if (MousePort == 1) JoyState = 0;
     JoyState |= joy2State << 8;
+    if (!InMenu && !InKeyboard)
+        physical_keyboard();
 }
 
 int InitMachine(void)
@@ -320,7 +350,16 @@ void Keyboard(void)
 
 unsigned int Mouse(byte N)
 {
-    return 0;
+    if (N + 1 != MousePort) return 0;
+    rg_mouse_t mouse;
+    rg_input_mouse(&mouse);
+    uint32_t buttons = (mouse.buttons | mouse.pressed) & 3;
+    // fMSX samples 8-bit coordinates. Keep the counters wrapping across
+    // the boundary and use signed differences in its mouse protocol.
+    static uint8_t x, y;
+    x += RG_MAX(-127, RG_MIN(127, mouse.dx));
+    y += RG_MAX(-127, RG_MIN(127, mouse.dy));
+    return x | (y << 8) | (buttons << 16);
 }
 
 int ShowVideo(void)
@@ -461,8 +500,28 @@ static rg_gui_event_t input_select_cb(rg_gui_option_t *option, rg_gui_event_t ev
     return RG_DIALOG_VOID;
 }
 
+static void configure_mouse(void)
+{
+    SETJOYTYPE(0, MousePort == 1 ? JOY_MOUSE : JOY_STICK);
+    SETJOYTYPE(1, MousePort == 2 ? JOY_MOUSE : JOY_STICK);
+    rg_input_native_devices(true, MousePort != 0);
+}
+
+static rg_gui_event_t mouse_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_NEXT || event == RG_DIALOG_PREV || event == RG_DIALOG_ENTER)
+    {
+        MousePort = (MousePort + (event == RG_DIALOG_PREV ? 2 : 1)) % 3;
+        rg_settings_set_number(NS_APP, "MousePort", MousePort);
+        configure_mouse();
+    }
+    strcpy(option->value, MousePort == 1 ? "P1" : MousePort == 2 ? "P2" : _("Off"));
+    return RG_DIALOG_VOID;
+}
+
 static void options_handler(rg_gui_option_t *dest)
 {
+    *dest++ = (rg_gui_option_t){0, "MSX Mouse", "-", RG_DIALOG_FLAG_NORMAL, &mouse_cb};
     *dest++ = (rg_gui_option_t){0, _("Input"), "-", RG_DIALOG_FLAG_NORMAL, &input_select_cb};
     *dest++ = (rg_gui_option_t){0, _("Crop"),  "-", RG_DIALOG_FLAG_NORMAL, &crop_select_cb};
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
@@ -486,6 +545,9 @@ void app_main(void)
     currentUpdate = updates[0];
 
     KeyboardEmulation = rg_settings_get_number(NS_APP, "Input", 1);
+    MousePort = (int)rg_settings_get_number(NS_APP, "MousePort", 0);
+    if (MousePort < 0 || MousePort > 2) MousePort = 0;
+    rg_input_native_devices(true, MousePort != 0);
     CropPicture = rg_settings_get_number(NS_APP, "Crop", 0);
 
     for (size_t i = 0; i < RG_COUNT(BiosFiles); ++i)
@@ -512,7 +574,8 @@ void app_main(void)
         "-vram", "2",
         "-skip", "0",
         "-home", BiosFolder,
-        "-joy", "1",
+        "-joy", MousePort == 1 ? "3" : "1",
+        "-joy", MousePort == 2 ? "3" : "1",
         NULL, NULL, NULL,
     };
     int argc = RG_COUNT(argv) - 3;

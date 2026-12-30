@@ -1460,6 +1460,57 @@ static bool is_separator_row(const rg_gui_option_t *option)
     return *label == 0;
 }
 
+bool rg_gui_poll_pointer(rg_gui_pointer_t *pointer)
+{
+    rg_mouse_t mouse;
+    bool connected = rg_input_mouse(&mouse);
+    pointer->pressed = mouse.pressed;
+    pointer->wheel = mouse.wheel;
+    pointer->pan = mouse.pan;
+    if (!connected)
+    {
+        bool was_visible = pointer->visible;
+        pointer->visible = false;
+        return was_visible;
+    }
+    if (!mouse.dx && !mouse.dy && !mouse.pressed && !mouse.wheel && !mouse.pan)
+        return false;
+    if (!pointer->visible)
+    {
+        pointer->x = gui.screen_width / 2;
+        pointer->y = gui.screen_height / 2;
+    }
+    pointer->visible = true;
+    pointer->x = RG_MAX(0, RG_MIN(gui.screen_width - 1, pointer->x + mouse.dx));
+    pointer->y = RG_MAX(0, RG_MIN(gui.screen_height - 1, pointer->y + mouse.dy));
+    return true;
+}
+
+void rg_gui_draw_pointer(const rg_gui_pointer_t *pointer)
+{
+    if (!pointer->visible) return;
+    static const char *arrow[] = {
+        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+        "#.......#", "#........#", "#.....#####", "#..#..#", "#.# #..#", "##  #..#", "#    #..#", "     #..#", "      ##",
+    };
+    for (int y = 0; y < RG_COUNT(arrow); ++y)
+    {
+        const char *row = arrow[y];
+        for (int x = 0; row[x];)
+        {
+            int first = x;
+            while (row[x] == row[first]) ++x;
+            if (row[first] != ' ')
+                rg_gui_draw_rect(pointer->x + first, pointer->y + y, x - first, 1, 0, C_NONE,
+                                 row[first] == '#' ? C_BLACK : C_WHITE);
+        }
+    }
+}
+
+static rg_gui_pointer_t dialog_pointer;
+static int pointer_row;
+static rg_rect_t dialog_bounds;
+
 rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, size_t options_count,
                              int sel) // const rg_rect_t *rect,
 {
@@ -1574,6 +1625,7 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, 
         y += title_height + title_gap;
     }
 
+    pointer_row = -1;
     int list_top = y;
     int list_height = (box_y + box_height - box_padding) - list_top;
     int list_end_i = 0;
@@ -1622,6 +1674,10 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, 
         if (option_mode == RG_DIALOG_FLAG_HIDDEN)
             continue;
 
+        if (option_mode == RG_DIALOG_FLAG_NORMAL && dialog_pointer.visible &&
+            dialog_pointer.x >= x && dialog_pointer.x < x + row_width &&
+            dialog_pointer.y >= y && dialog_pointer.y < y + height)
+            pointer_row = i;
         bool highlight = option_mode != RG_DIALOG_FLAG_SKIP && i == sel;
         rg_color_t fg = highlight ? pal->highlight : color;
         rg_color_t bg = highlight ? pal->accent_dim : gui.style.box_background;
@@ -1674,10 +1730,13 @@ rg_rect_t rg_gui_draw_dialog(const char *title, const rg_gui_option_t *options, 
     rg_gui_draw_scrollbar(box_x + box_width - box_padding + 1, list_top, list_height, list_end_i - list_top_i + 1,
                           options_count, list_top_i);
 
+    dialog_bounds = (rg_rect_t){box_x, box_y, box_width, box_height};
+    if (dialog_pointer.visible)
+        rg_gui_draw_pointer(&dialog_pointer);
     if (composited)
         end_offscreen(&saved_target);
 
-    return (rg_rect_t){box_x, box_y, box_width, box_height};
+    return dialog_bounds;
 }
 
 static rg_rect_t draw_message_vargs(int flags, const char *format, va_list va)
@@ -1763,6 +1822,8 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
     gui.dialog_top = 0;
     gui.last_overlay = (rg_rect_t){0};
 
+    rg_input_ui_mode(true, false);
+    dialog_pointer = (rg_gui_pointer_t){0};
     rg_gui_draw_status_bars();
     rg_gui_draw_dialog(title, options, options_count, sel);
     rg_input_wait_for_key(RG_KEY_ALL, false, 1000);
@@ -1774,6 +1835,20 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
         joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
         joystick = rg_input_read_gamepad();
         event = RG_DIALOG_VOID;
+        if (rg_gui_poll_pointer(&dialog_pointer))
+        {
+            dialog_pointer.x = RG_MAX(dialog_bounds.left, RG_MIN(dialog_bounds.left + dialog_bounds.width - 11, dialog_pointer.x));
+            dialog_pointer.y = RG_MAX(dialog_bounds.top, RG_MIN(dialog_bounds.top + dialog_bounds.height - 17, dialog_pointer.y));
+            rg_gui_draw_dialog(title, options, options_count, sel);
+            if (pointer_row >= 0 && !dialog_pointer.wheel && !dialog_pointer.pan)
+                sel = pointer_row;
+            if (dialog_pointer.pressed & 2) joystick = RG_KEY_B;
+            else if (dialog_pointer.pressed & 1) joystick = pointer_row >= 0 ? RG_KEY_A : 0;
+            else if (dialog_pointer.wheel) joystick = dialog_pointer.wheel > 0 ? RG_KEY_UP : RG_KEY_DOWN;
+            else if (dialog_pointer.pan) joystick = dialog_pointer.pan > 0 ? RG_KEY_RIGHT : RG_KEY_LEFT;
+            joystick_old = 0;
+            redraw = pointer_row >= 0 && pointer_row != sel_old;
+        }
 
         if (joystick ^ joystick_old)
         {
@@ -1874,6 +1949,8 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
 
     rg_input_wait_for_key(joystick, false, 1000);
     rg_display_force_redraw();
+    rg_input_ui_mode(false, false);
+    dialog_pointer.visible = false;
     gui.last_overlay = (rg_rect_t){0};
     // free(shadow_options);
     free(shadow_text_buffer);
@@ -2131,8 +2208,13 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
     if (!map)
         map = &keyboard_layouts[0];
 
-    int cursor = -1;
+    int cursor = 0;
+    rg_gui_draw_virtual_keyboard(RG_GUI_CENTER, RG_GUI_BOTTOM, map, cursor, false);
     int count = map->columns * map->rows;
+    rg_gui_pointer_t pointer = {0};
+    rg_input_ui_mode(true, false);
+    uint32_t previous_keys[8];
+    rg_input_keyboard(previous_keys);
 
     rg_input_wait_for_key(RG_KEY_ALL, false, 1000);
 
@@ -2140,9 +2222,43 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
     {
         uint32_t joystick = rg_input_read_gamepad();
         int prev_cursor = cursor;
+        uint32_t keys[8];
+        if (rg_input_keyboard(keys))
+        {
+            bool shift = rg_input_key_down(keys, 0xe1) || rg_input_key_down(keys, 0xe5);
+            for (int usage = 4; usage < 0x64; ++usage)
+            {
+                if (!rg_input_key_down(keys, usage) || rg_input_key_down(previous_keys, usage)) continue;
+                if (usage == 0x29) joystick = RG_KEY_B;
+                int ch = rg_input_key_character(usage, shift);
+                if (ch && strchr(map->layout, ch))
+                {
+                    rg_input_ui_mode(false, false);
+                    return ch;
+                }
+            }
+        }
+        memcpy(previous_keys, keys, sizeof(keys));
 
+        bool pointer_changed = rg_gui_poll_pointer(&pointer);
+        if (pointer_changed)
+        {
+            int width = gui.screen_width / 10 - 4;
+            int height = RG_MAX(gui.font_height + 10, 18);
+            int x = pointer.x - (gui.screen_width - map->columns * width) / 2;
+            int y = pointer.y - (gui.screen_height - map->rows * height);
+            if (x >= 0 && y >= 0 && x < width * map->columns && y < height * map->rows)
+            {
+                cursor = y / height * map->columns + x / width;
+                if (pointer.pressed & 1) joystick = RG_KEY_A;
+            }
+            if (pointer.pressed & 2) joystick = RG_KEY_B;
+        }
         if (joystick & RG_KEY_A)
+        {
+            rg_input_ui_mode(false, false);
             return map->layout[cursor];
+        }
         if (joystick & RG_KEY_B)
             break;
 
@@ -2162,15 +2278,20 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
 
         cursor = RG_MIN(RG_MAX(cursor, 0), count - 1);
 
-        if (cursor != prev_cursor)
+        if (cursor != prev_cursor || pointer_changed)
+        {
             rg_gui_draw_virtual_keyboard(RG_GUI_CENTER, RG_GUI_BOTTOM, map, cursor, false);
+            if (pointer.y >= gui.screen_height - map->rows * RG_MAX(gui.font_height + 10, 18))
+                rg_gui_draw_pointer(&pointer);
+        }
 
         rg_input_wait_for_key(RG_KEY_ALL, false, 500);
-        rg_input_wait_for_key(RG_KEY_ANY, true, 500);
+        rg_task_delay(20);
 
         rg_system_tick(0);
     }
 
+    rg_input_ui_mode(false, false);
     return -1;
 }
 
@@ -2184,6 +2305,10 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
     int cursor_pos = 0; // Position in keyboard grid
     int layout_idx = 0; // Current keyboard layout
     int input_length = strlen(input_buffer);
+    rg_input_ui_mode(true, true);
+    uint32_t previous_keys[8];
+    rg_input_keyboard(previous_keys);
+    rg_gui_pointer_t pointer = {0};
     bool cancelled = false;
 
     const rg_keyboard_layout_t *current_layout = &keyboard_layouts[layout_idx];
@@ -2203,6 +2328,47 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
         joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
         joystick = rg_input_read_gamepad();
 
+        uint32_t keys[8];
+        if (rg_input_keyboard(keys))
+        {
+            bool shift = rg_input_key_down(keys, 0xe1) || rg_input_key_down(keys, 0xe5);
+            for (int usage = 4; usage < 0x64; ++usage)
+            {
+                if (!rg_input_key_down(keys, usage) || rg_input_key_down(previous_keys, usage))
+                    continue;
+                int ch = rg_input_key_character(usage, shift);
+                if (ch && input_length < sizeof(input_buffer) - 1)
+                {
+                    input_buffer[input_length++] = ch;
+                    input_buffer[input_length] = 0;
+                    redraw = true;
+                }
+                if (usage == 0x2a) joystick = RG_KEY_B;
+                if (usage == 0x28 || usage == 0x58) joystick = RG_KEY_START;
+                if (usage == 0x29) joystick = RG_KEY_MENU;
+                if (usage == 0x4f) joystick = RG_KEY_RIGHT;
+                if (usage == 0x50) joystick = RG_KEY_LEFT;
+                if (usage == 0x51) joystick = RG_KEY_DOWN;
+                if (usage == 0x52) joystick = RG_KEY_UP;
+                if (usage == 0x2b) joystick = RG_KEY_SELECT;
+            }
+        }
+        memcpy(previous_keys, keys, sizeof(keys));
+        if (rg_gui_poll_pointer(&pointer))
+        {
+            int width = gui.screen_width / 10 - 4;
+            int height = RG_MAX(gui.font_height + 10, 18);
+            int x = pointer.x - (gui.screen_width - current_layout->columns * width) / 2;
+            int y = pointer.y - (gui.screen_height - current_layout->rows * height - gui.font_height - 12);
+            bool inside = x >= 0 && y >= 0 && x < current_layout->columns * width && y < current_layout->rows * height;
+            if (inside)
+                cursor_pos = y / height * current_layout->columns + x / width;
+            if (pointer.pressed & 1) joystick = inside ? RG_KEY_A : 0;
+            if (pointer.pressed & 2) joystick = RG_KEY_B;
+            if (pointer.pressed & 1 && pointer.y >= gui.screen_height - gui.font_height - 5)
+                joystick = pointer.x < gui.screen_width / 2 ? RG_KEY_SELECT : RG_KEY_START;
+            redraw = true;
+        }
         if (joystick ^ joystick_old)
         {
             if (joystick & RG_KEY_LEFT)
@@ -2285,7 +2451,9 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
 
         if (redraw)
         {
-            rg_gui_draw_input_screen(title, message, input_buffer, current_layout, cursor_pos, redraws++ > 0);
+            rg_gui_draw_input_screen(title, message, input_buffer, current_layout, cursor_pos,
+                                     redraws++ > 0 && !pointer.visible);
+            rg_gui_draw_pointer(&pointer);
             redraw = false;
         }
 
@@ -2296,9 +2464,9 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
     rg_input_wait_for_key(joystick, false, 1000);
     rg_display_force_redraw();
 
+    rg_input_ui_mode(false, false);
     if (cancelled)
         return NULL;
-
     return input_length > 0 ? strdup(input_buffer) : NULL;
 }
 
@@ -3322,6 +3490,44 @@ static rg_gui_event_t storage_manager_cb(rg_gui_option_t *option, rg_gui_event_t
 }
 #endif
 
+static rg_gui_event_t game_binding_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    int index = option->arg;
+    rg_key_t binding = rg_input_game_binding(index);
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        int next = binding ? __builtin_ctz(binding) : RG_KEY_COUNT;
+        do {
+            next = (next + (event == RG_DIALOG_PREV ? RG_KEY_COUNT : 1)) % (RG_KEY_COUNT + 1);
+        } while ((1u << next) & (RG_KEY_MENU | RG_KEY_OPTION));
+        binding = next == RG_KEY_COUNT ? RG_KEY_NONE : 1u << next;
+        rg_input_set_game_binding(index, binding);
+    }
+    snprintf(option->value, 32, "%s", rg_input_get_key_name(binding));
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t game_bindings_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event != RG_DIALOG_ENTER) return RG_DIALOG_VOID;
+    rg_gui_option_t bindings[RG_KEY_COUNT + 1];
+    int count = 0;
+    for (int i = 0; i < RG_KEY_COUNT; ++i)
+    {
+        if ((1u << i) & (RG_KEY_MENU | RG_KEY_OPTION)) continue;
+        bindings[count++] = (rg_gui_option_t){i, rg_input_get_key_name(1u << i), "-",
+                                              RG_DIALOG_FLAG_NORMAL, game_binding_cb};
+    }
+    bindings[count++] = (rg_gui_option_t){RG_KEY_COUNT, _("Reset mappings"), NULL, RG_DIALOG_FLAG_NORMAL, NULL};
+    bindings[count] = (rg_gui_option_t)RG_DIALOG_END;
+    if (rg_gui_dialog(option->label, bindings, 0) == RG_KEY_COUNT)
+    {
+        for (int i = 0; i < RG_KEY_COUNT; ++i)
+            rg_input_set_game_binding(i, 1u << i);
+    }
+    return RG_DIALOG_REDRAW;
+}
+
 void rg_gui_options_menu(void)
 {
     rg_gui_option_t options[20] = {
@@ -3376,6 +3582,7 @@ void rg_gui_options_menu(void)
 #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3  // && !RG_BUILD_RELEASE
         {0, _("Overclock"),        "-",  RG_DIALOG_FLAG_NORMAL, &overclock_cb     },
 #endif
+        {0, "Game controls",       NULL, RG_DIALOG_FLAG_NORMAL, &game_bindings_cb },
         {0, _("Emulator options"), NULL, RG_DIALOG_FLAG_NORMAL, &app_options_cb   },
         RG_DIALOG_END,
     };

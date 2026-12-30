@@ -117,8 +117,26 @@ typedef enum
 } rg_input_source_t;
 
 // Stored assignment values (in addition to RG_PLAYER_1/RG_PLAYER_2):
-#define RG_INPUT_PLAYER_AUTO (-2) // Resolve automatically based on connection order
+#define RG_INPUT_PLAYER_AUTO (-2) // Resolve USB controllers in connection order
 #define RG_INPUT_PLAYER_OFF  (-1) // Never contributes to any player
+
+typedef struct
+{
+    int dx, dy, wheel, pan;
+    uint32_t buttons, pressed;
+} rg_mouse_t;
+
+// USB keyboard usages, including modifiers, and relative mouse movement.
+// Reading a mouse consumes its movement and press edges.
+bool rg_input_keyboard(uint32_t keys[8]);
+int rg_input_key_character(uint8_t usage, bool shift);
+bool rg_input_mouse(rg_mouse_t *mouse);
+void rg_input_native_devices(bool keyboard, bool mouse);
+void rg_input_ui_mode(bool active, bool text);
+static inline bool rg_input_key_down(const uint32_t keys[8], uint8_t usage)
+{
+    return (keys[usage / 32] & (1u << (usage % 32))) != 0;
+}
 
 void rg_input_init(void);
 void rg_input_deinit(void);
@@ -131,6 +149,12 @@ uint32_t rg_input_read_gamepad_unfiltered(void);
 // Physical logical keys, including Turbo A/B. P1 still honors screen wake filtering.
 uint32_t rg_input_read_gamepad_player(rg_player_t player);
 void rg_input_rumble(rg_player_t player, uint8_t strong, uint8_t weak, uint16_t duration_ms);
+// Gameplay bindings are scoped to the current emulator. Menu controls
+// stay available even when the game uses a different button arrangement.
+void rg_input_load_game_mapping(void);
+rg_key_t rg_input_game_binding(int index);
+void rg_input_set_game_binding(int index, rg_key_t key);
+uint32_t rg_input_map_gameplay(uint32_t keys);
 // Call once per emulated frame (or game tic) for each player.
 uint32_t rg_input_apply_turbo(uint32_t keys, rg_player_t player);
 static inline uint32_t rg_input_read_gamepad_gameplay(rg_player_t player)

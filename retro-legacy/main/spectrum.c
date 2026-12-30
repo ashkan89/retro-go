@@ -105,6 +105,7 @@ static void init(const char *path)
     }
     controls = (int)rg_settings_get_number(NS_APP, "Controls", 0) % 3;
     if (controls < 0) controls = 0;
+    rg_input_native_devices(true, false);
     RG_ASSERT(read_snapshot(path, rg_extension_match(path, "sna") ? SN_SNA : SN_Z80),
               "Invalid or unsupported Spectrum 48K snapshot");
 }
@@ -114,6 +115,33 @@ static void press(uint8_t rows[8], int index) { rows[index / 5] &= ~(1 << (index
 static void step(uint32_t keys, rg_surface_t *surface)
 {
     uint8_t rows[8]; memset(rows, 0xFF, sizeof(rows));
+    uint32_t keyboard[8];
+    if (rg_input_keyboard(keyboard))
+    {
+        for (int i = 1; i < 40; ++i)
+        {
+            if (i == 36) continue;
+            char ch = key_names[i][0];
+            int usage = i == 30 ? 0x28 : i == 35 ? 0x2c :
+                        ch == '0' ? 0x27 : ch >= '1' && ch <= '9' ? ch - '1' + 0x1e : ch - 'A' + 4;
+            if (rg_input_key_down(keyboard, usage)) press(rows, i);
+        }
+        if (rg_input_key_down(keyboard, 0xe1) || rg_input_key_down(keyboard, 0xe5)) press(rows, 0);
+        if (rg_input_key_down(keyboard, 0xe0) || rg_input_key_down(keyboard, 0xe4) ||
+            rg_input_key_down(keyboard, 0xe2) || rg_input_key_down(keyboard, 0xe6)) press(rows, 36);
+        static const uint8_t cursor_keys[] = {22, 19, 23, 24};
+        for (int i = 0; i < 4; ++i)
+            if (rg_input_key_down(keyboard, 0x4f + i))
+            {
+                press(rows, 0);
+                press(rows, cursor_keys[i]);
+            }
+        if (rg_input_key_down(keyboard, 0x2a)) { press(rows, 0); press(rows, 20); }
+        if (rg_input_key_down(keyboard, 0x29)) { press(rows, 0); press(rows, 35); }
+        if (rg_input_key_down(keyboard, 0x36)) { press(rows, 36); press(rows, 38); }
+        if (rg_input_key_down(keyboard, 0x37)) { press(rows, 36); press(rows, 37); }
+        if (rg_input_key_down(keyboard, 0x38)) { press(rows, 36); press(rows, 31); }
+    }
     unsigned joystick = (!!(keys & RG_KEY_RIGHT)) | (!!(keys & RG_KEY_LEFT) << 1)
         | (!!(keys & RG_KEY_DOWN) << 2) | (!!(keys & RG_KEY_UP) << 3) | (!!(keys & RG_KEY_A) << 4);
     z80_inports[0x1F] = controls == 0 ? joystick : 0;

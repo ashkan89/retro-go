@@ -21,6 +21,7 @@ __license__ = "GPLv3"
 
 #pragma once
 
+void gwenesis_io_set_six_button(int enabled);
 void gwenesis_io_pad_press_button(int pad, int button);
 void gwenesis_io_pad_release_button(int pad, int button);
 
