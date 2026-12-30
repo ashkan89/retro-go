@@ -69,22 +69,43 @@ static uint16_t source_connect_seq[RG_INPUT_SOURCE_COUNT], connect_seq_counter;
 static bool source_was_connected[RG_INPUT_SOURCE_COUNT], connected_now[RG_INPUT_SOURCE_COUNT];
 static bool source_connected(rg_input_source_t s) { return connected_now[s]; }
 '''
+    source += section("components/retro-go/rg_input.c", "static void set_default_player_assignments", "void rg_input_load_settings")
     source += section("components/retro-go/rg_input.c", "static void update_source_resolution", "bool rg_input_read_gamepad_raw")
     source += r'''
 static void check() {
-    for (int s=0;s<RG_INPUT_SOURCE_COUNT;s++) source_assignment[s]=RG_INPUT_PLAYER_AUTO;
-    connected_now[0]=true; connected_now[1]=true;
+    const auto builtin = RG_INPUT_SOURCE_BUILTIN;
+    const auto first = RG_INPUT_SOURCE_USB_GAMEPAD_1;
+    const auto second = RG_INPUT_SOURCE_USB_GAMEPAD_2;
+    const auto xbox = RG_INPUT_SOURCE_XINPUT_1;
+    set_default_player_assignments();
+    connected_now[builtin] = connected_now[first] = true;
     update_source_resolution();
-    assert(source_resolved_player[0]==RG_PLAYER_1 && source_resolved_player[1]==RG_PLAYER_2);
-    connected_now[2]=true; source_assignment[2]=RG_PLAYER_2;
+    assert(source_resolved_player[builtin] == RG_PLAYER_1);
+    assert(source_resolved_player[first] == RG_PLAYER_1);
+
+    connected_now[second] = true;
     update_source_resolution();
-    assert(source_resolved_player[1]==RG_INPUT_PLAYER_OFF && source_resolved_player[2]==RG_PLAYER_2);
-    connected_now[2]=false; update_source_resolution();
-    assert(source_resolved_player[1]==RG_PLAYER_2);
-    source_assignment[0]=RG_INPUT_PLAYER_OFF; source_assignment[1]=RG_PLAYER_1;
-    update_source_resolution(); assert(source_resolved_player[0]==RG_INPUT_PLAYER_OFF);
-    connected_now[1]=false; update_source_resolution();
-    assert(source_resolved_player[0]==RG_PLAYER_1); // retain usable controls after unplug
+    assert(source_resolved_player[first] == RG_PLAYER_1);
+    assert(source_resolved_player[second] == RG_PLAYER_2);
+
+    connected_now[xbox] = true;
+    source_assignment[xbox] = RG_PLAYER_2;
+    update_source_resolution();
+    assert(source_resolved_player[first] == RG_PLAYER_1);
+    assert(source_resolved_player[second] == RG_INPUT_PLAYER_OFF);
+    assert(source_resolved_player[xbox] == RG_PLAYER_2);
+    connected_now[xbox] = false;
+    update_source_resolution();
+    assert(source_resolved_player[second] == RG_PLAYER_2);
+
+    connected_now[second] = false;
+    source_assignment[builtin] = RG_INPUT_PLAYER_OFF;
+    source_assignment[first] = RG_PLAYER_1;
+    update_source_resolution();
+    assert(source_resolved_player[builtin] == RG_INPUT_PLAYER_OFF);
+    connected_now[first] = false;
+    update_source_resolution();
+    assert(source_resolved_player[builtin] == RG_PLAYER_1); // retain usable controls after unplug
 }
 }
 namespace a78 {
