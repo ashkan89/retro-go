@@ -27,13 +27,20 @@ def main():
 static uint32_t states[2];
 uint32_t rg_input_read_gamepad(void) { return states[0]; }
 uint32_t rg_input_read_gamepad_player(rg_player_t p) { return states[p]; }
+bool rg_input_keyboard(uint32_t keys[8]) {
+    memset(keys, 0, sizeof(uint32_t) * 8);
+    return false;
+}
+static uint16_t game_bindings[RG_KEY_COUNT];
+static uint32_t changed_bindings;
 static bool primary, legacy;
 #define RG_BASE_PATH_BIOS "/retro-go/bios"
 static bool rg_storage_exists(const char *path) {
     return std::string(path).find("disksys.rom") != std::string::npos ? primary : legacy;
 }
 '''
-    source += section("components/retro-go/rg_input.c", "uint32_t rg_input_apply_turbo", "bool rg_input_key_is_pressed")
+    source += section("components/retro-go/rg_input.c", "int rg_input_key_character", "bool rg_input_keyboard")
+    source += section("components/retro-go/rg_input.c", "uint32_t rg_input_map_gameplay", "bool rg_input_key_is_pressed")
     source += r'''
 static void check_turbo() {
     states[0] = RG_KEY_TURBO_A | RG_KEY_LEFT;
@@ -200,7 +207,8 @@ static void check() {
 }
 namespace msx {
 enum {JST_UP=1,JST_DOWN=2,JST_LEFT=4,JST_RIGHT=8,JST_FIREA=16,JST_FIREB=32};
-static int JoyState;
+static int JoyState, MousePort, InMenu, InKeyboard;
+static void physical_keyboard() {}
 static void map(uint32_t joystick) { const bool gameplay = true; JoyState=0; if(false) {}
 '''
     source += section("fmsx/main/main.c", "    else\n    {\n        if (joystick & RG_KEY_LEFT)\n            JoyState", "}\n\nint InitMachine")
@@ -209,6 +217,11 @@ static void map(uint32_t joystick) { const bool gameplay = true; JoyState=0; if(
 static void check() {
     states[1]=RG_KEY_LEFT|RG_KEY_B; map(RG_KEY_UP|RG_KEY_A);
     assert((JoyState&255)==(JST_UP|JST_FIREA) && (JoyState>>8)==(JST_LEFT|JST_FIREB));
+    MousePort=1; map(RG_KEY_UP|RG_KEY_A);
+    assert(JoyState==((JST_LEFT|JST_FIREB)<<8));
+    MousePort=2; map(RG_KEY_UP|RG_KEY_A);
+    assert(JoyState==(JST_UP|JST_FIREA));
+    MousePort=0;
     states[1]=0; map(0); assert(!JoyState);
 }
 }
