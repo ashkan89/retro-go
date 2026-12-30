@@ -1,6 +1,7 @@
 # WT9932P4-TINY: shared P4 board wiring
 
-Applies to `esp32-p4-n16r32-st7796` and `esp32-p4-n16r32-ili9341`.
+The SD card and radio wiring applies to all six `esp32-p4-n16r32-*` targets.
+The display and button wiring below applies to ST7796 and ILI9341.
 These are the original WT9932P4-TINY / WT0132P4-A1 N16R32 boards with
 revision 1.x silicon, 16 MB flash and 32 MB HEX PSRAM. P4X / revision 3.x
 firmware is different; the revision compatibility checks remain enabled.
@@ -48,6 +49,13 @@ Normal FAT access and exclusive USB MSC mode share the same host/slot settings.
 USB mode restarts into an exclusive raw-card session; the PC and local FAT
 filesystem never own the card together. Storage teardown releases slot 0,
 preserving the companion's separate slot 1 when it is active.
+
+The two slots share one SDMMC controller. Following [Wireless-Tag's SDMMC
+example](https://github.com/Wireless-TAG-Maker/WT_BSP/blob/main/examples/peripherals/sdmmc/README.md),
+Retro-Go finishes each multi-block card write (CMD25) with an explicit CMD12
+and waits for the card to release its busy signal. Slot 1 transfers and clock
+changes wait until that sequence finishes. The build checks the active SDK
+configuration for a slot conflict or any radio signal on GPIO39–44.
 
 ## External peripherals
 

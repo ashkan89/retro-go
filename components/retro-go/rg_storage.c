@@ -190,7 +190,7 @@ static void sdcard_recover(int slot, uint32_t timeout_ms, bool multi_block, bool
 
 #if defined(RG_STORAGE_SDSPI_HOST)
     // SPI reads need a manual stop on error. Native SDMMC normally stops
-    // automatically, and the P4X write workaround handles its own stop.
+    // automatically, and the P4 write workaround handles its own stop.
     if (multi_block && !is_write)
     {
         sdmmc_command_t stop = {

@@ -82,6 +82,28 @@ if(IDF_TARGET STREQUAL "esp32p4")
     # Reset and board-selected speeds below the SDIO maximum are expected at
     # startup. Change those messages on a build-local copy of the driver.
     if(CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE)
+        # Check the resolved Kconfig values. An existing sdkconfig can override
+        # the target defaults, including the old WROOM wiring on the SD pins.
+        if(NOT CONFIG_ESP_HOSTED_SDIO_SLOT EQUAL 1 OR CONFIG_ESP_HOSTED_SD_PWR_CTRL_LDO_INTERNAL_IO)
+            message(FATAL_ERROR "P4 SDIO requires slot 1 and fixed 3.3 V storage power on LDO4. Use a fresh board sdkconfig.")
+        endif()
+        if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4_N16R32_" AND NOT CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH EQUAL 1)
+            message(FATAL_ERROR "The ESP32-WROOM-32D companion requires 1-bit SDIO. Use a fresh board sdkconfig.")
+        endif()
+        set(radio_pins CLK CMD D0 D1)
+        if(CONFIG_ESP_HOSTED_SDIO_BUS_WIDTH EQUAL 4)
+            list(APPEND radio_pins D2 D3)
+        endif()
+        set(radio_gpios ${CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE})
+        foreach(pin IN LISTS radio_pins)
+            list(APPEND radio_gpios ${CONFIG_ESP_HOSTED_SDIO_PIN_${pin}})
+        endforeach()
+        foreach(gpio IN LISTS radio_gpios)
+            if(gpio GREATER_EQUAL 39 AND gpio LESS_EQUAL 44)
+                message(FATAL_ERROR "SDIO GPIO${gpio} conflicts with the slot 0 SD card on GPIO39-44. Use a fresh board sdkconfig.")
+            endif()
+        endforeach()
+
         idf_component_get_property(hosted_dir espressif__esp_hosted COMPONENT_DIR)
         set(sdio_source "${hosted_dir}/host/drivers/transport/sdio/sdio_drv.c")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sdio_source}")
@@ -108,12 +130,12 @@ if(IDF_TARGET STREQUAL "esp32p4")
     set_property(TARGET ${hosted_lib} PROPERTY SOURCES "${hosted_sources}")
 
     target_sources(${COMPONENT_LIB} PRIVATE drivers/display/p4_pixels.S)
-    if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_" AND IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 5)
+    if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X?_N16R32_" AND IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 5)
         # The Wireless-Tag SDMMC workaround uses the ESP-IDF 5.5 legacy driver ABI.
         target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_SDMMC_EXPLICIT_WRITE_STOP=1)
-        target_link_options(${COMPONENT_LIB} INTERFACE
-            "-Wl,--wrap=sdmmc_host_do_transaction"
-            "-Wl,--wrap=sdmmc_host_start_command")
+        foreach(operation do_transaction start_command init_slot deinit_slot set_card_clk set_cclk_always_on set_bus_width)
+            target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=sdmmc_host_${operation}")
+        endforeach()
     endif()
     if(RG_P4_SELFTEST)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE RG_P4_SELFTEST=1)
