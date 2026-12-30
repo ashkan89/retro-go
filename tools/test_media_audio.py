@@ -57,6 +57,9 @@ def main():
             (root / "components/media/media_util.c").read_text(encoding="utf-8"), "uint32_t media_rand("), encoding="utf-8")
         system = (root / "components/retro-go/rg_system.c").read_text(encoding="utf-8")
         (work / "media_led_under_test.h").write_text(function(system, "static void update_indicators(") +
+            function(system, "bool rg_system_get_indicator(") +
+            function(system, "bool rg_system_get_indicator_mask(") +
+            function(system, "static void wait_for_monitor_tick(") +
             function(system, "void rg_system_set_led_override("), encoding="utf-8")
         (work / "media_task_slots_under_test.h").write_text(function(system, "static rg_task_t *task_reserve(") +
             function(system, "static void task_release("), encoding="utf-8")

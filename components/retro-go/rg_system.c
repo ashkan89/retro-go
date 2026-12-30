@@ -610,31 +610,65 @@ static void update_statistics(void)
     update_memory_statistics();
 }
 
-static void update_indicators(bool reset_animation)
+static void update_indicators(void)
 {
-    uint32_t visibleIndicators = indicators & app.indicatorsMask;
-    bool disk_visible = app.indicatorsMask & (1 << RG_INDICATOR_ACTIVITY_DISK);
+    const uint32_t active = __atomic_load_n(&indicators, __ATOMIC_RELAXED);
+    const uint32_t mask = __atomic_load_n(&app.indicatorsMask, __ATOMIC_RELAXED);
+    const uint32_t visibleIndicators = active & mask;
+    const bool disk_visible = mask & (1u << RG_INDICATOR_ACTIVITY_DISK);
     rg_color_t newColor = 0; // LED off
-    (void)reset_animation;
     // Disk hooks and audio-reactive updates can arrive many times a second. Warning
     // cadence follows time, rather than accelerating with I/O or restarting every read.
     int64_t now = rg_system_timer();
 
-    if (indicators & (3 << RG_INDICATOR_CRITICAL))
+    if (active & (3u << RG_INDICATOR_CRITICAL))
         newColor = (now / 250000 & 1) ? 0 : C_RED;
     else if (visibleIndicators & (1 << RG_INDICATOR_POWER_LOW))
         newColor = (now / 500000 & 1) ? 0 : C_RED;
     else if (__atomic_load_n(&ledOverride, __ATOMIC_ACQUIRE) >= 0)
         newColor = __atomic_load_n(&ledOverride, __ATOMIC_RELAXED);
-    else if (disk_visible && (indicators & (1 << RG_INDICATOR_ACTIVITY_DISK_WRITE)))
+    else if (disk_visible && (active & (1u << RG_INDICATOR_ACTIVITY_DISK_WRITE)))
         newColor = C_RED;
-    else if (disk_visible && (indicators & (1 << RG_INDICATOR_ACTIVITY_DISK_READ)))
+    else if (disk_visible && (active & (1u << RG_INDICATOR_ACTIVITY_DISK_READ)))
         newColor = C_GREEN;
     else if (visibleIndicators)
         newColor = C_BLUE;
 
     if (newColor != ledColor)
         rg_system_set_led_color(newColor);
+}
+
+static bool battery_is_low(rg_battery_t battery, bool was_low)
+{
+    // Allow a small recovery margin so voltage fluctuations under load
+    // don't repeatedly clear and reassert the warning.
+    return battery.present && !battery.charging &&
+           battery.level <= RG_BATTERY_LOW_PERCENT + (was_low ? 2.f : 0.f);
+}
+
+static void wait_for_monitor_tick(int64_t deadline)
+{
+    // The normal one-second monitor interval is exactly one full battery
+    // blink. Wake on the half-cycle boundaries while a warning is visible
+    // so the LED changes even with no disk or media activity.
+    while (!exitCalled)
+    {
+        int64_t now = rg_system_timer();
+        if (now >= deadline)
+            break;
+
+        int64_t wake = deadline;
+#ifdef RG_GPIO_LED
+        if (rg_system_get_indicator(RG_INDICATOR_POWER_LOW) &&
+            rg_system_get_indicator_mask(RG_INDICATOR_POWER_LOW))
+            wake = RG_MIN(wake, (now / 500000 + 1) * 500000);
+        if (rg_system_get_indicator(RG_INDICATOR_CRITICAL))
+            wake = RG_MIN(wake, (now / 250000 + 1) * 250000);
+#endif
+        rg_task_delay((wake - now) / 1000 + 1);
+        if (wake < deadline && !exitCalled)
+            update_indicators();
+    }
 }
 
 static void system_monitor_task(void *arg)
@@ -656,8 +690,9 @@ static void system_monitor_task(void *arg)
 #endif
 
         rg_battery_t battery = rg_input_read_battery();
-        rg_system_set_indicator(RG_INDICATOR_POWER_LOW, (battery.present && battery.level <= 2.f));
-        update_indicators(false);
+        rg_system_set_indicator(RG_INDICATOR_POWER_LOW,
+                                battery_is_low(battery, rg_system_get_indicator(RG_INDICATOR_POWER_LOW)));
+        update_indicators();
 
         // Try to avoid complex conversions that could allocate, prefer rounding/ceiling if necessary.
         rg_system_log(RG_LOG_DEBUG, NULL, "STACK:%d, HEAP:%d+%d (%d+%d), BUSY:%d%%, FPS:%d (S:%d R:%d+%d), BATT:%d",
@@ -711,10 +746,7 @@ static void system_monitor_task(void *arg)
         }
         prevTime = rtcValue;
 
-        if (nextLoopTime > rg_system_timer())
-        {
-            rg_task_delay((nextLoopTime - rg_system_timer()) / 1000 + 1);
-        }
+        wait_for_monitor_tick(nextLoopTime);
     }
 }
 
@@ -1831,34 +1863,38 @@ bool rg_system_save_trace(const char *filename, bool panic_trace)
 
 void rg_system_set_indicator(rg_indicator_t indicator, bool on)
 {
-    uint32_t old_indicators = indicators;
-    indicators &= ~(1 << indicator);
-    indicators |= (on << indicator);
-    if (old_indicators != indicators)
-        update_indicators(true);
+    const uint32_t bit = 1u << indicator;
+    const uint32_t previous = on ? __atomic_fetch_or(&indicators, bit, __ATOMIC_RELAXED) :
+                                   __atomic_fetch_and(&indicators, ~bit, __ATOMIC_RELAXED);
+    if (!!(previous & bit) != on)
+        update_indicators();
 }
 
 bool rg_system_get_indicator(rg_indicator_t indicator)
 {
-    return indicators & (1 << indicator);
+    return __atomic_load_n(&indicators, __ATOMIC_RELAXED) & (1u << indicator);
 }
 
 void rg_system_set_indicator_mask(rg_indicator_t indicator, bool on)
 {
-    app.indicatorsMask &= ~(1 << indicator);
-    app.indicatorsMask |= (on << indicator);
+    const uint32_t bit = 1u << indicator;
+    if (on)
+        __atomic_fetch_or(&app.indicatorsMask, bit, __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_and(&app.indicatorsMask, ~bit, __ATOMIC_RELAXED);
+    update_indicators();
     rg_settings_set_number(NS_GLOBAL, SETTING_INDICATOR_MASK, app.indicatorsMask);
 }
 
 bool rg_system_get_indicator_mask(rg_indicator_t indicator)
 {
-    return app.indicatorsMask & (1 << indicator);
+    return __atomic_load_n(&app.indicatorsMask, __ATOMIC_RELAXED) & (1u << indicator);
 }
 
 bool rg_system_set_led_color(rg_color_t color)
 {
     // Callers live on different tasks: the SD card transaction hook runs on whichever task is doing
-    // I/O, while system_monitor_task updates the battery indicator once a second. Without this lock
+    // I/O, while system_monitor_task updates the battery indicator. Without this lock
     // two frames can reach the wire out of order and leave the LED lit in a color that no longer
     // matches ledColor, which then makes update_indicators() skip the correction.
     bool success = true;
@@ -1882,7 +1918,7 @@ bool rg_system_set_led_color(rg_color_t color)
 
     // Rate limited uniformly, including turning the LED off: exempting "off" would still
     // leave one frame per SD transaction. A suppressed change is not forgotten -- ledColor
-    // is left stale, so update_indicators() re-drives it, and the once-a-second sweep in
+    // is left stale, so update_indicators() re-drives it, and the periodic sweep in
     // system_monitor_task() guarantees the LED converges within a second at worst.
     if ((now - led_last_update) < 15000)
     {
@@ -1922,7 +1958,7 @@ rg_color_t rg_system_get_led_color(void)
 void rg_system_set_led_override(rg_color_t color)
 {
     __atomic_store_n(&ledOverride, color, __ATOMIC_RELEASE);
-    update_indicators(false);
+    update_indicators();
 }
 
 bool rg_system_set_haptic(bool on)

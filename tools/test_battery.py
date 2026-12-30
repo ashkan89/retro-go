@@ -11,9 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def compile_run(cc, folder, name, source):
     c = folder / (name + '.c')
-    exe = folder / name
+    exe = folder / (name + '.exe')
     c.write_text(source)
-    subprocess.run([cc, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT),
+    compiler = [cc, 'cc'] if Path(cc).stem.lower() == 'zig' else [cc]
+    subprocess.run([*compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT),
                     str(c), '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -52,6 +53,10 @@ def main():
 
         inp = (ROOT / 'components/retro-go/rg_input.c').read_text()
         reader = inp[inp.index('bool rg_input_read_battery_raw('):inp.index('static uint32_t apply_virt_map(')]
+        system = (ROOT / 'components/retro-go/rg_system.c').read_text()
+        warning = system[system.index('static bool battery_is_low('):system.index('static void wait_for_monitor_tick(')]
+        header = (ROOT / 'components/retro-go/rg_input.h').read_text()
+        threshold = next(line for line in header.splitlines() if line.startswith('#define RG_BATTERY_LOW_PERCENT '))
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -72,7 +77,7 @@ static int adc_get_raw(int unit,int channel) {
 static uint32_t esp_adc_cal_raw_to_voltage(int raw,int *cal) {
     assert(cal==&adc_chars); ++conversions; return (uint32_t)raw;
 }
-''' + reader + r'''
+''' + reader + threshold + '\n' + warning + r'''
 static void samples_at(int mv) {
     position=conversions=0; for(int i=0;i<4;i++)samples[i]=mv;
 }
@@ -81,11 +86,17 @@ int main(void) {
     samples_at(2100); assert(rg_input_read_battery_raw(&b));
     assert(b.present && !b.charging && fabsf(b.volts-4.2f)<0.001f && fabsf(b.level-100.f)<0.001f && conversions==4);
     samples_at(1850); assert(rg_input_read_battery_raw(&b)); assert(fabsf(b.volts-3.7f)<0.001f && b.level>44.f && b.level<45.f);
+    samples_at(1695); assert(rg_input_read_battery_raw(&b)); assert(battery_is_low(b, false));
+    samples_at(1700); assert(rg_input_read_battery_raw(&b)); assert(!battery_is_low(b, false));
+    assert(battery_is_low(b, true));
+    samples_at(1710); assert(rg_input_read_battery_raw(&b)); assert(!battery_is_low(b, true));
     samples_at(1650); assert(rg_input_read_battery_raw(&b)); assert(b.present && b.level==0);
     samples_at(1600); assert(rg_input_read_battery_raw(&b)); assert(b.present && b.level==0);
+    assert(battery_is_low(b, false));
+    b.charging = true; assert(!battery_is_low(b, true));
     samples_at(2200); assert(rg_input_read_battery_raw(&b)); assert(b.level==100);
     samples_at(0); assert(rg_input_read_battery_raw(&b)); assert(!b.present && b.volts==0 && b.level==0);
-    samples_at(999); assert(rg_input_read_battery_raw(&b)); assert(!b.present);
+    samples_at(999); assert(rg_input_read_battery_raw(&b)); assert(!b.present); assert(!battery_is_low(b, true));
     samples_at(1800); samples[1]=samples[3]=1900; assert(rg_input_read_battery_raw(&b)); assert(fabsf(b.volts-3.7f)<0.001f);
     samples_at(-1); assert(!rg_input_read_battery_raw(&b)); assert(conversions==0);
     samples_at(1850); assert(rg_input_read_battery_raw(NULL));

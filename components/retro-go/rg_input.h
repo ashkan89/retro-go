@@ -91,6 +91,8 @@ typedef struct
     bool charging;
 } rg_battery_t;
 
+#define RG_BATTERY_LOW_PERCENT 10.f
+
 // Local multiplayer: which player a physical input source's presses count towards.
 typedef enum
 {

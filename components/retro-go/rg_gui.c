@@ -1211,7 +1211,8 @@ void rg_gui_draw_battery_icon(int x_pos, int y_pos, int width, int height)
 
     // Blink the charge (not the shell) when it is nearly empty: the outline stays visible so the
     // icon never looks like it disappeared, but the empty cell is impossible to miss.
-    bool blink = !battery.charging && level <= 10 && ((rg_system_timer() / 500000) & 1);
+    bool blink = !battery.charging && battery.level <= RG_BATTERY_LOW_PERCENT &&
+                 ((rg_system_timer() / 500000) & 1);
 
     rg_gui_draw_panel(x, y, body_width, height, 2, rg_gui_scale_color(pal->background, 128), border, 210);
     rg_gui_draw_panel(x + body_width, y + (height - tip_height) / 2, 2, tip_height, 1, border, C_NONE, 255);
@@ -2721,7 +2722,7 @@ static rg_gui_event_t speedup_update_cb(rg_gui_option_t *option, rg_gui_event_t 
 
 static rg_gui_event_t led_indicator_opt_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
-    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT)
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
     {
         rg_system_set_indicator_mask(option->arg, !rg_system_get_indicator_mask(option->arg));
     }

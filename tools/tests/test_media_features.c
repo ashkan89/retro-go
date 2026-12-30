@@ -22,7 +22,11 @@ enum { RG_INDICATOR_ACTIVITY_DISK, RG_INDICATOR_ACTIVITY_DISK_READ, RG_INDICATOR
 static uint32_t indicators;
 static struct { uint32_t indicatorsMask; } app = {.indicatorsMask = UINT32_MAX};
 static rg_color_t ledColor;
-static bool rg_system_set_led_color(rg_color_t color) { ledColor = color; return true; }
+static bool exitCalled;
+static int led_updates;
+static bool rg_system_set_led_color(rg_color_t color) { ledColor = color; ++led_updates; return true; }
+#define RG_GPIO_LED 51
+typedef int rg_indicator_t;
 #include "media_led_under_test.h"
 static bool output_running = true, output_paused;
 bool media_audio_running(void) { return output_running; }
@@ -515,6 +519,16 @@ static void test_lighting(void)
     clock_us += 500000;
     rg_system_set_led_override(C_BLUE);
     assert(ledColor == 0); // Warning cadence depends on time, not LED/SD update count.
+    // Start on the off phase. With no disk or lighting callbacks the monitor
+    // must still turn red at the half-cycle and return to off a second later.
+    clock_us = 2600000;
+    led_updates = 0;
+    wait_for_monitor_tick(3600000);
+    assert(led_updates == 2 && ledColor == 0);
+    app.indicatorsMask &= ~(1u << RG_INDICATOR_POWER_LOW);
+    update_indicators();
+    assert(ledColor == C_BLUE);
+    app.indicatorsMask |= 1u << RG_INDICATOR_POWER_LOW;
     indicators = 1u << RG_INDICATOR_CRITICAL;
     clock_us = 2000000;
     rg_system_set_led_override(C_BLUE);

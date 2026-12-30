@@ -31,6 +31,15 @@ coulomb-counting fuel gauge. No charger-status input is configured, so the firmw
 does not independently detect charging. With the divider fitted, a disconnected
 cell/sense switch reads low and the battery indicator is hidden.
 
+## Low-battery RGB indicator
+
+On the S3 N16R8, S3 N8R2, P4 and P4X targets, enable **Options → LED options →
+Low battery** in the launcher. The onboard RGB LED flashes red once per second
+when the measured battery level reaches 10% or less. The warning clears above
+12%, when the battery is absent, or when a supported driver reports charging.
+The red warning takes priority over system, disk and media lighting. The
+setting controls the LED independently of the on-screen battery warning.
+
 ## Voltage-sense circuit
 
 Use two **100 kΩ, 1% resistors** and one **100 nF ceramic capacitor** (10 V or
