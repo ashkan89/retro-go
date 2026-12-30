@@ -333,23 +333,22 @@ int main(void) {
 
 
 def check_targets():
-    counts = {"ESP32": 0, "ESP32C61": 0, "ESP32C6": 0}
+    counts = {"ESP32": 0, "ESP32C61": 0}
     for path in (RG / "targets").glob("esp32-p4*-n16r32-*/sdkconfig"):
         settings = set(path.read_text().splitlines())
         radio, = [name for name in counts if f"CONFIG_ESP_HOSTED_CP_TARGET_{name}=y" in settings]
         counts[radio] += 1
-        assert ("CONFIG_RG_BLUETOOTH=y" in settings) == (radio != "ESP32C6"), path
+        assert "CONFIG_RG_BLUETOOTH=y" in settings, path
+        assert radio == ("ESP32C61" if path.parent.name.startswith("esp32-p4x-") else "ESP32"), path
         if radio == "ESP32C61":
             assert "CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI=y" in settings
             assert "# CONFIG_BT_NIMBLE_TRANSPORT_UART is not set" in settings
             assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=20000" in settings
-        elif radio == "ESP32":
+        else:
             assert "CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER=y" in settings
             assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=1000" in settings
-        else:
-            assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=10000" in settings
-    assert counts == {"ESP32": 5, "ESP32C61": 6, "ESP32C6": 2}
-    print("PASS: 5 WROOM, 6 C61 and 2 Wi-Fi-only C6 board profiles")
+    assert counts == {"ESP32": 6, "ESP32C61": 6}
+    print("PASS: 6 WROOM and 6 C61 board profiles")
 
 
 def main():

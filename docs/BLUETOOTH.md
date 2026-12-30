@@ -8,11 +8,10 @@ The SDK configuration selects the radio. A display suffix alone cannot identify 
 
 | Target prefix | Display suffixes | Radio | Controller transport |
 | --- | --- | --- | --- |
-| `esp32-p4-n16r32-` | ili9341, ili9488-32d, st7789, st7789v2, st7796 | ESP32-WROOM-32D external | Bluetooth Classic and BLE, Hosted peer data |
+| `esp32-p4-n16r32-` | ili9341, ili9488, st7789, st7789v2, st7796, st7796s | ESP32-WROOM-32D external | Bluetooth Classic and BLE, Hosted peer data |
 | `esp32-p4x-n16r32-` | ili9341, ili9488, st7789, st7789v2, st7796, st7796s | ESP32-C61 onboard | BLE HID over GATT, Hosted VHCI |
-| `esp32-p4-n16r32-` | ili9488, st7796s | ESP32-C6 SuperMini | Existing Wi-Fi profile |
 
-The first family uses pre-v3 P4 silicon and the repository's 400 MHz clock patch. P4X uses rev 3.1 or later and the stock 400 MHz clock. The C6 SuperMini is a separate board configuration. The C61 has no BR/EDR controller. A Classic-only controller cannot pair with it.
+The first family uses pre-v3 P4 silicon and the repository's 400 MHz clock patch. P4X uses rev 3.1 or later and the stock 400 MHz clock. The C61 has no BR/EDR controller. A Classic-only controller cannot pair with it.
 
 ## Build and installation
 

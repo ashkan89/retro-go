@@ -11,5 +11,5 @@ DEFAULT_APPS = "factory launcher retro-core prboom-go gwenesis fmsx retro-legacy
 # Keep launcher beyond the factory slot used by earlier firmware.
 FACTORY_PARTITION_SPAN = 0x100000
 
-# ESP32-C6 SuperMini running ESP-Hosted over SDIO; see ../esp32-p4-n16r32-ili9488/docs/WIFI.md.
+# ESP32-WROOM-32D running ESP-Hosted over SDIO; see ../esp32-p4-n16r32-ili9488/docs/WIFI.md.
 NETWORKING_SUPPORTED = True

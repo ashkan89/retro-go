@@ -1,6 +1,6 @@
 # ESP32-WROOM-32D Wi-Fi companion for ESP32-P4
 
-Both `esp32-p4-n16r32-st7796` and `esp32-p4-n16r32-ili9341` use this wiring.
+All six `esp32-p4-n16r32-*` display targets use this wiring.
 `st7799` is not a repository target; the 480 x 320 target is ST7796.
 Build with ESP-IDF **5.5.5**. The P4 still has no internal radio: the original
 ESP32 supplies 2.4 GHz Wi-Fi through ESP-Hosted **2.13.1** and
@@ -98,8 +98,8 @@ python rg_tool.py --target esp32-p4-n16r32-st7796 --port COM3 install
 python rg_tool.py --target esp32-p4-n16r32-ili9341 --release-build build-img
 ```
 
-The two P4 images select different displays: install only the image matching
-the connected screen. The same companion firmware works with either target.
+Install the P4 image matching the connected screen. The same companion firmware
+works with all six display targets.
 `--no-networking` still removes the application's networking features.
 
 ## Enable and verify

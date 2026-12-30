@@ -21,7 +21,7 @@ The host tests accept a path to Zig in place of the compiler name. The DualShock
 
 | Check | Result |
 | --- | --- |
-| Board profiles | Four WROOM, six C61 and two C6 Wi-Fi configurations |
+| Board profiles | Six WROOM and six C61 configurations |
 | Controller manager | Synthetic reports, four players, explicit reassignment, physical input reservations, short presses, reconnect, profile round trips, concurrent snapshots and link loss passed |
 | HID | Generic signed axes and hats, Xbox BLE buttons, triggers and output, truncated descriptors and invalid reports passed |
 | Classic HID | Bluepad32 DualShock 4 input parsing, malformed length and WROOM packet normalization passed |
@@ -78,7 +78,7 @@ The paths below are relative to the repository root. The companion scripts fetch
 | --- | --- |
 | Repository root | `BUILDING.md`, `README.md`, `MULTIPLAYER.md`, `rg_tool.py` |
 | `components/retro-go/` | `CMakeLists.txt`, `rg_gui.c`, `rg_input.c`, `rg_input.h`, `rg_network.c`, `rg_network.h`, `rg_perf.c`, `rg_system.c`, `rg_system.h` |
-| `components/retro-go/targets/` | `sdkconfig` in the ten WROOM and C61 directories listed in the [board table](BLUETOOTH.md#board-selection), `esp32-p4-n16r32-st7796/docs/WIFI.md`, `wt9932p4c61-tiny/README.md` |
+| `components/retro-go/targets/` | `sdkconfig` in the twelve WROOM and C61 directories listed in the [board table](BLUETOOTH.md#board-selection), `esp32-p4-n16r32-st7796/docs/WIFI.md`, `wt9932p4c61-tiny/README.md` |
 | Game applications | `CMakeLists.txt` in `fmsx`, `gbsp`, `gwenesis`, `prboom-go`, `retro-core` and `retro-legacy`, plus `gbsp/main/main.c` and `retro-core/main/main_snes_full.cpp` |
 | Radio builder | `tools/wifi-companion/build.ps1` |
 

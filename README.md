@@ -116,7 +116,8 @@ targets and share the existing [P4 GPIO assignments](components/retro-go/targets
 The [ILI9488](components/retro-go/targets/esp32-p4-n16r32-ili9488/docs/README.md)
 and [ST7796S](components/retro-go/targets/esp32-p4-n16r32-st7796s/docs/README.md)
 parallel targets drive 480×320 panels over 16-bit 8080 and use USB HID/XInput
-for controls. Both support an ESP32-C6 SuperMini Wi-Fi companion and a vibration motor driver.
+for controls. All six ESP32-P4 N16R32 targets use an ESP32-WROOM-32D companion for Wi-Fi
+and Bluetooth gamepads. Both parallel targets support a vibration motor driver.
 
 # ESP32-S3 N16R8 / N8R2 (DIY builds)
 

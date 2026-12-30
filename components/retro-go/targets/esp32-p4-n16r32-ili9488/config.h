@@ -1,14 +1,12 @@
 // Target definition
-#ifndef RG_TARGET_NAME
 #define RG_TARGET_NAME             "ESP32-P4-N16R32-ILI9488"
-#endif
 #define RG_ENABLE_USB_HID_HOST     1
 #define RG_ENABLE_USB_XINPUT       1
 #define RG_USB_HOST_FULL_SPEED     1   // HUSB: FS/LS devices behind USB hubs (IDF 5.5 has no TT)
 #define RG_ENABLE_USB_MSC          1
 
 // Wireless-Tag WT9932P4-TINY with an external ILI9488: see docs/README.md.
-// See docs/WIFI.md for the C6 and WROOM-32D SDIO profiles.
+// Wi-Fi and Bluetooth use an ESP32-WROOM-32D over ESP-Hosted SDIO. See docs/WIFI.md.
 
 // Keep emulator/game logic on core 0 and IO/audio helper tasks on core 1.
 #define RG_TASK_AFFINITY_MAIN      0

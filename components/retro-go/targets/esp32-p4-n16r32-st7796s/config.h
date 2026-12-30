@@ -6,7 +6,7 @@
 #define RG_ENABLE_USB_MSC          1
 
 // Wireless-Tag WT9932P4-TINY with an external ST7796S: see docs/README.md.
-// Wi-Fi uses an ESP32-C6 SuperMini over ESP-Hosted SDIO. See ../esp32-p4-n16r32-ili9488/docs/WIFI.md.
+// Wi-Fi and Bluetooth use an ESP32-WROOM-32D over ESP-Hosted SDIO. See ../esp32-p4-n16r32-ili9488/docs/WIFI.md.
 
 // Keep emulator/game logic on core 0 and IO/audio helper tasks on core 1.
 #define RG_TASK_AFFINITY_MAIN      0

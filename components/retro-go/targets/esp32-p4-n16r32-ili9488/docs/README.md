@@ -57,9 +57,8 @@ Connect the vibration motor driver's active-high input to GPIO18 (left header pi
 Haptics are enabled by default with a 50 ms input pulse and can be adjusted or tested
 in **Options → Haptic feedback**. [Board peripherals](../../esp32-p4-n16r32-st7796/docs/BOARD.md#external-peripherals)
 
-Choose the build target for your companion. Both use the same P4 display and SDIO pins.
-The [ESP32-C6 SuperMini](WIFI.md) provides Wi-Fi. The [ESP32-WROOM-32D](../../../../../docs/BLUETOOTH.md#esp32-wroom-32d)
-supports Wi-Fi and Bluetooth gamepads with the Bluepad32 companion firmware.
+The [ESP32-WROOM-32D companion](WIFI.md) provides Wi-Fi over SDIO.
+Use the [Bluepad32 firmware](../../../../../docs/BLUETOOTH.md#esp32-wroom-32d) for Bluetooth gamepads.
 
 ## Transfer speed and tearing
 
@@ -93,11 +92,5 @@ tearing](https://docs.espressif.com/projects/esp-iot-solution/en/latest/display/
 ## Build
 
 ```sh
-python rg_tool.py --target esp32-p4-n16r32-ili9488 build-img
-```
-
-For the ESP32-WROOM-32D, use a separate build directory with its 1 MHz SDIO profile.
-
-```sh
-python rg_tool.py --target esp32-p4-n16r32-ili9488-32d --perf-profile performance build-img
+python rg_tool.py --target esp32-p4-n16r32-ili9488 --perf-profile performance build-img
 ```

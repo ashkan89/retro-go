@@ -22,8 +22,6 @@
 #include "targets/esp32-p4-n16r32-ili9341/config.h"
 #elif defined(RG_TARGET_ESP32_P4_N16R32_ILI9488)
 #include "targets/esp32-p4-n16r32-ili9488/config.h"
-#elif defined(RG_TARGET_ESP32_P4_N16R32_ILI9488_32D)
-#include "targets/esp32-p4-n16r32-ili9488-32d/config.h"
 #elif defined(RG_TARGET_ESP32_P4_N16R32_ST7796S)
 #include "targets/esp32-p4-n16r32-st7796s/config.h"
 #elif defined(RG_TARGET_ESP32_P4_N16R32_ST7789)

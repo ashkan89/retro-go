@@ -11,7 +11,7 @@ the vibration motor driver's active-high input to P4 GPIO18 (left header pin 3).
 The default input pulse is 50 ms. **Options → Haptic feedback** has enable,
 strength and test controls. [Board peripherals](../../esp32-p4-n16r32-st7796/docs/BOARD.md#external-peripherals)
 
-Wi-Fi uses the ESP32-C6 SuperMini on the second SDMMC slot. [Companion wiring and firmware](../../esp32-p4-n16r32-ili9488/docs/WIFI.md)
+Wi-Fi and Bluetooth gamepads use the ESP32-WROOM-32D on the second SDMMC slot. [Companion wiring and firmware](../../esp32-p4-n16r32-ili9488/docs/WIFI.md)
 
 ## Transfer speed and tearing
 
