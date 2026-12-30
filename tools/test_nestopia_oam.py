@@ -37,7 +37,7 @@ code = r'''
 using uint=unsigned; using byte=uint8_t;
 #define NST_FORCE_INLINE inline
 struct Ppu {
-    struct Regs { enum { STATUS_SP_OVERFLOW=0x20 }; uint status; } regs;
+    struct Regs { enum { STATUS_SP_OVERFLOW=0x20 }; uint status, oam; } regs;
     struct { uint hClock; } cycles;
     int scanline;
     struct Oam {
@@ -78,7 +78,10 @@ int main() {
             ref.EvaluateSpritesOdd(); ++ref.cycles.hClock;
         }
         // Resuming rendering can corrupt the row containing the next read.
-        if(test&1) ref.oam.corrupt=ref.oam.address/8;
+        if(test&1) {
+            ref.oam.corrupt=ref.oam.address/8;
+            ref.regs.oam=randomWord()&255;
+        }
         const uint dots=(1+randomWord()%((92-before)/4))*8;
         batch=ref;
         batch.oam.buffered=batch.oam.buffer+(ref.oam.buffered-ref.oam.buffer);
