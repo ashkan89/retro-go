@@ -185,12 +185,15 @@ int main(void) {
 def check_target(target):
     folder = ROOT / 'components/retro-go/targets' / target
     config = (folder / 'config.h').read_text()
+    if target.endswith('-ili9488-32d'):
+        assert '#include "../esp32-p4-n16r32-ili9488/config.h"' in config
+        config = (folder.parent / 'esp32-p4-n16r32-ili9488/config.h').read_text()
     sdk = (folder / 'sdkconfig').read_text()
     assert '#define RG_STORAGE_SDSPI_HOST' not in config
     assert '#define RG_GPIO_SDSPI_' not in config
     assert re.search(r'^#define RG_STORAGE_SDMMC_SPEED\s+SDMMC_FREQ_HIGHSPEED\b', config, re.M)
     assert '#define RG_GPIO_LED_WS2812_RGB' not in config
-    parallel = target.endswith(('-ili9488', '-st7796s'))
+    parallel = target.endswith(('-ili9488', '-ili9488-32d', '-st7796s'))
     settings = set(sdk.splitlines())
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y' in settings, target
     assert 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400' in settings, target
@@ -206,9 +209,10 @@ def check_target(target):
         pins[name] = int(pin)
     for button, pin in re.findall(r'\{(RG_KEY_\w+),\s+\.num = GPIO_NUM_(\d+)', config):
         pins[button] = int(pin)
+    radio = 'ESP32C6' if target.endswith(('-ili9488', '-st7796s')) else 'ESP32'
+    assert f'CONFIG_SLAVE_IDF_TARGET_{radio}=y' in settings
+    assert f'CONFIG_ESP_HOSTED_CP_TARGET_{radio}=y' in settings
     if parallel:
-        assert 'CONFIG_SLAVE_IDF_TARGET_ESP32C6=y' in settings
-        assert 'CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y' in settings
         assert pins['RG_GPIO_VIBRATOR'] == 18 and pins['RG_GPIO_LCD_TE'] == 48
         data = re.search(r'#define RG_GPIO_LCD_DATA\s*\{([^}]+)\}', config)[1]
         data_pins = [int(pin) for pin in re.findall(r'GPIO_NUM_(\d+)', data)]
@@ -323,7 +327,7 @@ def main():
         (work / 'driver').mkdir()
         (work / 'driver/sdmmc_host.h').write_text(STUBS)
         gpio = '\n'.join(f'#define GPIO_NUM_{n} {n}' for n in range(55))
-        modes = [(check_target(target), False) for target in TARGETS]
+        modes = [(check_target(target), False) for target in TARGETS + ['esp32-p4-n16r32-ili9488-32d']]
         # All P4X panels use the same storage header.
         modes += [(p4x_targets[0], False), (None, True)]
         for folder, legacy in modes:

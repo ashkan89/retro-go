@@ -8,7 +8,7 @@ The SDK configuration selects the radio. A display suffix alone cannot identify 
 
 | Target prefix | Display suffixes | Radio | Controller transport |
 | --- | --- | --- | --- |
-| `esp32-p4-n16r32-` | ili9341, st7789, st7789v2, st7796 | ESP32-WROOM-32D external | Bluetooth Classic and BLE, Hosted peer data |
+| `esp32-p4-n16r32-` | ili9341, ili9488-32d, st7789, st7789v2, st7796 | ESP32-WROOM-32D external | Bluetooth Classic and BLE, Hosted peer data |
 | `esp32-p4x-n16r32-` | ili9341, ili9488, st7789, st7789v2, st7796, st7796s | ESP32-C61 onboard | BLE HID over GATT, Hosted VHCI |
 | `esp32-p4-n16r32-` | ili9488, st7796s | ESP32-C6 SuperMini | Existing Wi-Fi profile |
 

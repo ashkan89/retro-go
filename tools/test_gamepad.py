@@ -348,8 +348,8 @@ def check_targets():
             assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=1000" in settings
         else:
             assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=10000" in settings
-    assert counts == {"ESP32": 4, "ESP32C61": 6, "ESP32C6": 2}
-    print("PASS: 4 WROOM, 6 C61 and 2 Wi-Fi-only C6 board profiles")
+    assert counts == {"ESP32": 5, "ESP32C61": 6, "ESP32C6": 2}
+    print("PASS: 5 WROOM, 6 C61 and 2 Wi-Fi-only C6 board profiles")
 
 
 def main():
