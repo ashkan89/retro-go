@@ -42,6 +42,7 @@ typedef struct
     bool (*init)(int device, int sample_rate);                    // Required
     bool (*deinit)(void);                                         // Required
     bool (*submit)(const rg_audio_frame_t *frames, size_t count); // Required
+    void (*play_tone)(unsigned hz, unsigned duration_ms);           // Optional UI sound
     bool (*set_mute)(bool mute);                                  // Optional
     bool (*set_volume)(int percent);                              // Optional
     bool (*set_sample_rate)(int sample_rate);                     // Optional
@@ -66,6 +67,14 @@ typedef struct
     uint32_t failedSubmissions;
 } rg_audio_counters_t;
 
+typedef enum
+{
+    RG_MENU_SOUND_MOVE,
+    RG_MENU_SOUND_CONFIRM,
+    RG_MENU_SOUND_BACK,
+} rg_menu_sound_t;
+
+void rg_audio_play_menu_sound(rg_menu_sound_t sound);
 void rg_audio_init(int sample_rate);
 void rg_audio_deinit(void);
 void rg_audio_submit(const rg_audio_frame_t *frames, size_t count);

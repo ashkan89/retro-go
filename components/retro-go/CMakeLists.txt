@@ -41,6 +41,11 @@ if(IDF_TARGET STREQUAL "esp32p4")
 endif()
 register_component()
 
+if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_(S3_N(16R8|8R2)_|P4X?_)")
+    set_property(SOURCE rg_gui.c rg_audio.c drivers/audio/i2s.c APPEND PROPERTY
+        COMPILE_DEFINITIONS RG_ENABLE_MENU_SOUNDS=1)
+endif()
+
 if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_host_device_open")
 endif()

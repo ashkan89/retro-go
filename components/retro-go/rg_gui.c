@@ -64,11 +64,13 @@ static struct
     int font_index;
     int font_height;
     bool show_clock;
+    bool menu_sounds;
     bool initialized;
 } gui;
 
 #define SETTING_FONTTYPE    "FontType"
 #define SETTING_CLOCK       "Clock"
+#define SETTING_MENU_SOUNDS "MenuSounds"
 #define SETTING_THEME       "Theme"
 #define SETTING_WIFI_ENABLE "Enable"
 #define SETTING_WIFI_SLOT   "Slot"
@@ -144,12 +146,21 @@ void rg_gui_init(void)
 {
     gui_update_geometry();
     gui.show_clock = rg_settings_get_boolean(NS_GLOBAL, SETTING_CLOCK, false);
+#ifdef RG_ENABLE_MENU_SOUNDS
+    gui.menu_sounds = rg_settings_get_boolean(NS_GLOBAL, SETTING_MENU_SOUNDS, true);
+#endif
     if (!rg_gui_set_language_id(rg_settings_get_number(NS_GLOBAL, SETTING_LANGUAGE, RG_LANG_DEFAULT)))
         rg_gui_set_language_id(0);
     if (!rg_gui_set_font(rg_settings_get_number(NS_GLOBAL, SETTING_FONTTYPE, RG_FONT_DEFAULT)))
         rg_gui_set_font(0);
     rg_gui_set_theme(rg_settings_get_string(NS_GLOBAL, SETTING_THEME, NULL));
     gui.initialized = true;
+}
+
+void rg_gui_play_sound(rg_menu_sound_t sound)
+{
+    if (gui.menu_sounds)
+        rg_audio_play_menu_sound(sound);
 }
 
 void rg_gui_update_geometry(void)
@@ -1771,6 +1782,20 @@ rg_rect_t rg_gui_draw_message(const char *format, ...) // const rg_rect_t *rect,
     return rect;
 }
 
+#ifdef RG_ENABLE_MENU_SOUNDS
+static rg_gui_event_t menu_sounds_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
+    {
+        gui.menu_sounds = !gui.menu_sounds;
+        rg_settings_set_boolean(NS_GLOBAL, SETTING_MENU_SOUNDS, gui.menu_sounds);
+        rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
+    }
+    strcpy(option->value, gui.menu_sounds ? _("On") : _("Off"));
+    return RG_DIALOG_VOID;
+}
+#endif
+
 intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, int selected_index)
 {
     rg_gui_option_t *options = (rg_gui_option_t *)options_const;
@@ -1835,6 +1860,7 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
         joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
         joystick = rg_input_read_gamepad();
         event = RG_DIALOG_VOID;
+        bool played_sound = false;
         if (rg_gui_poll_pointer(&dialog_pointer))
         {
             dialog_pointer.x = RG_MAX(dialog_bounds.left, RG_MIN(dialog_bounds.left + dialog_bounds.width - 11, dialog_pointer.x));
@@ -1867,26 +1893,33 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
             }
             else if (joystick & (RG_KEY_B | RG_KEY_OPTION | RG_KEY_MENU))
             {
+                rg_gui_play_sound(RG_MENU_SOUND_BACK);
                 event = RG_DIALOG_CANCEL;
+                played_sound = true;
             }
-            else if (joystick & RG_KEY_LEFT && callback)
+            else if (active_selection && (joystick & RG_KEY_A ||
+                                          (callback && (joystick & (RG_KEY_LEFT | RG_KEY_RIGHT)))))
             {
-                event = callback(&options[sel], RG_DIALOG_PREV);
-                redraw = true;
-            }
-            else if (joystick & RG_KEY_RIGHT && callback)
-            {
-                event = callback(&options[sel], RG_DIALOG_NEXT);
-                redraw = true;
-            }
-            else if (joystick & RG_KEY_A && callback)
-            {
-                event = callback(&options[sel], RG_DIALOG_ENTER);
-                redraw = true;
-            }
-            else if (joystick & RG_KEY_A && active_selection)
-            {
-                event = RG_DIALOG_SELECT;
+                const bool enter = (joystick & RG_KEY_A) != 0;
+                if (callback)
+                {
+                    rg_gui_event_t action = enter ? RG_DIALOG_ENTER :
+                        (joystick & RG_KEY_LEFT) ? RG_DIALOG_PREV : RG_DIALOG_NEXT;
+                    // Play before entering a nested dialog, but let the sound
+                    // toggle itself decide whether its confirmation is audible.
+#ifdef RG_ENABLE_MENU_SOUNDS
+                    if (callback != menu_sounds_cb)
+#endif
+                        rg_gui_play_sound(enter ? RG_MENU_SOUND_CONFIRM : RG_MENU_SOUND_MOVE);
+                    event = callback(&options[sel], action);
+                    redraw = true;
+                }
+                else
+                {
+                    rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
+                    event = RG_DIALOG_SELECT;
+                }
+                played_sound = true;
             }
 
             joystick_last = rg_system_timer();
@@ -1911,6 +1944,8 @@ intptr_t rg_gui_dialog(const char *title, const rg_gui_option_t *options_const, 
                 if (sel >= options_count)
                     sel = 0;
             }
+            if (sel_old != -1 && sel != sel_old && !played_sound)
+                rg_gui_play_sound(RG_MENU_SOUND_MOVE);
             if (sel_old != -1 && options[sel_old].update_cb)
                 options[sel_old].update_cb(&options[sel_old], RG_DIALOG_FOCUS_LOST);
             if (options[sel].update_cb)
@@ -2233,6 +2268,7 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
                 int ch = rg_input_key_character(usage, shift);
                 if (ch && strchr(map->layout, ch))
                 {
+                    rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
                     rg_input_ui_mode(false, false);
                     return ch;
                 }
@@ -2256,11 +2292,15 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
         }
         if (joystick & RG_KEY_A)
         {
+            rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
             rg_input_ui_mode(false, false);
             return map->layout[cursor];
         }
         if (joystick & RG_KEY_B)
+        {
+            rg_gui_play_sound(RG_MENU_SOUND_BACK);
             break;
+        }
 
         if (joystick & RG_KEY_LEFT)
             cursor--;
@@ -2278,6 +2318,8 @@ int rg_gui_input_char(const rg_keyboard_layout_t *map)
 
         cursor = RG_MIN(RG_MAX(cursor, 0), count - 1);
 
+        if (cursor != prev_cursor)
+            rg_gui_play_sound(RG_MENU_SOUND_MOVE);
         if (cursor != prev_cursor || pointer_changed)
         {
             rg_gui_draw_virtual_keyboard(RG_GUI_CENTER, RG_GUI_BOTTOM, map, cursor, false);
@@ -2325,6 +2367,9 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
     while (true)
     {
         // Handle input similar to rg_gui_dialog
+        int previous_cursor = cursor_pos;
+        int previous_length = input_length;
+        int previous_layout = layout_idx;
         joystick_old = ((rg_system_timer() - joystick_last) > 300000) ? 0 : joystick;
         joystick = rg_input_read_gamepad();
 
@@ -2436,18 +2481,23 @@ char *rg_gui_input_str(const char *title, const char *message, const char *defau
             }
             else if (joystick & RG_KEY_START)
             {
-                // OK/Enter - confirm input
+                rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
                 break;
             }
             else if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
             {
-                // Cancel
+                rg_gui_play_sound(RG_MENU_SOUND_BACK);
                 cancelled = true;
                 break;
             }
 
             joystick_last = rg_system_timer();
         }
+
+        if (input_length != previous_length)
+            rg_gui_play_sound(input_length > previous_length ? RG_MENU_SOUND_CONFIRM : RG_MENU_SOUND_BACK);
+        else if (cursor_pos != previous_cursor || layout_idx != previous_layout)
+            rg_gui_play_sound(RG_MENU_SOUND_MOVE);
 
         if (redraw)
         {
@@ -3535,6 +3585,9 @@ void rg_gui_options_menu(void)
         {0, _("Brightness"),      "-",  RG_DIALOG_FLAG_NORMAL, &brightness_update_cb},
 #endif
         {0, _("Volume"),          "-",  RG_DIALOG_FLAG_NORMAL, &volume_update_cb    },
+#ifdef RG_ENABLE_MENU_SOUNDS
+        {0, _("Menu sounds"),     "-",  RG_DIALOG_FLAG_NORMAL, &menu_sounds_cb      },
+#endif
         {0, _("Audio out"),       "-",  RG_DIALOG_FLAG_NORMAL, &audio_update_cb     },
 #ifdef RG_GPIO_VIBRATOR
         {0, _("Haptic feedback"), NULL, RG_DIALOG_FLAG_NORMAL, &haptic_cb           },
@@ -3593,12 +3646,13 @@ void rg_gui_options_menu(void)
     else
         memcpy(options + get_dialog_items_count(options), game_options, sizeof(game_options));
 
+    const bool was_muted = rg_audio_get_mute();
     rg_audio_set_mute(true);
 
     rg_gui_dialog(_("Options"), options, 0);
     rg_settings_commit();
 
-    rg_audio_set_mute(false);
+    rg_audio_set_mute(was_muted);
     rg_system_reset_frame_clock();
 }
 
@@ -3847,6 +3901,7 @@ void rg_gui_game_menu(void)
     };
     int slot, sel;
 
+    const bool was_muted = rg_audio_get_mute();
     rg_audio_set_mute(true);
 
     sel = rg_gui_dialog("Retro-Go", choices, 0);
@@ -3902,6 +3957,6 @@ void rg_gui_game_menu(void)
         break;
     }
 
-    rg_audio_set_mute(false);
+    rg_audio_set_mute(was_muted);
     rg_system_reset_frame_clock();
 }

@@ -1396,6 +1396,14 @@ static rg_audio_queue_stats_t driver_get_queue_stats(void)
     };
 }
 
+#if defined(RG_ENABLE_MENU_SOUNDS) && RG_AUDIO_I2S_DMA_REFILL
+static void driver_play_tone(unsigned hz, unsigned duration_ms)
+{
+    if (state.i2s_started && state.output_enabled)
+        stream_menu_tone(&state.stream, state.sample_rate, state.volume, hz, duration_ms);
+}
+#endif
+
 static bool driver_set_mute(bool mute)
 {
 #if RG_I2S_LEGACY && !RG_AUDIO_VOLUME_RAMP_MS
@@ -1422,6 +1430,9 @@ const rg_audio_driver_t rg_audio_driver_i2s = {
     .init = driver_init,
     .deinit = driver_deinit,
     .submit = driver_submit,
+#if defined(RG_ENABLE_MENU_SOUNDS) && RG_AUDIO_I2S_DMA_REFILL
+    .play_tone = driver_play_tone,
+#endif
     .get_queue_stats = driver_get_queue_stats,
     .set_mute = driver_set_mute,
     .set_volume = driver_set_volume,

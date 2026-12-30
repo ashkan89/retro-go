@@ -226,6 +226,31 @@ void rg_audio_submit(const rg_audio_frame_t *frames, size_t count)
     RG_PERF_END(AUDIO, audio_submit);
 }
 
+void rg_audio_play_menu_sound(rg_menu_sound_t sound)
+{
+#ifdef RG_ENABLE_MENU_SOUNDS
+    static const struct { unsigned hz, duration_ms; } cues[] = {
+        [RG_MENU_SOUND_MOVE] = {740, 18},
+        [RG_MENU_SOUND_CONFIRM] = {1060, 32},
+        [RG_MENU_SOUND_BACK] = {440, 28},
+    };
+    if ((unsigned)sound >= RG_COUNT(cues) || !audio.lock || !rg_mutex_take(audio.lock, 0))
+        return;
+
+    // The menu can be open while game audio is muted. Keep the mute state
+    // intact and use the current route's volume for the sound effect.
+    if (audio.driver && audio.driver->play_tone)
+    {
+        sync_route();
+        if (*active_volume() > 0)
+            audio.driver->play_tone(cues[sound].hz, cues[sound].duration_ms);
+    }
+    RELEASE_DEVICE();
+#else
+    (void)sound;
+#endif
+}
+
 rg_audio_counters_t rg_audio_get_counters(void)
 {
     return counters;

@@ -10,6 +10,7 @@ void rg_gui_set_update_available(bool available);
 
 #include "rg_surface.h"
 #include "rg_input.h"
+#include "rg_audio.h"
 
 typedef enum
 {
@@ -112,6 +113,7 @@ struct rg_gui_option_s
 #define TEXT_RECT(text, max) rg_gui_draw_text(-(max), 0, 0, (text), 0, 0, RG_TEXT_MULTILINE|RG_TEXT_DUMMY_DRAW)
 
 void rg_gui_init(void);
+void rg_gui_play_sound(rg_menu_sound_t sound);
 void rg_gui_update_geometry(void);
 bool rg_gui_set_language_id(int index);
 void rg_gui_set_surface(rg_surface_t *surface);

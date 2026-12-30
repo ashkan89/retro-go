@@ -407,8 +407,17 @@ static void retro_loop(void)
             }
         }
 
+        int old_cursor = tab->listbox.cursor;
         if (gui_pointer_input(tab, &joystick))
             redraw_pending = true;
+
+        if (joystick & RG_KEY_B)
+            rg_gui_play_sound(RG_MENU_SOUND_BACK);
+        else if (joystick & (RG_KEY_A | RG_KEY_MENU | RG_KEY_OPTION))
+            rg_gui_play_sound(RG_MENU_SOUND_CONFIRM);
+        else if (joystick & (RG_KEY_UP | RG_KEY_DOWN | RG_KEY_LEFT | RG_KEY_RIGHT | RG_KEY_SELECT | RG_KEY_START) ||
+                 old_cursor != tab->listbox.cursor)
+            rg_gui_play_sound(RG_MENU_SOUND_MOVE);
 
         if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
         {

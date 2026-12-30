@@ -23,6 +23,8 @@ start = source.index('static void reconfigure_dma_stream(')
 reconfigure = source[start:source.index('\n#endif', start)]
 start = source.index('static bool wait_for_queue_space(')
 producer = source[start:source.index('static rg_audio_queue_stats_t driver_get_queue_stats(', start)]
+start = source.index('static void driver_play_tone(')
+menu_tone = source[start:source.index('\n#endif', start)]
 harness = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -40,6 +42,7 @@ harness = r'''
 #define DMA_BUFFER_LEN BUFFER_FRAMES
 #define DMA_BUFFER_COUNT 8
 #define RG_AUDIO_I2S_DMA_REFILL 1
+#define RG_ENABLE_MENU_SOUNDS 1
 #define RG_AUDIO_I2S_WRITE_TIMEOUT_MS 100
 #define RG_AUDIO_VOLUME_RAMP_MS 5
 #define RG_COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -68,7 +71,7 @@ static struct {
     bool i2s_started;
     uint32_t producer_waits, write_errors;
     int device, sample_rate, volume, ramp_gain, ramp_target, ramp_remaining, ramp_step;
-    bool muted;
+    bool muted, output_enabled;
 } state;
 static uint32_t time_us, wakes, clock_stage;
 static int64_t esp_timer_get_time(void) { return time_us; }
@@ -172,8 +175,44 @@ static int xSemaphoreTake(void *sem, int ticks) {
     assert(stream_space(&state.stream) >= state.stream.space_needed);
     return pdTRUE;
 }
-''' + producer + r'''
+''' + producer + menu_tone + r'''
+static void test_menu_tone(void) {
+    reset(UINT32_MAX - 60);
+    state.output_enabled = true;
+    state.muted = true;
+    state.volume = 0;
+    driver_play_tone(740, 18);
+    assert(state.stream.write == state.stream.read);
+    state.volume = 50;
+    driver_play_tone(740, 18);
+    assert(state.muted && state.stream.write - state.stream.read == state.stream.prebuffer_frames);
+    assert(state.producer_waits == 0);
+    i2s_event_data_t event = {dma, sizeof(dma)};
+    unsigned peak = 0, frame = 0;
+    while (state.stream.read != state.stream.write) {
+        assert(frame < RG_AUDIO_QUEUE_LENGTH);
+        time_us += state.dma_interval_us;
+        i2s_refill_on_sent(NULL, &event, NULL);
+        for (unsigned i = 0; i < BUFFER_FRAMES; ++i, ++frame) {
+            int value = dma[i].left;
+            assert(value == dma[i].right);
+            if (!frame || frame >= 575) assert(value == 0);
+            unsigned magnitude = value < 0 ? -value : value;
+            peak = RG_MAX(peak, magnitude);
+        }
+    }
+    assert(peak > 3000 && peak <= 4250);
+    reset(0);
+    state.output_enabled = true;
+    submit(RG_AUDIO_QUEUE_LENGTH, RG_AUDIO_QUEUE_LENGTH);
+    driver_play_tone(1060, 32);
+    assert(state.stream.write == RG_AUDIO_QUEUE_LENGTH && state.producer_waits == 0);
+    eof(BUFFER_FRAMES);
+    puts("PASS: menu tone while muted, zero volume, wrap and full queue");
+}
+
 int main(void) {
+    test_menu_tone();
     // At 32 kHz the two board profiles have 4 ms and 6 ms EOF intervals.
     // Alternate long/short game frames starting with only a quarter frame.
     reset(UINT32_MAX - 255);
