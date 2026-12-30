@@ -32,6 +32,9 @@ typedef struct
 } rg_network_t;
 
 bool rg_network_init(void);
+#if defined(CONFIG_ESP_HOSTED_ENABLED) && defined(RG_ENABLE_NETWORKING)
+bool rg_network_hosted_init(void);
+#endif
 void rg_network_deinit(void);
 bool rg_network_wifi_set_config(const rg_wifi_config_t *config);
 bool rg_network_wifi_start(void);

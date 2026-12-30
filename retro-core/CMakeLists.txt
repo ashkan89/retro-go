@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.5)
 set(COMPONENTS "main retro-go nofrendo nestopia gnuboy pce-go gw-emulator handy smsplus snes9x snes9x-full")
-set(RG_ENABLE_NETWORKING 0)
+set(RG_ENABLE_NETWORKING "${RG_GAME_NETWORKING}")
 if(RG_PERF_PROFILE)
     set(RG_NESTOPIA_PROFILE ON)
     set(RG_SNES_PROFILE ON)

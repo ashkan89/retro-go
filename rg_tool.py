@@ -260,9 +260,15 @@ def build_app(app, device_type, with_profiling=False, no_networking=False, is_re
         config = read_sdkconfig(os.path.join(directory, "sdkconfig"))
         if config and (config.get("CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS") == "y") != (perf_profile == "profiling"):
             raise ValueError(f"{app} has stale runtime statistics settings. Clean this profile before rebuilding.")
-        for key in ("CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ", "CONFIG_ESP32P4_SELECTS_REV_LESS_V3",
-                    "CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3", "CONFIG_SPIRAM_SPEED_200M",
-                    "CONFIG_SPIRAM_SPEED_250M"):
+        profile_keys = ["CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ", "CONFIG_ESP32P4_SELECTS_REV_LESS_V3",
+                        "CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3", "CONFIG_SPIRAM_SPEED_200M",
+                        "CONFIG_SPIRAM_SPEED_250M"]
+        radio_keys = ("CONFIG_RG_BLUETOOTH", "CONFIG_ESP_HOSTED_CP_TARGET_ESP32",
+                      "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C61", "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6",
+                      "CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI",
+                      "CONFIG_BT_NIMBLE_TRANSPORT_UART", "CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER")
+        profile_keys.extend(key for key in radio_keys if key in app_defaults)
+        for key in profile_keys:
             if config and config.get(key, "n") != app_defaults.get(key, "n"):
                 raise ValueError(f"{app} has stale {key} in {directory}. Clean this profile before rebuilding.")
         args.extend(["-B", directory, "-DSDKCONFIG=" + os.path.join(directory, "sdkconfig")])
@@ -277,9 +283,16 @@ def build_app(app, device_type, with_profiling=False, no_networking=False, is_re
     args.append(f"-DRG_BUILD_RELEASE={1 if is_release else 0}")
     args.append(f"-DRG_ENABLE_PROFILING={1 if with_profiling else 0}")
     args.append(f"-DRG_ENABLE_NETWORKING={int(NETWORKING_SUPPORTED and not no_networking)}")
+    # Game apps normally omit networking. Bluetooth needs the board's shared
+    # Hosted transport even when the user has disabled Wi-Fi during gameplay.
+    game_radio = (NETWORKING_SUPPORTED and not no_networking
+                  and app_defaults.get("CONFIG_RG_BLUETOOTH") == "y")
+    args.append(f"-DRG_GAME_NETWORKING={int(game_radio)}")
     args.append("app")
+    # IDF checks each binary against this placeholder. The image packer sizes
+    # the real partitions from the binaries and checks the board's flash limit.
     partition_table = ("# This table isn't used, it's just needed to avoid esp-idf build failures.\n"
-                       "dummy, app, ota_0, 65536, 3145728\n")
+                       "dummy, app, ota_0, 65536, 3670016\n")
     try:
         with open("partitions.csv", "r") as f:
             current_partition_table = f.read()

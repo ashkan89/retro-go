@@ -96,6 +96,10 @@ typedef enum
 {
     RG_PLAYER_1 = 0,
     RG_PLAYER_2 = 1,
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    RG_PLAYER_3,
+    RG_PLAYER_4,
+#endif
     RG_PLAYER_COUNT,
 } rg_player_t;
 
@@ -126,6 +130,7 @@ uint32_t rg_input_read_gamepad(void);
 uint32_t rg_input_read_gamepad_unfiltered(void);
 // Physical logical keys, including Turbo A/B. P1 still honors screen wake filtering.
 uint32_t rg_input_read_gamepad_player(rg_player_t player);
+void rg_input_rumble(rg_player_t player, uint8_t strong, uint8_t weak, uint16_t duration_ms);
 // Call once per emulated frame (or game tic) for each player.
 uint32_t rg_input_apply_turbo(uint32_t keys, rg_player_t player);
 static inline uint32_t rg_input_read_gamepad_gameplay(rg_player_t player)

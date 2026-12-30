@@ -54,7 +54,8 @@ static void init_controls()
     S9xUnmapAllControls();
     for (int player = 0; player < RG_PLAYER_COUNT; ++player)
     {
-        S9xSetController(player, CTL_JOYPAD, player, 0, 0, 0);
+        if (player < 2)
+            S9xSetController(player, CTL_JOYPAD, player, 0, 0, 0);
         for (unsigned i = 0; i < RG_COUNT(buttons); ++i)
         {
             char command[24];
@@ -62,6 +63,10 @@ static void init_controls()
             S9xMapButton(player * RG_COUNT(buttons) + i, S9xGetCommandT(command), false);
         }
     }
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    Settings.MultiPlayer5Master = true;
+    S9xSetController(1, CTL_MP5, 1, 2, 3, -1);
+#endif
     S9xVerifyControllers();
 }
 

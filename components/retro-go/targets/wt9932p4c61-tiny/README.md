@@ -93,6 +93,9 @@ python rg_tool.py --target esp32-p4x-n16r32-st7796 --release-build --port COM3 i
 
 ### C61 radio firmware
 
+For BLE gamepads, use the [Bluetooth profile](../../../../docs/BLUETOOTH.md)
+with the same bridge procedure below. The Wi-Fi-only profile disables HCI.
+
 The P4 image includes the ESP-Hosted host only. Wi-Fi needs the C61 to be
 running compatible ESP-Hosted firmware in four-bit SDIO mode. The C61's SDIO
 pins are CLK 26, CMD 25 and D0–D3 27, 28, 22 and 23. If boot reports a 2.12.x

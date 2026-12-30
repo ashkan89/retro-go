@@ -1018,6 +1018,9 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
 #endif
     rg_task_create("rg_sysmon", &system_monitor_task, NULL, monitor_stack, RG_TASK_PRIORITY_5, RG_TASK_AFFINITY_IO);
     app.initialized = true;
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    rg_bt_start();
+#endif
 
     update_memory_statistics();
     RG_LOGI("Available memory: %d/%d + %d/%d", statistics.freeMemoryInt / 1024, statistics.totalMemoryInt / 1024,
@@ -1597,6 +1600,9 @@ static void shutdown_cleanup(void)
     rg_display_clear(C_BLACK);                // Let the user know that something is happening
     rg_gui_draw_hourglass();                  // ...
     rg_system_event(RG_EVENT_SHUTDOWN, NULL); // Allow apps to save their state if they want
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    rg_bt_stop();
+#endif
     rg_network_deinit();                      // Stop Wi-Fi before storage/display teardown
     for (int i = 0; rg_task_find("rg_sysmon") && rg_task_find("rg_sysmon") != rg_task_current() && i < 300; i++)
         rg_task_delay(10);                    // Let the monitor task exit before display/input teardown

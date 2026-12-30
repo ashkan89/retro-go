@@ -406,6 +406,9 @@ void rg_perf_report(void)
            report.display.drainTimeUs, report.display.ppaTimeUs, report.latency_count, report.latency_us,
            report.latency_max_us, report.free_int, report.free_ext, report.largest_int, report.largest_ext,
            report.min_int, report.min_ext, report.used_int, report.used_ext, report.stack_main);
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    rg_bt_perf_report();
+#endif
     static const char *names[] = {"guest", "video", "audio", "input", "storage", "display", "wait",
                                   "ppu", "apu", "dsp", "spc", "jit", "paging"};
     for (unsigned i = 0; i < RG_PERF_COUNT; ++i)

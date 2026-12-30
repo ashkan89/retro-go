@@ -279,7 +279,12 @@ bool rg_network_wifi_start(void)
         //
         // Not fatal: a driver that refuses the request still gives a working (if slower) connection,
         // and failing the whole connect over it would be a poor trade.
-        if ((err = esp_wifi_set_ps(WIFI_PS_NONE)) != ESP_OK)
+        wifi_ps_type_t power = WIFI_PS_NONE;
+#ifdef CONFIG_RG_BLUETOOTH
+        if (strcmp(rg_system_get_app()->name, "launcher") && rg_settings_get_number("Controllers", "WiFi", 0) == 2)
+            power = WIFI_PS_MIN_MODEM;
+#endif
+        if ((err = esp_wifi_set_ps(power)) != ESP_OK)
             RG_LOGW("Could not disable Wi-Fi power save: 0x%x", err);
     }
     return true;
@@ -344,22 +349,13 @@ void rg_network_deinit(void)
 #endif
 }
 
-bool rg_network_init(void)
+#if defined(CONFIG_ESP_HOSTED_ENABLED) && defined(RG_ENABLE_NETWORKING)
+bool rg_network_hosted_init(void)
 {
-#ifdef RG_ENABLE_NETWORKING
-    if (network_state > RG_NETWORK_DISABLED)
+    static bool ready;
+    if (ready)
         return true;
-    network_state = RG_NETWORK_DISCONNECTED;
-    network_stopping = false;
-
-    // Init event loop first
     esp_err_t err;
-    TRY(esp_event_loop_create_default());
-    TRY(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
-    TRY(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
-
-    // Then TCP stack
-    TRY(esp_netif_init());
 #ifdef CONFIG_ESP_HOSTED_ENABLED
     // Initialize the local transport after the runtime is ready, rather than
     // in ESP-Hosted's global constructor. This does not contact the radio.
@@ -376,6 +372,35 @@ bool rg_network_init(void)
     TRY(gpio_input_enable(CONFIG_ESP_HOSTED_SDIO_PIN_D1));
 #endif
 #endif
+    ready = true;
+    return true;
+fail:
+    return false;
+}
+#endif
+
+bool rg_network_init(void)
+{
+#ifdef RG_ENABLE_NETWORKING
+    if (network_state > RG_NETWORK_DISABLED)
+        return true;
+    network_state = RG_NETWORK_DISCONNECTED;
+    network_stopping = false;
+
+    // Init event loop first
+    esp_err_t err;
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+        goto fail;
+    TRY(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
+    TRY(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &network_event_handler, NULL));
+
+    // Then TCP stack
+    TRY(esp_netif_init());
+#ifdef CONFIG_ESP_HOSTED_ENABLED
+    if (!rg_network_hosted_init())
+        goto fail;
+#endif
     netif_sta = esp_netif_create_default_wifi_sta();
     netif_ap = esp_netif_create_default_wifi_ap();
 
@@ -383,8 +408,13 @@ bool rg_network_init(void)
     esp_netif_set_hostname(netif_ap, RG_TARGET_NAME);
 
     // Wifi may use nvs for calibration data
+#ifdef CONFIG_RG_BLUETOOTH
+    if (nvs_flash_init() != ESP_OK)
+        goto fail;
+#else
     if (nvs_flash_init() != ESP_OK && nvs_flash_erase() == ESP_OK)
         nvs_flash_init();
+#endif
 
     // Initialize wifi driver (it won't enable the radio yet)
 #ifndef CONFIG_ESP_WIFI_REMOTE_ENABLED
@@ -401,6 +431,10 @@ bool rg_network_init(void)
     rg_network_wifi_read_config(slot, &wifi_config);
 
     // Auto-start?
+#ifdef CONFIG_RG_BLUETOOTH
+    if (!rg_system_get_app()->isLauncher && rg_settings_get_number("Controllers", "WiFi", 0) != 1)
+        return true;
+#endif
     if (rg_settings_get_boolean(NS_WIFI, SETTING_WIFI_ENABLE, false))
         rg_network_wifi_start();
 

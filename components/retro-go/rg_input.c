@@ -4,6 +4,7 @@
 #include "rg_usb_host.h"
 #include "rg_usb_xinput.h"
 #include "rg_usb_msc.h"
+#include "rg_gamepad.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -390,6 +391,9 @@ static void input_task(void *arg)
     uint32_t old_gamepad_state[RG_PLAYER_COUNT] = {0};
     int64_t next_battery_update = 0;
     bool feedback_ready = false;
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    unsigned previous_occupied = 0;
+#endif
 
     // Start the task with debounce history full to allow a button held during boot to be detected
     memset(debounce, 0xFF, sizeof(debounce));
@@ -399,6 +403,17 @@ static void input_task(void *arg)
     {
         update_source_resolution();
 
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+        unsigned occupied = 0;
+        for (int i = 0; i < RG_INPUT_SOURCE_COUNT; i++)
+            if (source_was_connected[i] && source_resolved_player[i] >= 0)
+                occupied |= 1u << source_resolved_player[i];
+        if (occupied != previous_occupied)
+        {
+            previous_occupied = occupied;
+            rg_bt_physical_players(occupied);
+        }
+#endif
         uint32_t source_state[RG_INPUT_SOURCE_COUNT];
         for (int s = 0; s < RG_INPUT_SOURCE_COUNT; ++s)
             source_state[s] = read_source_state((rg_input_source_t)s);
@@ -633,7 +648,11 @@ uint32_t rg_input_read_gamepad_unfiltered(void)
 #ifdef RG_TARGET_SDL2
     SDL_PumpEvents();
 #endif
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    return rg_bt_input(RG_PLAYER_1, gamepad_state[RG_PLAYER_1], false);
+#else
     return gamepad_state[RG_PLAYER_1];
+#endif
 }
 
 uint32_t rg_input_read_gamepad(void)
@@ -645,15 +664,39 @@ uint32_t rg_input_read_gamepad_player(rg_player_t player)
 {
     RG_PERF_BEGIN(input);
     uint32_t keys = 0;
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    if (player >= 0 && player < RG_PLAYER_COUNT)
+        keys = rg_bt_input(player, gamepad_state[player], true);
+    if (player == RG_PLAYER_1)
+        keys = rg_system_filter_screen_timeout_input(keys);
+#else
     if (player == RG_PLAYER_1)
         keys = rg_system_filter_screen_timeout_input(rg_input_read_gamepad_unfiltered());
     else if (player >= 0 && player < RG_PLAYER_COUNT)
         keys = gamepad_state[player];
+#endif
 #ifdef RG_PERF_PROFILE
     keys = rg_perf_input(player, keys);
 #endif
     RG_PERF_END(INPUT, input);
     return keys;
+}
+
+void rg_input_rumble(rg_player_t player, uint8_t strong, uint8_t weak, uint16_t duration_ms)
+{
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    rg_bt_info_t info;
+    rg_bt_info(&info);
+    if (!info.rumble || !info.available)
+        return;
+    for (int i = 0; i < RG_BT_SLOTS; i++)
+    {
+        rg_bt_snapshot_t pad;
+        if (rg_bt_snapshot(i, &pad) && pad.state.player == player && (pad.state.capabilities & RG_BT_RUMBLE))
+            rg_bt_command((rg_bt_command_t){.op = BT_RUMBLE, .id = pad.state.device_id,
+                .strong = strong, .weak = weak, .duration = duration_ms});
+    }
+#endif
 }
 
 uint32_t rg_input_apply_turbo(uint32_t keys, rg_player_t player)

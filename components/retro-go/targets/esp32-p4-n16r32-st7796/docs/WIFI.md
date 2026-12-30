@@ -4,7 +4,8 @@ Both `esp32-p4-n16r32-st7796` and `esp32-p4-n16r32-ili9341` use this wiring.
 `st7799` is not a repository target; the 480 x 320 target is ST7796.
 Build with ESP-IDF **5.5.5**. The P4 still has no internal radio: the original
 ESP32 supplies 2.4 GHz Wi-Fi through ESP-Hosted **2.13.1** and
-ESP Wi-Fi Remote **1.3.1**. Bluetooth is disabled.
+ESP Wi-Fi Remote **1.3.1**. The standard companion build disables Bluetooth.
+For the optional gamepad build, see [Bluetooth setup](../../../../../docs/BLUETOOTH.md).
 
 ## Connect with power off
 
@@ -109,7 +110,7 @@ profiles on the SD card are retained. No credentials are built into firmware.
 The host transport initializes in `rg_network_init()` after the application
 runtime and shared 3.3 V I/O supply are ready. CMake removes ESP-Hosted's
 automatic global constructor, which asserted during startup on this XiP P4
-configuration. Actual radio initialization waits until Wi-Fi is enabled.
+configuration. Actual radio initialization waits until Wi-Fi or Bluetooth is enabled.
 With Wi-Fi disabled, the unwired board can still boot. An enabled saved profile requires a working
 companion connection; disable it before disconnecting the radio.
 

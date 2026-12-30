@@ -1,0 +1,16 @@
+menu "Retro-Go Bluetooth"
+    config RG_BLUETOOTH
+        bool "Bluetooth controllers"
+        depends on IDF_TARGET_ESP32P4 && ESP_HOSTED_ENABLED && ESP_HOSTED_SDIO_HOST_INTERFACE
+        depends on ESP_HOSTED_CP_TARGET_ESP32 || ESP_HOSTED_CP_TARGET_ESP32C61
+        default y
+        help
+            The application starts the radio only when Bluetooth is enabled
+            in Controllers. The companion needs the matching gamepad profile.
+
+    config RG_BT_MAX_CONTROLLERS
+        int "Maximum Bluetooth gamepads"
+        depends on RG_BLUETOOTH
+        range 1 4
+        default 4
+endmenu

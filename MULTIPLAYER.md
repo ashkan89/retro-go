@@ -1,5 +1,10 @@
 # Local P1 / P2 controllers
 
+The [Bluetooth guide](docs/BLUETOOTH.md) covers per-controller profiles,
+automatic assignment and P1 sharing on supported P4 and P4X boards. These
+builds expose P3 and P4 to full Snes9x through the second controller port's
+multitap. The other emulator ports below retain their existing player limits.
+
 Open **Options > Multiplayer** and assign each physical input source
 to **P1**, **P2**, **Auto**, or **Off**. Enable and map the controller in
 **Options > USB controllers** or **Options > Xbox controller** as appropriate.
@@ -53,7 +58,7 @@ for host/hub power and board connector details.
 | --- | --- | --- | --- |
 | NES/FDS — Nestopia | NES pad 0 | NES pad 1 | Native emulated `$4016` / `$4017` ports. NSF playback uses P1 transport controls. |
 | NES/FDS — Nofrendo | NES input 0 | NES input 1 | Separate eight-button NES mappings. |
-| SNES | Joypad 0 | Joypad 1 | Additional ports return no input; special peripherals are outside this mapping. |
+| SNES | Joypad 0 | Joypad 1 | Full Snes9x in Bluetooth builds routes P2–P4 through a multitap. The other SNES frontend uses two ports. |
 | Mega Drive — Gwenesis | Pad 0 | Pad 1 | Independent button press/release events. |
 | PC Engine | Joypad register 0 | Joypad register 1 | Directions, I/II, Run and Select. |
 | Master System / SG-1000 | Pad 0 | Pad 1 | Pause and other console-wide actions remain P1. |

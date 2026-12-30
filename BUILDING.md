@@ -22,6 +22,13 @@ For the WT9932P4C61-TINY with P4 v3.x silicon and onboard C61 Wi-Fi, use the
 [`esp32-p4x-n16r32-*` targets](components/retro-go/targets/wt9932p4c61-tiny/README.md)
 with ESP-IDF 5.5.5.
 
+### Bluetooth gamepads
+
+See the [Bluetooth setup and compatibility guide](docs/BLUETOOTH.md) for the
+WROOM-32D and C61 board profiles, companion builds, pairing and diagnostics.
+The [validation guide](docs/BLUETOOTH-VALIDATION.md) covers host tests and
+on-device performance measurements.
+
 ### P4 performance builds
 
 Both P4 families target **400 MHz**. Rev 1.x uses the repository's experimental

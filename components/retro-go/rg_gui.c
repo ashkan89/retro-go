@@ -1283,6 +1283,12 @@ void rg_gui_draw_icons(void)
     int gap = 6;
     int total = 0;
 
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    rg_bt_info_t bt;
+    rg_bt_info(&bt);
+    if (bt.low_battery)
+        total += battery_width + gap;
+#endif
     if (battery.present)
         total += battery_width + 2 + gap;
     if (show_network)
@@ -1311,6 +1317,15 @@ void rg_gui_draw_icons(void)
                           pal->surface, C_NONE, 150);
     }
 
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    if (bt.low_battery)
+    {
+        char low[5];
+        snprintf(low, sizeof(low), "P%d!", __builtin_ctz(bt.low_battery) + 1);
+        right += battery_width + gap;
+        rg_gui_draw_text(-right, 0, battery_width, low, pal->highlight, C_TRANSPARENT, 0);
+    }
+#endif
     if (battery.present)
     {
         right += battery_width + 2 + gap;
@@ -2934,6 +2949,11 @@ static rg_gui_event_t wifi_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_ENTER)
     {
+        if (rg_network_get_info().state == RG_NETWORK_DISABLED && !rg_network_init())
+        {
+            rg_gui_alert(option->label, _("Wi-Fi unavailable"));
+            return RG_DIALOG_VOID;
+        }
         const rg_gui_option_t options[] = {
             {0x00, _("Wi-Fi enable"),       "-",  RG_DIALOG_FLAG_NORMAL,  &wifi_enable_cb         },
             {0x00, _("Manage networks"),    NULL, RG_DIALOG_FLAG_NORMAL,  &wifi_manage_networks_cb},
@@ -3230,6 +3250,16 @@ static rg_gui_event_t multiplayer_cb(rg_gui_option_t *option, rg_gui_event_t eve
 }
 #endif
 
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+static rg_gui_event_t controllers_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event != RG_DIALOG_ENTER)
+        return RG_DIALOG_VOID;
+    rg_bt_menu();
+    return RG_DIALOG_REDRAW;
+}
+#endif
+
 static rg_gui_event_t frameskip_mode_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     const rg_app_t *app = rg_system_get_app();
@@ -3308,6 +3338,9 @@ void rg_gui_options_menu(void)
 #endif
 #ifdef RG_ENABLE_USB_XINPUT
         {0, _("Xbox controller"), NULL, RG_DIALOG_FLAG_NORMAL, &xinput_cb          },
+#endif
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+        {0, _("Controllers"),     NULL, RG_DIALOG_FLAG_NORMAL, &controllers_cb     },
 #endif
 #if defined(RG_ENABLE_USB_HID_HOST) || defined(RG_ENABLE_USB_XINPUT)
         {0, _("Multiplayer"),     NULL, RG_DIALOG_FLAG_NORMAL, &multiplayer_cb     },

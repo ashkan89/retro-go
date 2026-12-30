@@ -45,6 +45,7 @@ extern "C" {
 #include "rg_audio.h"
 #include "rg_display.h"
 #include "rg_input.h"
+#include "rg_gamepad.h"
 #include "rg_storage.h"
 #include "rg_settings.h"
 #include "rg_network.h"

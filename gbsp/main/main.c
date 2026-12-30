@@ -46,6 +46,28 @@ static void core_log(enum retro_log_level level, const char *format, ...)
     RG_LOGI("gpSP: %s", message);
 }
 
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+static bool rumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength)
+{
+    static uint8_t strong, weak;
+    static int64_t last;
+    if (port)
+        return false;
+    if (effect == RETRO_RUMBLE_STRONG)
+        strong = strength >> 8;
+    else
+        weak = strength >> 8;
+    int64_t now = rg_system_timer();
+    if (now - last >= 50000 || (!strong && !weak && last))
+    {
+        if (strong || weak || last)
+            rg_input_rumble(RG_PLAYER_1, strong, weak, 100);
+        last = strong || weak ? now : 0;
+    }
+    return true;
+}
+#endif
+
 static bool environment(unsigned cmd, void *data)
 {
     static int last_frameskip = -1;
@@ -60,6 +82,10 @@ static bool environment(unsigned cmd, void *data)
             return *(enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_RGB565;
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
             ((struct retro_log_callback *)data)->log = core_log; return true;
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+        case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
+            ((struct retro_rumble_interface *)data)->set_rumble_state = rumble; return true;
+#endif
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
         {
             int skip = rg_system_get_frameskip();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5)
 set(COMPONENTS "main retro-go fmsx")
-set(RG_ENABLE_NETWORKING 0)
+set(RG_ENABLE_NETWORKING "${RG_GAME_NETWORKING}")
 include(../base.cmake)
 project(fmsx)
