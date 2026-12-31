@@ -586,6 +586,14 @@ static void try_migrate(void)
 
 void event_handler(int event, void *arg)
 {
+    if (event == RG_EVENT_SHUTDOWN)
+    {
+#ifdef RG_ENABLE_NETWORKING
+        webui_stop();
+#endif
+        media_suspend_for_app();
+        return;
+    }
     // The media player owns the whole screen while it is up, and it repaints itself. Letting
     // the launcher draw here (a screen-timeout wake, for instance) would paint the carousel
     // over the player.

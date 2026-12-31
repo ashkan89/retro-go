@@ -96,16 +96,41 @@ if(IDF_TARGET STREQUAL "esp32p4")
             endif()
             string(REPLACE "${warning_call}" "ESP_LOGI(TAG, \"${message_prefix}" sdio_driver "${sdio_driver}")
         endforeach()
+        # Keep RX accounting inside the same lock as the transfer. A warm
+        # switch must save the counters after the last completed packet.
+        set(rx_end "sdio_rx_byte_count = sdio_rx_byte_count % ESP_RX_BYTE_MAX;")
+        set(rx_unlock "SDIO_DRV_UNLOCK();\n\n\t\t//TODO: unclear, on failure case")
+        set(resume_point "release_slave_reset_gpio_post_wakeup();")
+        foreach(anchor "${rx_end}" "${rx_unlock}" "${resume_point}" "int ensure_slave_bus_ready(void *bus_handle)")
+            string(FIND "${sdio_driver}" "${anchor}" pos)
+            if(pos EQUAL -1)
+                message(FATAL_ERROR "ESP-Hosted SDIO driver changed. Review the app handoff patch.")
+            endif()
+        endforeach()
+        string(REPLACE "${rx_unlock}" "//TODO: unclear, on failure case" sdio_driver "${sdio_driver}")
+        string(REPLACE "${rx_end}" "${rx_end}\n\t\tSDIO_DRV_UNLOCK();" sdio_driver "${sdio_driver}")
+        string(REPLACE "${resume_point}"
+            "${resume_point}\n\tif (rg_hosted_sdio_resume(bus_handle)) return ESP_OK;"
+            sdio_driver "${sdio_driver}")
+        string(REPLACE "int ensure_slave_bus_ready(void *bus_handle)"
+            "#include \"${CMAKE_CURRENT_LIST_DIR}/rg_hosted_sdio.inc\"\nint ensure_slave_bus_ready(void *bus_handle)"
+            sdio_driver "${sdio_driver}")
         set(sdio_patched "${CMAKE_CURRENT_BINARY_DIR}/esp_hosted_sdio_drv.c")
-        set(sdio_current "")
-        if(EXISTS "${sdio_patched}")
-            file(READ "${sdio_patched}" sdio_current)
-        endif()
-        if(NOT sdio_current STREQUAL sdio_driver)
-            file(WRITE "${sdio_patched}" "${sdio_driver}")
-        endif()
+        file(CONFIGURE OUTPUT "${sdio_patched}" CONTENT "${sdio_driver}" @ONLY)
         list(FILTER hosted_sources EXCLUDE REGEX "(^|/)sdio_drv[.]c$")
         list(APPEND hosted_sources "${sdio_patched}")
+
+        # A failed SDIO register access during a warm start must reach the
+        # driver's normal card-init retry path instead of aborting the P4.
+        set(port_source "${hosted_dir}/host/port/esp/freertos/src/port_esp_hosted_host_sdio.c")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${port_source}")
+        file(READ "${port_source}" port_driver)
+        string(REGEX REPLACE "ESP_ERROR_CHECK\\(([^\n]+)\\);" "ESP_RETURN_ON_ERROR(\\1, TAG, \"SDIO setup failed\");"
+            port_driver "${port_driver}")
+        set(port_patched "${CMAKE_CURRENT_BINARY_DIR}/esp_hosted_port_sdio.c")
+        file(CONFIGURE OUTPUT "${port_patched}" CONTENT "#include \"esp_check.h\"\n${port_driver}" @ONLY)
+        list(FILTER hosted_sources EXCLUDE REGEX "(^|/)port_esp_hosted_host_sdio[.]c$")
+        list(APPEND hosted_sources "${port_patched}")
     endif()
     set_property(TARGET ${hosted_lib} PROPERTY SOURCES "${hosted_sources}")
 

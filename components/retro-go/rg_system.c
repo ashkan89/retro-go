@@ -14,6 +14,7 @@
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "rg_p4.h"
 #include "rg_frame_clock.h"
+#include "rg_hosted_sdio.h"
 #endif
 
 #ifdef ESP_PLATFORM
@@ -100,6 +101,10 @@ static struct
 #endif
 
 // The trace will survive a software reset
+#if CONFIG_IDF_TARGET_ESP32P4
+// Keep the retained layout identical across launcher, factory and game apps.
+RTC_NOINIT_ATTR rg_sdio_session_t rg_sdio_session;
+#endif
 static RTC_NOINIT_ATTR panic_trace_t panicTrace;
 // static RTC_NOINIT_ATTR boot_config_t bootConfig;
 static RTC_NOINIT_ATTR time_t rtcValue;
@@ -1626,17 +1631,18 @@ void rg_system_event(int event, void *arg)
         app.handlers.event(event, arg);
 }
 
-static void shutdown_cleanup(void)
+static void shutdown_cleanup(bool switching_app)
 {
     exitCalled = true;
     rg_system_vibrate(0);                       // Make sure haptics are off before teardown
     rg_display_clear(C_BLACK);                // Let the user know that something is happening
     rg_gui_draw_hourglass();                  // ...
     rg_system_event(RG_EVENT_SHUTDOWN, NULL); // Allow apps to save their state if they want
-#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
-    rg_bt_stop();
-#endif
     rg_network_deinit();                      // Stop Wi-Fi before storage/display teardown
+    bool handoff = false;
+#if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)
+    handoff = rg_bt_stop(switching_app);
+#endif
     for (int i = 0; rg_task_find("rg_sysmon") && rg_task_find("rg_sysmon") != rg_task_current() && i < 300; i++)
         rg_task_delay(10);                    // Let the monitor task exit before display/input teardown
     rg_audio_deinit();                        // Disable sound ASAP to avoid audio garbage
@@ -1648,12 +1654,15 @@ static void shutdown_cleanup(void)
     rg_input_deinit();                        // Now we can shutdown input
     rg_i2c_deinit();                          // Must be after input, sound, and rtc
     rg_display_deinit();                      // Do this very last to reduce flicker time
+#if CONFIG_IDF_TARGET_ESP32P4 && defined(CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE) && defined(RG_ENABLE_NETWORKING)
+    rg_hosted_sdio_prepare_restart(handoff);
+#endif
 }
 
 void rg_system_shutdown(void)
 {
     RG_LOGW("Halting system!");
-    shutdown_cleanup();
+    shutdown_cleanup(false);
 #ifdef ESP_PLATFORM
     vTaskSuspendAll();
     while (1)
@@ -1666,7 +1675,7 @@ void rg_system_shutdown(void)
 void rg_system_sleep(void)
 {
     RG_LOGW("Going to sleep!");
-    shutdown_cleanup();
+    shutdown_cleanup(false);
     rg_task_delay(1000);
 #ifdef ESP_PLATFORM
     esp_deep_sleep_start();
@@ -1698,15 +1707,20 @@ void rg_system_clear_cache(void)
     rg_storage_commit();
 }
 
-void rg_system_restart(void)
+static void __attribute__((noreturn)) restart_system(bool switching_app)
 {
     RG_LOGW("Restarting system!");
-    shutdown_cleanup();
+    shutdown_cleanup(switching_app);
 #ifdef ESP_PLATFORM
     esp_restart();
 #else
     exit(1);
 #endif
+}
+
+void rg_system_restart(void)
+{
+    restart_system(false);
 }
 
 void rg_system_exit(void)
@@ -1727,7 +1741,7 @@ void rg_system_switch_app(const char *partition, const char *name, const char *a
 #endif
 
     if (update_boot_config(boot_partition, name, args, flags))
-        rg_system_restart();
+        restart_system(partition && !(flags & RG_BOOT_RECOVERY));
 
     RG_PANIC("Failed to switch app!");
 }

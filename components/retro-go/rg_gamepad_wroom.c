@@ -11,6 +11,7 @@ static atomic_uint_fast32_t sent_ms, last_ms;
 static bool registered;
 static atomic_bool resync;
 static atomic_bool remote_enabled;
+static atomic_uint_fast32_t handoff_ack;
 static unsigned retries;
 
 static void receive(uint32_t msg, const uint8_t *data, size_t size, void *arg)
@@ -41,6 +42,8 @@ static void receive(uint32_t msg, const uint8_t *data, size_t size, void *arg)
         last_ms = now;
         if (packet.data.hello.echo && packet.data.hello.echo == probe)
             rg_bt_latency((now - sent_ms) * 1000);
+        if (packet.data.hello.enabled == RG_BT_HANDOFF_ACK)
+            handoff_ack = packet.data.hello.echo;
         remote_enabled = packet.data.hello.enabled;
         bool enabled = remote_enabled && info.enabled;
         bool pairing = packet.data.hello.pairing && enabled;
@@ -97,6 +100,8 @@ void rg_bt_backend_command(const rg_bt_command_t *cmd)
         rg_bt_info(&info);
         packet.data.command.value = info.reconnect ? 2 : 1;
         last_ms = esp_timer_get_time() / 1000;
+        // A pad held still across an app switch may not emit another report.
+        resync = true;
     }
     if (cmd->op == BT_PROBE)
     {
@@ -106,6 +111,21 @@ void rg_bt_backend_command(const rg_bt_command_t *cmd)
     size_t size = rg_wire_encode(&packet);
     if (esp_hosted_send_custom_data(RG_BT_MSG_ID, (const uint8_t *)&packet, size) != ESP_OK)
         rg_bt_error(true);
+}
+
+bool rg_bt_backend_handoff(void)
+{
+    if (!registered || !remote_enabled)
+        return false;
+    // Leave the SDIO stream idle once the handoff acknowledgement arrives.
+    if (esp_hosted_configure_heartbeat(false, 1) != ESP_OK)
+        return false;
+    handoff_ack = 0;
+    rg_bt_backend_command(&(rg_bt_command_t){.op = BT_HANDOFF});
+    int64_t deadline = esp_timer_get_time() + 500000;
+    while (handoff_ack != outgoing && esp_timer_get_time() < deadline)
+        rg_task_delay(5);
+    return handoff_ack == outgoing;
 }
 
 void rg_bt_backend_tick(void)

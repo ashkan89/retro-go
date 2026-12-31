@@ -53,7 +53,7 @@ typedef struct {
     uint32_t hz, processing_us, sample_us;
 } rg_bt_snapshot_t;
 
-enum { BT_ENABLE, BT_PAIR, BT_RECONNECT, BT_DISCONNECT, BT_FORGET, BT_CLEAR, BT_RUMBLE, BT_LED, BT_PROBE };
+enum { BT_ENABLE, BT_PAIR, BT_RECONNECT, BT_DISCONNECT, BT_FORGET, BT_CLEAR, BT_RUMBLE, BT_LED, BT_PROBE, BT_HANDOFF };
 typedef struct {
     uint32_t id;
     uint8_t op, value, strong, weak;
@@ -64,7 +64,7 @@ uint32_t rg_bt_id(const uint8_t addr[6]);
 void rg_bt_defaults(rg_gamepad_profile_t *profile);
 uint32_t rg_bt_map(const rg_gamepad_profile_t *profile, const rg_gamepad_state_t *state);
 void rg_bt_start(void);
-void rg_bt_stop(void);
+bool rg_bt_stop(bool switching_app);
 void rg_bt_status(const char *status, bool available, bool pairing);
 void rg_bt_report(const rg_gamepad_state_t *state);
 void rg_bt_disconnect(uint32_t id);
@@ -82,6 +82,9 @@ bool rg_bt_command(rg_bt_command_t command);
 uint32_t rg_bt_input(int player, uint32_t physical, bool consume);
 void rg_bt_menu(void);
 bool rg_bt_backend_start(void);
+#ifdef CONFIG_ESP_HOSTED_CP_TARGET_ESP32
+bool rg_bt_backend_handoff(void);
+#endif
 void rg_bt_backend_command(const rg_bt_command_t *command);
 void rg_bt_backend_tick(void);
 

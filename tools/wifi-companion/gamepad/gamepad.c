@@ -11,6 +11,7 @@ static QueueHandle_t rx, tx;
 static btstack_timer_source_t timer;
 static uint32_t sequence, scan_until, last_host, echo;
 static bool enabled, pairing, reconnect, ready;
+static bool handing_off;
 static uint32_t active[CONFIG_BLUEPAD32_MAX_DEVICES];
 static bool authorize[CONFIG_BLUEPAD32_MAX_DEVICES];
 static rg_wire_t latest[CONFIG_BLUEPAD32_MAX_DEVICES];
@@ -19,7 +20,7 @@ static bool reconnect_pending;
 
 static void send_packet(rg_wire_t *packet)
 {
-    if (enabled || packet->kind == W_HELLO)
+    if (!handing_off && (enabled || packet->kind == W_HELLO))
     {
         packet->seq = ++sequence;
         xQueueSend(tx, packet, 0);
@@ -205,31 +206,63 @@ static void forget(uint32_t id)
     }
 }
 
+static void send_hello(uint8_t status, uint32_t reply)
+{
+    rg_wire_t hello = {.kind = W_HELLO, .data.hello = {
+        .limit = CONFIG_BLUEPAD32_MAX_DEVICES, .enabled = status, .pairing = pairing,
+        .revision = 1, .echo = reply}};
+    send_packet(&hello);
+    echo = 0;
+}
+
 static void command(const rg_wire_t *packet)
 {
-    const typeof(packet->data.command) *cmd = &packet->data.command;
+    const typeof(packet->data.command) value = packet->data.command;
+    const typeof(value) *cmd = &value;
+    if (handing_off && cmd->op != BT_ENABLE)
+        return;
     last_host = btstack_run_loop_get_time_ms();
+    if (cmd->op == BT_HANDOFF && enabled)
+    {
+        // Finish queued reports, then keep only the latest state while the P4 boots.
+        scan(false, 0);
+        send_hello(RG_BT_HANDOFF_ACK, packet->seq);
+        handing_off = true;
+        return;
+    }
     if (cmd->op == BT_PROBE)
     {
         echo = packet->seq;
         if (cmd->value)
+        {
+            // The new host accepts snapshots only after it has seen a ready heartbeat.
+            send_hello(enabled, echo);
             for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++)
                 if (latest[i].id)
                     send_packet(&latest[i]);
+        }
         return;
     }
     if (cmd->op == BT_ENABLE || cmd->op == BT_RECONNECT)
     {
+        // A duplicate enable is a retry. Preserve an in-progress startup scan.
+        if (cmd->op == BT_ENABLE && enabled && !handing_off && cmd->value && reconnect == (cmd->value == 2))
+        {
+            echo = packet->seq;
+            return;
+        }
+        bool resuming = handing_off;
         reconnect_attempts = 0;
         reconnect_pending = false;
         if (cmd->op == BT_ENABLE)
         {
+            handing_off = false;
             enabled = cmd->value != 0;
             reconnect = cmd->value == 2;
         }
         else
             reconnect = cmd->value != 0;
-        scan(false, enabled && reconnect ? 10 : 0);
+        scan(false, enabled && reconnect && !resuming ? 10 : 0);
         if (cmd->op == BT_ENABLE)
             echo = packet->seq;
     }
@@ -286,16 +319,12 @@ static void tick(btstack_timer_source_t *source)
         reconnect_attempts++;
         scan(false, 10);
     }
-    if (enabled && now - last_host > 5000)
+    if (enabled && now - last_host > (handing_off ? 15000 : 5000))
         command(&(rg_wire_t){.kind = W_COMMAND, .data.command.op = BT_ENABLE});
     static uint32_t last_hello;
-    if (ready && (echo || now - last_hello >= 1000))
+    if (ready && !handing_off && (echo || now - last_hello >= 1000))
     {
-        rg_wire_t hello = {.kind = W_HELLO, .data.hello = {
-            .limit = CONFIG_BLUEPAD32_MAX_DEVICES, .enabled = enabled, .pairing = pairing,
-            .revision = 1, .echo = echo}};
-        send_packet(&hello);
-        echo = 0;
+        send_hello(enabled, echo);
         last_hello = now;
     }
     btstack_run_loop_set_timer(source, 10);

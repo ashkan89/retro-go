@@ -43,6 +43,7 @@ LOCK_HOST_OPERATION(sdmmc_host_deinit_slot, (int slot), (slot))
 LOCK_HOST_OPERATION(sdmmc_host_set_card_clk, (int slot, uint32_t freq_khz), (slot, freq_khz))
 LOCK_HOST_OPERATION(sdmmc_host_set_cclk_always_on, (int slot, bool enabled), (slot, enabled))
 LOCK_HOST_OPERATION(sdmmc_host_set_bus_width, (int slot, size_t width), (slot, width))
+LOCK_HOST_OPERATION(sdmmc_host_set_input_delay, (int slot, sdmmc_delay_phase_t phase), (slot, phase))
 #undef LOCK_HOST_OPERATION
 
 esp_err_t __wrap_sdmmc_host_start_command(int slot, sdmmc_hw_cmd_t cmd, uint32_t arg)

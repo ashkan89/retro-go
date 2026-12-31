@@ -41,6 +41,8 @@ typedef CRITICAL_SECTION mtx_t;
 typedef int portMUX_TYPE;
 typedef int nvs_handle_t;
 typedef void *QueueHandle_t;
+typedef void *SemaphoreHandle_t;
+typedef int StaticSemaphore_t;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(x) mtx_lock(&mutex)
 #define portEXIT_CRITICAL(x) mtx_unlock(&mutex)
@@ -65,6 +67,73 @@ static void rg_settings_set_string(const char *ns, const char *key, const char *
 {
     strcpy(data_store, value);
     strcpy(profile_name, key);
+}
+"""
+
+SDIO_TEST = r"""
+#include "rg_hosted_sdio.h"
+#define ESP_TX_BUFFER_MAX 4096
+#define ESP_RX_BYTE_MAX 1048576
+#define ESP_SLAVE_LEN_MASK (ESP_RX_BYTE_MAX - 1)
+#define ESP_SLAVE_PACKET_LEN_REG 0x60
+#define CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE 20
+#define ACQUIRE_LOCK false
+#define ESP_RST_SW 1
+#define ESP_LOGI(...) ((void)0)
+#define TRANSPORT_RX_ACTIVE 1
+rg_sdio_session_t rg_sdio_session;
+static uint32_t sdio_tx_buf_count, sdio_rx_byte_count, packet_length, credits;
+static int reset_reason, active, init_error;
+static void *sdio_bus_lock = &dummy;
+static int esp_reset_reason(void) { return reset_reason; }
+static int transport_card_init(void *bus, int timeout) { return init_error; }
+static int is_transport_tx_ready(void) { return active; }
+static void set_transport_state(int state) { active = state; }
+static int lock_bus(void *bus, int timeout) { return 0; }
+static int sdio_get_tx_buffer_num(uint32_t *count, bool lock) { *count = credits; return 0; }
+static int read_reg(void *bus, uint32_t reg, uint8_t *data, size_t len, bool lock)
+{
+    assert(reg == ESP_SLAVE_PACKET_LEN_REG && len == sizeof(packet_length));
+    memcpy(data, &packet_length, len);
+    return 0;
+}
+static struct {
+    struct {
+        int (*_h_lock_mutex)(void *, int);
+        int (*_h_sdio_read_reg)(void *, uint32_t, uint8_t *, size_t, bool);
+    } *funcs;
+} g_h;
+#include "rg_hosted_sdio.inc"
+
+static void sdio_handoff(void)
+{
+    g_h.funcs = &(typeof(*g_h.funcs)){lock_bus, read_reg};
+    active = 1;
+    reset_reason = ESP_RST_SW;
+    credits = 20;
+    sdio_tx_buf_count = 17;
+    sdio_rx_byte_count = packet_length = 456;
+    rg_hosted_sdio_prepare_restart(true);
+    active = sdio_tx_buf_count = sdio_rx_byte_count = 0;
+    assert(rg_hosted_sdio_resume(&dummy));
+    assert(active && sdio_tx_buf_count == 17 && sdio_rx_byte_count == 456);
+    assert(!rg_hosted_sdio_resume(&dummy)); // A saved session is single-use.
+    rg_hosted_sdio_prepare_restart(true);
+    packet_length = 0;
+    active = sdio_tx_buf_count = sdio_rx_byte_count = 0;
+    assert(!rg_hosted_sdio_resume(&dummy));
+    assert(!active && !sdio_tx_buf_count && !sdio_rx_byte_count);
+    active = 1;
+    rg_hosted_sdio_prepare_restart(true);
+    reset_reason = 0;
+    assert(!rg_hosted_sdio_resume(&dummy));
+    reset_reason = ESP_RST_SW;
+    rg_hosted_sdio_prepare_restart(false);
+    assert(!rg_hosted_sdio_resume(&dummy));
+    rg_hosted_sdio_prepare_restart(true);
+    init_error = 1;
+    assert(!rg_hosted_sdio_resume(&dummy));
+    puts("PASS: SDIO warm reboot, stale counter rejection, cold boot and failed initialization");
 }
 """
 
@@ -142,6 +211,26 @@ static void wire(void)
     }
 }
 
+static bool support_handoff;
+static unsigned commands_sent;
+static rg_wire_t last_command;
+static int esp_hosted_configure_heartbeat(bool enable, int seconds) { return 0; }
+static void rg_task_delay(int ms) { clock_us += ms * 1000; }
+static int esp_hosted_send_custom_data(uint32_t id, const uint8_t *data, size_t size)
+{
+    assert(rg_wire_decode(&last_command, data, size));
+    commands_sent++;
+    if (last_command.data.command.op == BT_HANDOFF)
+    {
+        rg_wire_t ack = {.kind=W_HELLO, .seq=received+1,
+            .data.hello={.limit=4,.enabled=support_handoff ? RG_BT_HANDOFF_ACK : 1,
+                         .revision=1,.echo=last_command.seq}};
+        size = rg_wire_encode(&ack);
+        receive(id, (uint8_t *)&ack, size, NULL);
+    }
+    return 0;
+}
+
 static void wroom_transport(void)
 {
     mtx_init(&mutex,mtx_plain);
@@ -172,6 +261,16 @@ static void wroom_transport(void)
     size = rg_wire_encode(&packet);
     receive(RG_BT_MSG_ID, (uint8_t *)&packet, size, NULL);
     assert(!info.available);
+    registered = true;
+    assert(!rg_bt_backend_handoff()); // A legacy companion only sends ordinary heartbeats.
+    support_handoff = true;
+    assert(rg_bt_backend_handoff());
+    assert(commands_sent == 2 && last_command.data.command.op == BT_HANDOFF);
+    resync = false;
+    rg_bt_backend_command(&(rg_bt_command_t){.op=BT_ENABLE,.value=1});
+    rg_bt_backend_tick();
+    assert(last_command.data.command.op == BT_PROBE && last_command.data.command.value == 1);
+    assert(!resync);
     memset(peers,0,sizeof(peers));
     mtx_destroy(&mutex);
 }
@@ -322,8 +421,8 @@ static void benchmark(void)
 #endif
 
 int main(void) {
-    hid(); mapping(); wire(); wroom_transport(); routing();
-    puts("PASS: WROOM protocol validation, corrupt packet handling, sequence loss and resync");
+    hid(); mapping(); wire(); wroom_transport(); routing(); sdio_handoff();
+    puts("PASS: WROOM wire validation, sequence loss, handoff acknowledgement and snapshot resync");
     puts("PASS: HID, Xbox BLE, mapping, CRC, four players, short presses, profiles, concurrency and link loss");
 #ifdef BENCHMARK
     benchmark();
@@ -367,11 +466,13 @@ def main():
     manager = source[source.index("#define NS_BT"):source.index("static void hosted_event")]
     wroom = (RG / "rg_gamepad_wroom.c").read_text()
     receiver = wroom[wroom.index("static uint32_t outgoing"):wroom.index("bool rg_bt_backend_start")]
+    backend = wroom[wroom.index("void rg_bt_backend_command"):wroom.rindex("#endif")]
     with tempfile.TemporaryDirectory() as directory:
         test = Path(directory) / "gamepad.c"
-        test.write_text(PRELUDE + manager + receiver + TESTS)
+        (Path(directory) / "esp_system.h").write_text("")
+        test.write_text(PRELUDE + "#define ESP_OK 0\n" + manager + receiver + SDIO_TEST + TESTS + backend)
         executable = Path(directory) / "gamepad.exe"
-        subprocess.run(command + ["-std=c11", "-O2", "-I", str(RG), str(test),
+        subprocess.run(command + ["-std=gnu11", "-O2", "-I", directory, "-I", str(RG), str(test),
                                   str(RG / "rg_gamepad_map.c"), str(RG / "rg_gamepad_hid.c"),
                                   "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)

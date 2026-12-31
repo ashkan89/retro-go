@@ -340,7 +340,7 @@ def check_sdmmc_build(cmake, work, targets):
         options = (work / f'{target}.txt').read_text().splitlines()
         assert 'RG_SDMMC_EXPLICIT_WRITE_STOP=1' in options, target
         for operation in ('do_transaction', 'start_command', 'init_slot', 'deinit_slot',
-                          'set_card_clk', 'set_cclk_always_on', 'set_bus_width'):
+                          'set_card_clk', 'set_cclk_always_on', 'set_bus_width', 'set_input_delay'):
             assert f'-Wl,--wrap=sdmmc_host_{operation}' in options, (target, operation)
     print(f'PASS: SDMMC write protection and controller hooks for all {len(targets)} targets')
 

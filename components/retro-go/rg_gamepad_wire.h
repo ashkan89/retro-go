@@ -4,6 +4,8 @@
 
 #define RG_BT_MSG_ID 0x52475044u
 #define RG_BT_WIRE_VERSION 1
+// A handoff acknowledgement is also an enabled heartbeat for older hosts.
+#define RG_BT_HANDOFF_ACK 2
 enum { W_HELLO = 1, W_STATE, W_LEAVE, W_DISCOVERY, W_ERROR, W_COMMAND };
 
 typedef struct __attribute__((packed)) {

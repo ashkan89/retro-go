@@ -5,6 +5,8 @@
 #include <esp_timer.h>
 #include <nvs_flash.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #define NS_BT "Controllers"
@@ -46,7 +48,9 @@ static uint64_t report_time;
 #endif
 static int64_t heartbeat;
 static nvs_handle_t storage;
-static volatile bool stopped;
+static atomic_bool stopped;
+static StaticSemaphore_t worker_done_storage;
+static SemaphoreHandle_t worker_done;
 
 static int peer_index(uint32_t id)
 {
@@ -208,7 +212,7 @@ void rg_bt_report(const rg_gamepad_state_t *state)
     int64_t now = esp_timer_get_time();
     rg_bt_command_t led = {0};
     portENTER_CRITICAL(&lock);
-    if (!info.enabled || !info.available || !state->device_id || !(state->protocol & info.protocols))
+    if (stopped || !info.enabled || !info.available || !state->device_id || !(state->protocol & info.protocols))
         goto done;
     int index = peer_index(state->device_id);
     slot_t *slot = NULL;
@@ -327,7 +331,7 @@ uint32_t rg_bt_input(int player, uint32_t physical, bool consume)
 
 bool rg_bt_command(rg_bt_command_t command)
 {
-    return commands && xQueueSend(commands, &command, 0) == pdTRUE;
+    return !stopped && commands && xQueueSend(commands, &command, 0) == pdTRUE;
 }
 
 void rg_bt_assignment(uint32_t id, int player)
@@ -468,7 +472,7 @@ static bool open_radio(void)
 
 static void worker(void *arg)
 {
-    bool started = false;
+    bool started = arg != NULL;
     while (!stopped || uxQueueMessagesWaiting(commands))
     {
         rg_bt_command_t cmd;
@@ -495,7 +499,7 @@ static void worker(void *arg)
                 portEXIT_CRITICAL(&lock);
             }
         }
-        if (started)
+        if (started && !stopped)
             rg_bt_backend_tick();
         rg_bt_peer_t copy[MAX_PEERS];
         portENTER_CRITICAL(&lock);
@@ -513,6 +517,7 @@ static void worker(void *arg)
                 rg_bt_error(false);
         }
     }
+    xSemaphoreGive(worker_done);
     vTaskDelete(NULL);
 }
 
@@ -529,8 +534,24 @@ static bool prepare(void)
     commands = xQueueCreate(12, sizeof(rg_bt_command_t));
     if (!commands)
         return false;
-    if (xTaskCreatePinnedToCore(worker, "rg_bt", 5120, NULL, 4, NULL, RG_TASK_AFFINITY_IO) != pdPASS)
+    worker_done = xSemaphoreCreateBinaryStatic(&worker_done_storage);
+    // Finish the SDIO handshake and allocate Hosted's receive buffers before
+    // an emulator loads its ROM or the launcher starts Wi-Fi on the same bus.
+    bool started = false;
+#ifdef CONFIG_ESP_HOSTED_CP_TARGET_ESP32
+    rg_bt_status("Starting radio", false, false);
+    started = open_radio();
+    if (!started)
     {
+        vQueueDelete(commands);
+        commands = NULL;
+        esp_event_handler_unregister(ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, hosted_event);
+        return false;
+    }
+#endif
+    if (xTaskCreatePinnedToCore(worker, "rg_bt", 5120, started ? commands : NULL, 4, NULL, RG_TASK_AFFINITY_IO) != pdPASS)
+    {
+        esp_event_handler_unregister(ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, hosted_event);
         vQueueDelete(commands);
         commands = NULL;
         return false;
@@ -596,18 +617,40 @@ void rg_bt_start(void)
             load_profile(i);
         }
     }
-    if (strcmp(rg_system_get_app()->name, "launcher") && info.wifi == 1)
-        rg_network_init();
     if (info.enabled)
         rg_bt_setting("Enabled", 1);
+    if (strcmp(rg_system_get_app()->name, "launcher") && info.wifi == 1)
+        rg_network_init();
 }
 
-void rg_bt_stop(void)
+bool rg_bt_stop(bool switching_app)
 {
-    if (commands)
-        rg_bt_command((rg_bt_command_t){.op = BT_ENABLE});
+    if (!commands)
+        return false;
+    bool handoff = false;
+#ifdef CONFIG_ESP_HOSTED_CP_TARGET_ESP32
+    if (switching_app)
+        for (int i = 0; i < RG_BT_SLOTS; i++)
+        {
+            rg_bt_snapshot_t pad;
+            if (rg_bt_snapshot(i, &pad))
+                handoff = true;
+        }
+#endif
     stopped = true;
+    if (!handoff)
+        xQueueSend(commands, &(rg_bt_command_t){.op = BT_ENABLE}, pdMS_TO_TICKS(100));
     rg_bt_disconnect(0);
+    if (xSemaphoreTake(worker_done, pdMS_TO_TICKS(2000)) != pdTRUE)
+    {
+        RG_LOGW("Bluetooth worker still busy at shutdown");
+        return false;
+    }
+#ifdef CONFIG_ESP_HOSTED_CP_TARGET_ESP32
+    return handoff && rg_bt_backend_handoff();
+#else
+    return false;
+#endif
 }
 #endif
 

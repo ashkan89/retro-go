@@ -42,6 +42,8 @@ python rg_tool.py --target esp32-p4-n16r32-ili9341 --perf-profile performance bu
 
 Replace COM9 with the actual companion UART. Reconnect the SDIO link before starting the P4. Use the normal [image installation procedure](../BUILDING.md) for your display variant.
 
+For controller continuity between the launcher and games, update both the P4 image and the WROOM Bluetooth firmware. During an app switch the WROOM pauses reports for up to 15 seconds and retains the live controller connections. The new app checks the SDIO counters, resumes the link and requests the latest controller state. If the companion lacks handoff support or the counters disagree, the P4 resets the radio and uses the normal reconnect setting.
+
 ### C61
 
 The [WT9932P4C61-TINY board guide](../components/retro-go/targets/wt9932p4c61-tiny/README.md) describes the onboard radio and recovery. The existing slot 1 link uses four bits at 20 MHz. P4 CLK/CMD/D0–D3 are GPIO18/19/14/15/16/17. The radio uses GPIO26/25/27/28/22/23. P4 GPIO13 controls C61 EN.
