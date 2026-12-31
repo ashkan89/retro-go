@@ -1,12 +1,12 @@
 # Theming Retro-Go
 
-This document should document what are themes, how they're structured, and how to make them.
+Retro-Go themes define launcher artwork, dialog colors, list styles and media player colors.
 
-Example themes can be found in the [themes](/themes/) folder of this project.
+The [themes folder](themes/) contains the complete examples.
 
 Open [the theme gallery](themes/PREVIEW.html) to compare the 15 included themes.
-Every bundle contains media for all 23 supported/fallback tab names, including
-GBA, Atari 2600/7800, Spectrum, Media Player and File Manager, plus a default
+Every bundle contains media for all 24 tab names, including
+PlayStation, GBA, Atari 2600/7800, Spectrum, Media Player and File Manager, plus a default
 background and a 160×120 representative preview. The SD-card release archive
 includes all theme bundles.
 
@@ -17,8 +17,7 @@ Without either image it uses text labels and the configured background colors.
 Boot and recovery dialogs remain available without artwork or an SD card.
 
 For a local SD bundle, run `python tools/gen_images.py --output build/sdcard-assets`
-and copy the resulting `retro-go/` folder to the SD root. This also installs
-`retro-go/webui/index.html`, which the web server loads directly from SD.
+and copy the resulting `retro-go/` folder to the SD root. The web manager is embedded in launcher flash.
 The exporter no longer creates `launcher/main/images.c`. To recover PNGs from
 an older copy of that file, use `python tools/gen_images.py --extract old-images.c
 --output build/recovered-artwork` and copy its `retro-go/` folder to SD.
@@ -27,7 +26,8 @@ Run `python tools/theme_assets.py --check` to detect missing/blank media,
 invalid PNGs, incomplete palettes, or insufficient text contrast. To reproduce
 missing vector assets and previews, install `requirements-tools.txt` and run
 `python tools/theme_assets.py --complete`. Existing nonblank tab artwork is
-preserved. See [artwork sources and generation prompt](assets/theme-art/README.md).
+preserved. Run `python tools/theme_assets.py --refresh` to replace all bundled artwork.
+See [artwork sources and generation details](assets/theme-art/README.md).
 
 
 ## Theme Structure

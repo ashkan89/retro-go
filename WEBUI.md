@@ -38,7 +38,7 @@ include the interface. Networking-disabled builds discard the unused asset.
 Build a complete image in an ESP-IDF environment, replacing the target as needed:
 
 ```sh
-python rg_tool.py --target esp32-p4-n16r32-st7796 --release-build build-img factory launcher retro-core prboom-go gwenesis fmsx retro-legacy gbsp
+python rg_tool.py --target esp32-p4-n16r32-st7796 --release-build build-img
 ```
 
 For an existing installation, build the launcher and flash its **existing named

@@ -112,8 +112,13 @@
             <div id="right-pane">
                 <div id="preview">
                     <div class="header">
-                        <img class="logo" src="../launcher/images/logo_nes.png">
-                        <img class="banner" src="../launcher/images/header_nes.png">
+                        <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+                            <filter id="color-key" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                                <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -32 32 -32 1 63"/>
+                            </filter>
+                        </svg>
+                        <img class="logo" src="../themes/default/logo_nes.png" style="filter:url(#color-key)" alt="NES console">
+                        <img class="banner" src="../themes/default/banner_nes.png" style="filter:url(#color-key)" alt="Nintendo NES">
                         <div class="battery">
 
                         </div>

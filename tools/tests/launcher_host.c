@@ -34,6 +34,7 @@ static rg_image_t *fit_image(rg_image_t *img, int w, int h) { return img; }
 void rg_surface_free(rg_surface_t *surface) {}
 rg_surface_t *rg_surface_convert(const rg_surface_t *s, int w, int h, int f) { abort(); }
 void rg_gui_draw_icons(void) {}
+bool rg_gui_poll_pointer(rg_gui_pointer_t *pointer) { return false; }
 const char *rg_basename(const char *path) { return strrchr(path, '/') + 1; }
 const char *rg_extension(const char *name) { return strrchr(name, '.') + 1; }
 static bool fail_write;

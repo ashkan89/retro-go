@@ -14,10 +14,9 @@ Copy `build/sdcard-assets/retro-go/` to the SD root. The result includes:
 | `/retro-go/themes/default/` | Default launcher PNGs and colors |
 | `/retro-go/themes/<theme>/` | Other complete selectable themes |
 
-All 64 PNG arrays from the former `launcher/main/images.c` were decoded and
-compared byte for byte with the default theme files: 81,480 bytes in total.
-They are no longer linked into the launcher. The bundle contains all 1,202 PNGs
-and 15 theme configurations, including preview images and all 23 tab sets.
+The bundle contains 1,247 PNGs and 15 theme configurations. Each theme includes
+24 tab sets, a fallback background and a selector preview. Additional filenames
+support older launchers. The current artwork is built from the [theme sources](theme-art/README.md).
 
 The launcher first tries the selected theme, then the default theme on SD.
 Missing artwork uses text labels and the configured background colors.
@@ -30,7 +29,7 @@ dialogs do not require artwork.
 
 | Data | Action and reason |
 | --- | --- |
-| Launcher PNG arrays | Removed; exact copies installed on SD |
+| Launcher PNG arrays | Replaced by the theme files on SD |
 | Web manager | Embedded as deterministic gzip in launcher flash; no SD dependency |
 | Hourglass RGB565 pixels, 4,608 bytes | Removed; drawn procedurally with a 96-byte stack row buffer |
 | Bitmap fonts, including Arabic/Persian | Kept for menus, startup, SD errors and recovery; no runtime SD font loader exists |

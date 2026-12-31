@@ -169,7 +169,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn("retro-go/webui/index.html", archive.namelist())
                 for theme in (release.ROOT / "themes").iterdir():
                     if theme.is_dir() and (theme / "theme.json").is_file():
-                        for name in ("theme.json", "preview.png", "logo_gba.png", "banner_gba.png", "background_gba.png"):
+                        for name in ("theme.json", "preview.png", "logo_gba.png", "banner_gba.png", "background_gba.png",
+                                     "logo_psx.png", "banner_psx.png", "background_psx.png"):
                             self.assertEqual(archive.read(f"retro-go/themes/{theme.name}/{name}"),
                                              (theme / name).read_bytes())
                 self.assertIn("4.5", archive.read("SDCARD_README.txt").decode())
