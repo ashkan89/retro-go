@@ -122,6 +122,13 @@ endif()
 
 set_source_files_properties(core/deps/libchdr/deps/miniz-3.1.2/miniz.c PROPERTIES
     COMPILE_DEFINITIONS "MINIZ_NO_STDIO;MINIZ_NO_DEFLATE_APIS;MINIZ_NO_ARCHIVE_APIS")
+if(RG_BUILD_RELEASE)
+    # Keep the CPU, GPU and audio paths at -O2. The disc codecs are used
+    # for compressed images and account for a large part of the PSX binary.
+    set(disc_sources ${core_sources})
+    list(FILTER disc_sources INCLUDE REGEX "^core/deps/libchdr/")
+    set_source_files_properties(${disc_sources} PROPERTIES COMPILE_OPTIONS -Os)
+endif()
 set_source_files_properties(core/frontend/cspace.c PROPERTIES COMPILE_DEFINITIONS HAVE_bgr555_to_rgb565)
 set_source_files_properties(core/plugins/dfsound/spu.c PROPERTIES COMPILE_DEFINITIONS PCSX_SPU_MIX)
 set_source_files_properties(core/libpcsxcore/sio.c PROPERTIES COMPILE_DEFINITIONS SIO_MCD_SAVE_HOOK=psx_card_written)

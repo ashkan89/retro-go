@@ -50,7 +50,15 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_host_device_open")
 endif()
 
+set(rg_size_option -Os)
 if(IDF_TARGET STREQUAL "esp32p4")
+    # Each app links its own copy of IDF. Use GCC's smallest code generation
+    # for the SDK while keeping the explicit optimization levels of hot paths.
+    if(RG_BUILD_RELEASE AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+        set(rg_size_option -Oz)
+        idf_build_replace_option_from_property(COMPILE_OPTIONS "-Os" "${rg_size_option}")
+    endif()
+
     # Pre-v3 boards use the repository's qualified-silicon clock override.
     # Keep the stock clock driver for P4X and for stock-frequency builds.
     if(CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3 AND CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ EQUAL 400)
@@ -150,7 +158,7 @@ endif()
 component_compile_options(
     -DLODEPNG_NO_COMPILE_ANCILLARY_CHUNKS
     -DLODEPNG_NO_COMPILE_ERROR_TEXT
-    -Os
+    ${rg_size_option}
     -Wno-unused-function
 )
 set_source_files_properties(
@@ -160,6 +168,10 @@ set_source_files_properties(
 )
 if(RG_BUILD_TARGET MATCHES "^RG_TARGET_ESP32_P4X_")
     set_source_files_properties(drivers/audio/i2s.c PROPERTIES COMPILE_OPTIONS -O2)
+endif()
+if(rg_size_option STREQUAL "-Oz")
+    # PNG decoding is used for artwork and screenshots, outside the frame loop.
+    set_source_files_properties(libs/lodepng/lodepng.c PROPERTIES COMPILE_FLAGS -Oz)
 endif()
 
 # N8R2 launchers have a 0x170000 app budget. PNG artwork runs in the low-priority
