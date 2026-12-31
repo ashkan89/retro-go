@@ -1,0 +1,9 @@
+[scheme:pcsx_external_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:pcsx_external_bss]
+archive: libpcsx.a
+entries:
+    * (pcsx_external_bss)

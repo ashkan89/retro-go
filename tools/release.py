@@ -99,6 +99,8 @@ def validate_image(path, version, target, *, profiling=False):
             apps.append(label)
     expected_apps = APPS + (("gbsp",) if target.startswith((
         "esp32-p4-n16r32-", "esp32-p4x-n16r32-", "esp32-s3-n16r8-")) else ())
+    if revisions:
+        expected_apps += ("psx",)
     if tuple(apps) != expected_apps:
         raise ValueError(f"{path}: missing or unexpected applications: {apps}")
     return {"target": target, "filename": Path(path).name, "size": len(data),
@@ -108,8 +110,8 @@ def validate_image(path, version, target, *, profiling=False):
 def create_sdcard_structure(path, version):
     """Root-relative archive consumed by the Prepare SD card menu."""
     systems = ("nes", "snes", "gb", "gbc", "gba", "gw", "sms", "gg", "md",
-               "col", "pce", "lnx", "spectrum", "a26", "a78", "doom", "msx")
-    folders = {"roms", "romart", "music", "retro-go/firmware", "retro-go/bios/msx"}
+               "col", "pce", "lnx", "spectrum", "a26", "a78", "doom", "msx", "psx")
+    folders = {"roms", "romart", "music", "retro-go/firmware", "retro-go/bios/msx", "retro-go/bios/psx"}
     folders.update("retro-go/" + name for name in
                    ("cache", "config", "saves", "themes", "borders"))
     for system in systems:

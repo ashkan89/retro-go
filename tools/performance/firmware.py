@@ -44,7 +44,7 @@ def inspect(directory, target, profile, version, size_tool):
             partitions[entry[12:28].rstrip(b"\0").decode()] = struct.unpack_from("<II", entry, 4)
     result["profile"] = profile
     result["apps"] = {}
-    for app in APPS + ("gbsp",):
+    for app in APPS + ("gbsp", "psx"):
         folder = directory / app
         sdk = dict(line.split("=", 1) for line in (folder / "sdkconfig").read_text().splitlines()
                    if line.startswith("CONFIG_") and "=" in line)

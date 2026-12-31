@@ -12,6 +12,7 @@ build/
 /*/managed_components/espressif__esp_serial_slave_link/
 /*/managed_components/espressif__eppp_link/
 /gbsp/managed_components/
+/psx/managed_components/
 
 # ESP32 build
 /partitions.bin

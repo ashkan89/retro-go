@@ -21,6 +21,8 @@ def image_bytes(version, target, apps=None, chip_type=None, partition_size=0x100
     if apps is None:
         apps = release.APPS + (("gbsp",) if target.startswith((
             "esp32-p4-n16r32-", "esp32-p4x-n16r32-", "esp32-s3-n16r8-")) else ())
+        if release.p4_revisions(target):
+            apps += ("psx",)
     payload = bytearray(256)
     payload[0] = 0xE9
     revisions = release.p4_revisions(target)
@@ -86,16 +88,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("New updater.", notes)
                 self.assertNotIn("Old change.", notes)
 
-    def test_p4_ili9341_requires_gba(self):
+    def test_p4_ili9341_requires_gba_and_psx(self):
         for variant in ("p4", "p4x"):
             target = f"esp32-{variant}-n16r32-ili9341"
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / f"{target}.img"
                 path.write_bytes(image_bytes("5.2.1", target, chip_type="esp32p4"))
                 self.assertEqual(release.validate_image(path, "5.2.1", target)["target"], target)
-                path.write_bytes(image_bytes("5.2.1", target, release.APPS, chip_type="esp32p4"))
-                with self.assertRaisesRegex(ValueError, "missing or unexpected applications"):
-                    release.validate_image(path, "5.2.1", target)
+                for app in ("gbsp", "psx"):
+                    path.write_bytes(image_bytes("5.2.1", target, release.APPS + (app,), chip_type="esp32p4"))
+                    with self.assertRaisesRegex(ValueError, "missing or unexpected applications"):
+                        release.validate_image(path, "5.2.1", target)
 
     def test_p4_revision_and_profiling_guards(self):
         target = "esp32-p4x-n16r32-ili9488"
@@ -159,6 +162,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
                 self.assertIn("roms/nes/", archive.namelist())
                 self.assertIn("retro-go/bios/msx/", archive.namelist())
+                self.assertIn("retro-go/bios/psx/", archive.namelist())
+                self.assertIn("roms/psx/", archive.namelist())
                 self.assertIn("retro-go/firmware/", archive.namelist())
                 self.assertIn("retro-go/themes/default/theme.json", archive.namelist())
                 self.assertNotIn("retro-go/webui/index.html", archive.namelist())

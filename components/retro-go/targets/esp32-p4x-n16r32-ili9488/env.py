@@ -6,7 +6,7 @@ IDF_TARGET = "esp32p4"
 FW_FORMAT = "none"
 
 # Include a factory flasher partition so the launcher can install downloaded .img updates.
-DEFAULT_APPS = "factory launcher retro-core prboom-go gwenesis fmsx retro-legacy gbsp"
+DEFAULT_APPS = "factory launcher retro-core prboom-go gwenesis fmsx retro-legacy gbsp psx"
 
 # Keep launcher beyond the factory slot used by earlier firmware.
 FACTORY_PARTITION_SPAN = 0x100000

@@ -21,6 +21,7 @@ optimized to reduce their cpu, memory, and flash needs without reducing compatib
 ### Supported systems:
 - Nintendo: **NES, SNES (slow), Gameboy, Gameboy Color, Game & Watch**
 - Game Boy Advance: RV32 JIT on **ESP32-P4**, Xtensa LX7 JIT on **ESP32-S3-N16R8** ([setup and limitations](gbsp/README.md))
+- Sony PlayStation on **ESP32-P4 and P4X** with PCSX ReARMed ([disc images, BIOS and controls](psx/README.md))
 - Sega: **SG-1000, Master System, Mega Drive / Genesis, Game Gear**
 - Coleco: **Colecovision**
 - NEC: **PC Engine**

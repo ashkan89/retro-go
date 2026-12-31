@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct
@@ -17,3 +18,8 @@ typedef struct
 
 void rg_p4_init(void);
 const rg_p4_caps_t *rg_p4_caps(void);
+
+// Executable PSRAM for the RV32 recompilers.
+void *rg_p4_exec_alloc(size_t alignment, size_t size);
+void rg_p4_exec_free(void *code);
+bool rg_p4_exec_publish(void *code, size_t size);

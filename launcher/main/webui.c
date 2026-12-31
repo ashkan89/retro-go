@@ -155,7 +155,7 @@ static esp_err_t http_status_handler(httpd_req_t *req)
     cJSON_AddBoolToObject(obj, "can_install", false);
 #endif
     cJSON *apps = cJSON_AddArrayToObject(obj, "apps");
-    const char *names[] = {"factory", "launcher", "retro-core", "prboom-go", "gwenesis", "fmsx", "retro-legacy", "gbsp"};
+    const char *names[] = {"factory", "launcher", "retro-core", "prboom-go", "gwenesis", "fmsx", "retro-legacy", "gbsp", "psx"};
     for (size_t i = 0; apps && i < sizeof(names) / sizeof(names[0]); ++i)
         if (rg_system_have_app(names[i])) cJSON_AddItemToArray(apps, cJSON_CreateString(names[i]));
     return send_json(req, obj);

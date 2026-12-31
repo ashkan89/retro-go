@@ -27,6 +27,7 @@ PROJECT_APPS = {
   'fmsx':         [0, 16, 589824],
   'retro-legacy': [0, 16, 2097152],
   'gbsp':         [0, 16, 2097152],
+  'psx':          [0, 16, 3145728],
 }
 # PROJECT_APPS = {}
 # for t in glob.glob("*/CMakeLists.txt"):
@@ -395,6 +396,8 @@ if args.perf_profile:
     if command == "profile":
         parser.error("Use --perf-profile profiling with build-img or run. The profile command uses function tracing.")
     args.release_build = True
+if "psx" in args.apps and IDF_TARGET != "esp32p4":
+    parser.error("psx requires an ESP32-P4 target")
 apps = DEFAULT_APPS.split() if "all" in args.apps else args.apps
 apps = [app for app in PROJECT_APPS.keys() if app in apps] # Ensure ordering and uniqueness
 

@@ -128,7 +128,7 @@
 #define RG_AUDIO_I2S_WRITE_TIMEOUT_MS 100
 #endif
 
-#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_AUDIO_GBA_BUFFER)
+#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_AUDIO_EMULATOR_BUFFER)
 // Keep more of the queued PCM available to the refill callback while
 // gpSP translates a new scene. Shorten the hardware pipeline accordingly.
 #undef RG_AUDIO_QUEUE_LENGTH
@@ -744,7 +744,7 @@ static void reset_dma_stream(void)
     // so even high playback speeds leave space for the next submission.
     state.stream.prebuffer_frames = RG_MIN(RG_AUDIO_QUEUE_LENGTH / 2,
                                            RG_MAX(2 * DMA_BUFFER_LEN, state.sample_rate / 30));
-#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_AUDIO_GBA_BUFFER)
+#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_AUDIO_EMULATOR_BUFFER)
     state.stream.prebuffer_frames = RG_AUDIO_QUEUE_LENGTH / 2;
 #endif
     state.stream.buffer_wait = 0;

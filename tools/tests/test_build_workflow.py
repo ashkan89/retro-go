@@ -48,7 +48,7 @@ class BuildWorkflowTests(unittest.TestCase):
                 target_dir = root / "components/retro-go/targets" / target
                 shutil.copytree(ROOT / "components/retro-go/targets" / target, target_dir)
                 for app in ("factory", "launcher", "retro-core", "prboom-go",
-                            "gwenesis", "fmsx", "retro-legacy", "gbsp"):
+                            "gwenesis", "fmsx", "retro-legacy", "gbsp", "psx"):
                     (root / app).mkdir()
 
                 idf = root / "idf"

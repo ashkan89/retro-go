@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ("launcher", "retro-core", "prboom-go", "gwenesis", "fmsx", "retro-legacy", "gbsp")
+APPS = ("launcher", "retro-core", "prboom-go", "gwenesis", "fmsx", "retro-legacy", "gbsp", "psx")
 
 
 def check(target, profile, nm, apps):
