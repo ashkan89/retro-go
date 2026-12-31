@@ -211,7 +211,8 @@ def check_target(target):
     assert 'CONFIG_ESP_HOSTED_CP_TARGET_ESP32=y' in settings
     assert 'CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=1000' in settings
     assert 'CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER=y' in settings
-    assert 'CONFIG_RG_BLUETOOTH=y' in settings
+    assert '# CONFIG_RG_BLUETOOTH is not set' in sdk
+    assert '# CONFIG_BT_ENABLED is not set' in sdk
     if parallel:
         assert pins['RG_GPIO_VIBRATOR'] == 18 and pins['RG_GPIO_LCD_TE'] == 48
         data = re.search(r'#define RG_GPIO_LCD_DATA\s*\{([^}]+)\}', config)[1]
@@ -243,6 +244,8 @@ def check_target(target):
 
 def check_p4x_target(target, compiler):
     sdk = (ROOT / 'components/retro-go/targets' / target / 'sdkconfig').read_text()
+    assert '# CONFIG_RG_BLUETOOTH is not set' in sdk
+    assert '# CONFIG_BT_ENABLED is not set' in sdk
     settings = dict(re.findall(r'^(CONFIG_\w+)=(.+)$', sdk, re.M))
     for option in ('ESP32P4_REV_MIN_301', 'ESP_DEFAULT_CPU_FREQ_MHZ_400', 'SPIRAM_SPEED_250M', 'I2S_ISR_IRAM_SAFE',
                    'USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM',

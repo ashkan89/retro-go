@@ -264,10 +264,7 @@ def build_app(app, device_type, with_profiling=False, no_networking=False, is_re
         profile_keys = ["CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ", "CONFIG_ESP32P4_SELECTS_REV_LESS_V3",
                         "CONFIG_ESP_FORCE_400MHZ_ON_REV_LESS_V3", "CONFIG_SPIRAM_SPEED_200M",
                         "CONFIG_SPIRAM_SPEED_250M"]
-        size_keys = ("CONFIG_COMPILER_SAVE_RESTORE_LIBCALLS", "CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT",
-                     "CONFIG_LOG_DEFAULT_LEVEL_ERROR", "CONFIG_BT_NIMBLE_LOG_LEVEL_ERROR")
-        profile_keys.extend(key for key in size_keys if key in app_defaults)
-        radio_keys = ("CONFIG_RG_BLUETOOTH", "CONFIG_ESP_HOSTED_CP_TARGET_ESP32",
+        radio_keys = ("CONFIG_RG_BLUETOOTH", "CONFIG_BT_ENABLED", "CONFIG_ESP_HOSTED_CP_TARGET_ESP32",
                       "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C61", "CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6",
                       "CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI",
                       "CONFIG_BT_NIMBLE_TRANSPORT_UART", "CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER")

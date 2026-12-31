@@ -154,7 +154,7 @@ Press **A** on a game to resume, start fresh, add a favorite or view file proper
 
 The in-game menu offers **Save & Continue**, **Save & Quit**, **Load game**, **Reset** and **Options**. Supported emulators expose four save slots, screenshot previews, per-game controls, scaling, filtering, borders, speed and frameskip. Battery saves and PlayStation memory cards live alongside save states in `/retro-go/saves/`.
 
-**Options → Game controls** changes mappings. USB HID and XInput gamepads support player assignment on the P4 and S3 families. P4 and P4X also support Bluetooth through their respective radio companions. Games with multiple controller ports can use separate local players. [Player assignments and turbo buttons](MULTIPLAYER.md) · [Bluetooth pairing and radio firmware](docs/BLUETOOTH.md)
+**Options → Game controls** changes mappings. USB HID and XInput gamepads support player assignment on the P4 and S3 families. Bluetooth is disabled in the default P4 and P4X images to fit all nine apps in 16 MiB. Games with multiple controller ports can use separate local players. [Player assignments and turbo buttons](MULTIPLAYER.md) · [Bluetooth build options](docs/BLUETOOTH.md)
 
 ### Themes and covers
 

@@ -72,13 +72,6 @@ if(RG_NESTOPIA_PORT)
         "${NESTOPIA_CORE}/NstCartridgeRomset.cpp"
         PROPERTIES COMPILE_OPTIONS "-Os")
 endif()
-if(RG_NESTOPIA_PORT AND CONFIG_IDF_TARGET_ESP32P4 AND RG_BUILD_RELEASE)
-    # Hundreds of cartridge-specific implementations share one partition.
-    # Keep the CPU, PPU and APU at -O3.
-    set(board_sources ${COMPONENT_SRCS})
-    list(FILTER board_sources INCLUDE REGEX "/board/")
-    set_source_files_properties(${board_sources} PROPERTIES COMPILE_OPTIONS -Os)
-endif()
 if(RG_NESTOPIA_PORT AND CONFIG_IDF_TARGET_ESP32S3)
     # Keep Xtensa literal pools with the template's IRAM COMDAT sections.
     set_source_files_properties("${NESTOPIA_CORE}/NstPpu.cpp"

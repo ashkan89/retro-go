@@ -437,11 +437,12 @@ def check_targets():
         settings = set(path.read_text().splitlines())
         radio, = [name for name in counts if f"CONFIG_ESP_HOSTED_CP_TARGET_{name}=y" in settings]
         counts[radio] += 1
-        assert "CONFIG_RG_BLUETOOTH=y" in settings, path
+        assert "# CONFIG_RG_BLUETOOTH is not set" in settings, path
+        assert "# CONFIG_BT_ENABLED is not set" in settings, path
+        assert not any(line.startswith(("CONFIG_BT_", "CONFIG_ESP_HOSTED_ENABLE_BT_",
+                                        "CONFIG_ESP_HOSTED_NIMBLE_")) for line in settings), path
         assert radio == ("ESP32C61" if path.parent.name.startswith("esp32-p4x-") else "ESP32"), path
         if radio == "ESP32C61":
-            assert "CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI=y" in settings
-            assert "# CONFIG_BT_NIMBLE_TRANSPORT_UART is not set" in settings
             assert "CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=20000" in settings
         else:
             assert "CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER=y" in settings

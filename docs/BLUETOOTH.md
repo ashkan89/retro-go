@@ -1,6 +1,8 @@
 # Bluetooth gamepads on Retro-Go
 
-Bluetooth is off on first boot. The launcher and emulators use the same **Options → Controllers** menu. Keep the existing radio firmware if you only need Wi-Fi. Both Bluetooth profiles retain Wi-Fi and the board's SDIO wiring.
+The default P4 and P4X images currently omit Bluetooth to fit all nine apps in 16 MiB. The instructions below apply to custom builds with Bluetooth enabled. Keep the existing radio firmware if you only need Wi-Fi.
+
+For a custom build, enable `CONFIG_RG_BLUETOOTH` in the board's `sdkconfig`. On P4X, also enable the ESP-IDF NimBLE host and ESP-Hosted NimBLE VHCI with the local Bluetooth controller and UART transport disabled. Rebuild with a fresh SDK configuration. Bluetooth starts off on first boot. The launcher and emulators use the same **Options → Controllers** menu.
 
 ## Board selection
 
