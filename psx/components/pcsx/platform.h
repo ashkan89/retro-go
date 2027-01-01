@@ -12,3 +12,4 @@ typedef struct {
 
 void psx_platform_init(psx_stack_t *stack);
 bool psx_video_swap(const void *pixels);
+bool psx_set_frameskip(int interval);

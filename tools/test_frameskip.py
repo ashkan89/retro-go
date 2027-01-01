@@ -28,7 +28,7 @@ typedef struct {
 #if CONFIG_IDF_TARGET_ESP32P4
     const char *romPath, *name;
 #endif
-    bool frameskipManual, frameskipDisplayOnly;
+    bool frameskipManual, frameskipDisplayOnly, frameskipManaged;
     float speed;
 } rg_app_t;
 static rg_app_t app;
@@ -61,6 +61,34 @@ static void sprintf(char *dest, const char *fmt, int value) { dest[0] = '0' + va
 
 RUNNER = r'''
 int test_entry(void *module, unsigned long reason, void *reserved) { return 1; }
+static int check_psx_auto(void) {
+    psx_frameskip_t state = {0};
+    int level = 0;
+    // One long read is absorbed by the audio queue.
+    for (int i = 0; i < 24; i++)
+        level = psx_auto_frameskip(&state, level, i == 3 ? 90000 : 14000,
+                                   16667, false, 3000, 4096, 44100);
+    if (level != 0) return 23;
+    // Sustained load must raise Auto even when the sink has no queue.
+    for (int i = 0; i < 100; ++i)
+        level = psx_auto_frameskip(&state, level, 24000, 16667, false, 0, 0, 44100);
+    if (level != 5) return 24;
+    // Recover all the way to zero on a lighter PAL scene.
+    for (int i = 0; i < 240; ++i)
+        level = psx_auto_frameskip(&state, level, 9000, 20000, false, 3200, 4096, 44100);
+    if (level != 0) return 25;
+    state = (psx_frameskip_t){0};
+    for (int i = 0; i < 4; ++i)
+        level = psx_auto_frameskip(&state, level, 18500, 16667, false, 400, 4096, 44100);
+    if (level != 1) return 26;
+    // A skipped frame is cheap, but rendering every frame is still too slow.
+    for (int i = 0; i < 120; ++i) {
+        level = psx_auto_frameskip(&state, level, i % 2 ? 7000 : 18500,
+                                   16667, i % 2, 3200, 4096, 44100);
+        if (level != 1) return 27;
+    }
+    return 0;
+}
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
@@ -119,6 +147,14 @@ int check_frameskip(void) {
     rg_system_set_frameskip(true, 2);
     if (rg_system_get_next_frameskip(false) != 2) return 14;
     app.frameskipDisplayOnly = false;
+    app.frameskipManaged = true;
+    rg_system_set_frameskip(false, 0);
+    app.frameskip = 2;
+    rg_system_set_app_speed(1.f);
+    if (rg_system_get_frameskip() != 2) return 21;
+    app.frameskip = 0;
+    if (rg_system_get_next_frameskip(true) != 0) return 22;
+    app.frameskipManaged = false;
     for (int minimum = 0; minimum <= 1; ++minimum) {
         app.frameskipAutoMinimum = minimum;
         rg_system_set_frameskip(true, 3);
@@ -142,7 +178,7 @@ int check_frameskip(void) {
     rg_system_tick(30000);
     if (rg_system_get_next_frameskip(true) != 0) return 20;
 #endif
-    return 0;
+    return check_psx_auto();
 }
 '''
 
@@ -152,6 +188,8 @@ def main():
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     source = "#define CONFIG_IDF_TARGET_ESP32P4 1\n" + STUBS
+    source += (ROOT / "psx/main/frameskip.h").read_text().replace("#pragma once", "").replace(
+        "#include <stdbool.h>", "")
     source += (ROOT / "components/retro-go/rg_frame_clock.h").read_text().replace("#pragma once", "")
     source += section(ROOT / "components/retro-go/rg_system.c",
                       "static rg_frame_clock_t frame_clock;", "static bool screen_timeout_enabled(void)\n{").replace(
@@ -191,7 +229,7 @@ def main():
             free.argtypes = [ctypes.c_void_p]
             free(dll._handle)
     print("PASS: Auto/Manual menu, 0-5 cadence under load including Doom/fMSX, speed changes, "
-          "saved choices, wraparound and bounds")
+          "saved choices, wraparound, bounds and PSX load recovery")
 
 
 if __name__ == "__main__":

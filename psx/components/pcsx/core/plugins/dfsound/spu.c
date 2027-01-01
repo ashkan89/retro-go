@@ -430,6 +430,28 @@ static noinline int do_samples_simple(int * __restrict__ dst,
  int *out = dst, *end = dst + ns_to;
  const short *cur = buf + sbpos;
  unsigned int acc, step;
+
+ // At native pitch and integer phase the interpolator selects cur[-2].
+ // Decode at the same block boundaries, including one on the last sample.
+ if (sinc == 0x10000 && spos == 0) {
+  while (out < end) {
+   int count = 28 + sboffset - sbpos;
+   if (count > end - out)
+    count = end - out;
+   for (int i = 0; i < count; i++)
+    out[i] = buf[sbpos + i - 2];
+   out += count;
+   sbpos += count;
+   if (sbpos == 28 + sboffset) {
+    sbpos = sboffset;
+    d = decode_f(ctx, ch, sb);
+    if (d && out - dst - 1 < ret)
+     ret = out - dst - 1;
+   }
+  }
+  *sbpos_p = sbpos - sboffset;
+  return ret;
+ }
  interp_simple_start;
 
  acc = sa + sd * (unsigned int)spos;
@@ -624,6 +646,8 @@ static void mix_chan(int *SSumLR, int count, int lv, int rv)
 // interpolation (also used for frequency modulation) may not.
 static void mix_chan_narrow(int *SSumLR, int count, int lv, int rv, int narrow)
 {
+ if (!(lv | rv) || !count)
+  return;
  int n = count & ~7;
 
  if (narrow && n && spu_mix(SSumLR, ChanBuf, n, lv, rv))
@@ -756,11 +780,11 @@ static void do_channels(int ns_to)
     int narrow = s_chan->bNoise || (spu.interpolation <= 1 && !s_chan->bFMod);
 
     if (s_chan->bRVBActive && do_rvb) {
-     mix_chan_narrow(RVB, ns_to, s_chan->iLeftVolume, s_chan->iRightVolume, narrow);
+     mix_chan_narrow(RVB, d, s_chan->iLeftVolume, s_chan->iRightVolume, narrow);
      rvb_mixed = 1;
     }
     else
-     mix_chan_narrow(spu.SSumLR, ns_to, s_chan->iLeftVolume, s_chan->iRightVolume,
+     mix_chan_narrow(spu.SSumLR, d, s_chan->iLeftVolume, s_chan->iRightVolume,
        narrow);
    }
 #else

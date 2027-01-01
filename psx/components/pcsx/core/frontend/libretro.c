@@ -493,9 +493,19 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
 
 #ifdef ESP_PLATFORM
    RG_PERF_BEGIN(scanout);
-   // A recycled buffer may have different borders. A full blit overwrites it.
-   if (vout_fresh && (x || y || w_blit < vout_width ||
-       (h >= vout_height * 3 / 2 ? h / 2 : h) < vout_height))
+   // Recycled buffers may have different borders. Avoid clearing the image
+   // itself for full-width frames, including the common 224-line viewport.
+   if (vram && (vout_fresh || dims_changed) && !x && w_blit == vout_width &&
+       dstride == vout_width * bytes_pp && y < vout_height) {
+      int visible = h >= vout_height * 3 / 2 ? h / 2 : h;
+      int bottom = min(y + visible, vout_height);
+      if (y)
+         memset(dest, 0, y * dstride);
+      if (bottom < vout_height)
+         memset(dest + bottom * dstride, 0, (vout_height - bottom) * dstride);
+      dims_changed = 0;
+   }
+   else if (vout_fresh)
       dims_changed = 1;
    vout_fresh = false;
 #endif

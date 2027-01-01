@@ -375,6 +375,16 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
         (format == LCD_PIXEL_FORMAT || format == LCD_SWAP_PIXEL_FORMAT || (indexed && palette)) &&
         update->width <= draw_width && !(((uintptr_t)data | stride) & 1);
     const size_t source_row_bytes = update->width * (indexed ? 1 : 2);
+#if RG_SCREEN_DRIVER != 2
+    bool packed_stripe = hardware_scaled;
+#if CONFIG_IDF_TARGET_ESP32P4
+    // A native RGB565 stripe is contiguous, just like a packed PPA result.
+    // Write the dirty span at the DMA base instead of shifting it afterward.
+    packed_stripe |=
+        (check_source && format == LCD_SWAP_PIXEL_FORMAT && unscaled_x &&
+         display.viewport.step_y == 1.0f && stride == draw_width * 2 && !filter_x && !filter_y);
+#endif
+#endif
     static int checksum_format;
 #if CONFIG_IDF_TARGET_ESP32P4
     static uint16_t checksum_palette[256];
@@ -457,9 +467,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 #endif
         uint16_t *line_buffer_ptr = line_buffer ? line_buffer + begin * draw_width : NULL;
 #if CONFIG_IDF_TARGET_ESP32P4 && RG_SCREEN_DRIVER != 2
-        // PPA output is tightly packed. Convert the dirty span in one call,
-        // including across odd-width row boundaries, at the DMA buffer base.
-        if (hardware_scaled && line_buffer)
+        if (packed_stripe && line_buffer)
         {
             const uint16_t *src = data + (y + begin) * stride;
             const size_t pixels = (size_t)(end - begin) * draw_width;
@@ -611,7 +619,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
 #else
             size_t send_pixels = draw_width * send_lines;
             // Reuse the aligned DMA address when skipping leading clean rows.
-            if (first_dirty && !hardware_scaled)
+            if (first_dirty && !packed_stripe)
                 memmove(line_buffer, line_buffer + first_dirty * draw_width, send_pixels * sizeof(*line_buffer));
             if (top != window_top)
                 lcd_set_window(left, top, draw_width, lines_remaining - first_dirty);

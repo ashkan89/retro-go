@@ -18,6 +18,9 @@
 #include "../../libpcsxcore/gpu.h" // meh
 #include "../../frontend/plugin_lib.h"
 #include "../../include/compiler_features.h"
+#ifdef ESP_PLATFORM
+#include "platform.h"
+#endif
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -213,6 +216,23 @@ static noinline void frameskip_prepare_noskip(struct psx_gpu *gpu)
 
 #define FRAMESKIP_MAX_FLIP_DELAY 5
 
+#ifdef ESP_PLATFORM
+// Update the GPU's native interval without reopening the plugin or
+// resetting the skip counter on every change in the frame budget.
+bool psx_set_frameskip(int interval)
+{
+  if (gpu.frameskip.set != interval && interval == 0) {
+    gpu.frameskip.active = 0;
+    gpu.frameskip.cnt = 0;
+    gpu.frameskip.frame_ready = 1;
+    frameskip_prepare_noskip(&gpu);
+    gpu_async_try_delayed_flip(&gpu, 1);
+  }
+  gpu.frameskip.set = interval;
+  return gpu.frameskip.active && gpu.frameskip.allow;
+}
+#endif
+
 static noinline void decide_frameskip(struct psx_gpu *gpu, uint32_t flip_delay)
 {
   if (flip_delay > FRAMESKIP_MAX_FLIP_DELAY) {
@@ -237,7 +257,8 @@ static noinline void decide_frameskip(struct psx_gpu *gpu, uint32_t flip_delay)
     gpu->frameskip.active = 1;
   else if (!gpu->frameskip.active && *gpu->frameskip.advice)
     gpu->frameskip.active = 1;
-  else if (gpu->frameskip.set > 0 && gpu->frameskip.cnt < gpu->frameskip.set)
+  else if (gpu->frameskip.set > 0 && gpu->frameskip.allow &&
+           gpu->frameskip.cnt < (unsigned)gpu->frameskip.set)
     gpu->frameskip.active = 1;
   else
     gpu->frameskip.active = 0;

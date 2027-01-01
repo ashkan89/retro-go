@@ -1339,9 +1339,14 @@ static int cdread_chd(FILE *f, unsigned int base, void *dest, int sector)
 		chd_img->current_buffer = 1;
 	else
 	{
-		chd_read(chd_img->chd, hunk, chd_img->buffer +
-			chd_img->current_buffer * chd_img->header->hunkbytes);
-		chd_img->current_hunk[chd_img->current_buffer] = hunk;
+		// Keep the last data hunk for adjacent reads and interleaved CDDA.
+		unsigned int buffer = chd_img->current_buffer ^ 1;
+		chd_img->current_hunk[buffer] = (unsigned int)-1;
+		if (chd_read(chd_img->chd, hunk, chd_img->buffer +
+			buffer * chd_img->header->hunkbytes) != CHDERR_NONE)
+			return -1;
+		chd_img->current_hunk[buffer] = hunk;
+		chd_img->current_buffer = buffer;
 	}
 
 	if (dest != NULL)
@@ -1369,8 +1374,10 @@ static int cdread_sub_chd(FILE *f, int sector, void *buffer_ptr)
 	else
 	{
 		buffer = chd_img->current_buffer ^ 1;
-		chd_read(chd_img->chd, hunk, chd_img->buffer +
-			buffer * chd_img->header->hunkbytes);
+		chd_img->current_hunk[buffer] = (unsigned int)-1;
+		if (chd_read(chd_img->chd, hunk, chd_img->buffer +
+			buffer * chd_img->header->hunkbytes) != CHDERR_NONE)
+			return -1;
 		chd_img->current_hunk[buffer] = hunk;
 	}
 

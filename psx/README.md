@@ -27,7 +27,9 @@ python rg_tool.py --target esp32-p4x-n16r32-st7796 release
 
 Use the target matching your board and display. For an existing firmware layout with a PS1 partition, `build psx` builds the app alone.
 
-The main task runs the RV32 recompiler with a 4 MiB executable PSRAM cache. The GPU runs on core 1. Each target builds its own PIE instruction encoding. The core checks the recompiler and optimized kernels at startup and has interpreter and C fallbacks. The frontend sends 44.1 kHz stereo to Retro-Go and uses the game's PAL or NTSC rate. Auto frameskip responds to late frames and low audio reserves.
+The main task runs the RV32 recompiler with a 4 MiB executable PSRAM cache. The GPU runs on core 1. Each target builds its own PIE instruction encoding. The core checks the recompiler and optimized kernels at startup and has interpreter and C fallbacks. The frontend sends 44.1 kHz stereo to Retro-Go and uses the game's PAL or NTSC rate.
+
+**Auto frameskip** starts at 0 and adjusts between 0 and 5. The FPS overlay shows the current interval. A level of 1 allows one skipped render per drawn frame. The controller measures work over complete render cycles, excluding time spent waiting for audio queue space. Sustained overload raises the interval sooner when less than two frames of audio remain. Three windows with enough headroom lower it one step. A single long disc read cannot raise the level by itself. Manual mode uses the chosen interval, with 0 disabling frameskip. Games that draw directly into the visible area can require every render.
 
 ## Frame rate on P4 and P4X
 
@@ -47,7 +49,7 @@ For ST7796, use **Scaling → Off** to keep the native image centered. At 80 MHz
 Build a profiling app for the matching target using `python rg_tool.py --target esp32-p4-n16r32-st7796 --perf-profile profiling build psx`. For P4X use `esp32-p4x-n16r32-st7796`. Compare the same scene at normal speed with frameskip disabled. The serial log reports five-second windows.
 
 - In `RG-PERF`, divide `frames` and `completed` by elapsed seconds for emulated and displayed rates. Compare `raster` with `submitted` to identify skipped presentations. Check `p99`, `misses`, `gaps` and `lcd_bytes` for stalls.
-- In `RG-STAGE`, `guest` includes the entire core call. `ppu` measures GPU command execution on core 1, `wait` measures producer waits on that worker, `video` measures scanout, `apu` measures SPU work, `jit` measures code publication and `storage` includes sector reads and decompression. These timings overlap. Divide cycles by CPU MHz and frame count for microseconds per frame.
+- In `RG-STAGE`, `guest` includes the entire core call. `ppu` measures GPU command execution on core 1, `wait` includes waits for the GPU worker and audio queue, `video` measures scanout, `apu` measures SPU work, `jit` measures code publication and `storage` includes sector reads and decompression. These timings overlap. Divide cycles by CPU MHz and frame count for microseconds per frame. Use `wait_us` in `RG-PERF` to identify audio backpressure.
 
 ## Source
 

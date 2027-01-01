@@ -205,6 +205,8 @@ typedef struct
     // Auto presentation follows display availability for cores whose PPU still
     // runs on skipped frames. Manual frameskip remains available.
     bool frameskipDisplayOnly;
+    // The emulator updates frameskip itself and exposes it to the overlay.
+    bool frameskipManaged;
     int frameskipValue;
     int overclock;
     int tickTimeout;

@@ -1,6 +1,7 @@
 #include "rg_system.h"
 #include "libretro.h"
 #include "platform.h"
+#include "frameskip.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,11 +13,8 @@ static rg_surface_t display_frame;
 static uint16_t pads[2];
 static const struct retro_core_option_v2_definition *options;
 static struct retro_disk_control_callback discs;
-static retro_audio_buffer_status_callback_t audio_status;
 static char *card_path;
 static bool card_dirty;
-static int frameskip;
-static bool options_changed;
 static bool fast_boot;
 
 static void core_log(enum retro_log_level level, const char *format, ...)
@@ -46,18 +44,6 @@ static bool get_variable(struct retro_variable *var)
         {"pcsx_rearmed_spu_interpolation", "simple"},
         {"pcsx_rearmed_spu_reverb", "enabled"},
     };
-    if (!strcmp(var->key, "pcsx_rearmed_frameskip_type"))
-    {
-        var->value = frameskip < 0 ? "auto" : frameskip ? "fixed_interval" : "disabled";
-        return true;
-    }
-    if (!strcmp(var->key, "pcsx_rearmed_frameskip_interval"))
-    {
-        static char interval[12];
-        snprintf(interval, sizeof(interval), "%d", frameskip < 0 ? 2 : frameskip);
-        var->value = interval;
-        return true;
-    }
     for (size_t i = 0; i < RG_COUNT(overrides); i++)
     {
         if (!strcmp(var->key, overrides[i].key))
@@ -94,8 +80,7 @@ static bool environment(unsigned cmd, void *data)
         case RETRO_ENVIRONMENT_GET_VARIABLE:
             return get_variable(data);
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-            *(bool *)data = options_changed;
-            options_changed = false;
+            *(bool *)data = false;
             return true;
         case RETRO_ENVIRONMENT_GET_LANGUAGE:
             *(unsigned *)data = RETRO_LANGUAGE_ENGLISH;
@@ -108,9 +93,6 @@ static bool environment(unsigned cmd, void *data)
             return true;
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
             discs = *(struct retro_disk_control_callback *)data;
-            return true;
-        case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK:
-            audio_status = data ? ((struct retro_audio_buffer_status_callback *)data)->callback : NULL;
             return true;
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             *(bool *)data = true;
@@ -322,9 +304,10 @@ void app_main(void)
     app = rg_system_init(44100, &handlers, NULL);
     int timeout = app->tickTimeout;
     app->tickTimeout = 60000000;
-    app->frameskipDisplayOnly = true;
+    app->frameskipManaged = true;
+    app->frameskipAutoMinimum = 0;
+    app->frameskip = 0;
     fast_boot = rg_settings_get_boolean(NS_APP, "FastBoot", false);
-    frameskip = app->frameskipManual ? app->frameskipValue : -1;
     psx_stack_t stack;
     psx_platform_init(&stack);
 
@@ -353,7 +336,7 @@ void app_main(void)
     rg_system_tick(0);
     app->tickTimeout = timeout;
 
-    int work = 0;
+    psx_frameskip_t timing = {0};
     while (true)
     {
         uint32_t keys = rg_input_read_gamepad_player(RG_PLAYER_1);
@@ -364,27 +347,22 @@ void app_main(void)
                 rg_gui_game_menu();
             else
                 rg_gui_options_menu();
-            int next_skip = app->frameskipManual ? app->frameskipValue : -1;
-            if (frameskip != next_skip)
-            {
-                frameskip = next_skip;
-                options_changed = true;
-            }
-            work = 0;
+            timing = (psx_frameskip_t){0};
         }
         int64_t start = rg_system_timer();
         uint32_t wait = rg_system_get_audio_wait_time();
-        if (audio_status)
-        {
-            rg_audio_queue_stats_t queue = rg_audio_get_queue_stats();
-            unsigned percent = queue.capacityFrames ? queue.queuedFrames * 100 / queue.capacityFrames : 0;
-            bool low = queue.capacityFrames && queue.queuedFrames < rg_audio_get_sample_rate() * 30u / 1000;
-            audio_status(true, percent, work > app->frameTime && (low || !queue.capacityFrames));
-        }
         RG_PERF_BEGIN(guest);
+        const bool skipping = psx_set_frameskip(rg_system_get_frameskip());
         retro_run();
         RG_PERF_END(CPU, guest);
-        work = rg_system_get_frame_work(rg_system_timer() - start, wait);
+        int work = rg_system_get_frame_work(rg_system_timer() - start, wait);
+        if (!app->frameskipManual)
+        {
+            const rg_audio_queue_stats_t queue = rg_audio_get_queue_stats();
+            app->frameskip = psx_auto_frameskip(&timing, app->frameskip, work, app->frameTime,
+                                                skipping, queue.queuedFrames, queue.capacityFrames,
+                                                rg_audio_get_sample_rate());
+        }
         rg_system_tick(work);
         if (start - last_save >= 5000000)
         {

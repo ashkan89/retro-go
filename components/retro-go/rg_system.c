@@ -714,7 +714,8 @@ static void system_monitor_task(void *arg)
             (int)roundf((battery.volts * 1000) ?: battery.level));
 
         // Auto frameskip
-        if (!app.frameskipManual && !app.frameskipDisplayOnly && statistics.ticks > app.tickRate * 2)
+        if (!app.frameskipManual && !app.frameskipDisplayOnly && !app.frameskipManaged &&
+            statistics.ticks > app.tickRate * 2)
         {
             float speed = statistics.speedPercent / app.speed;
             if (speed > 99.f && statistics.busyPercent < 85.f &&
@@ -1469,7 +1470,7 @@ void rg_system_tick(int busyTime)
     // Audio-paced cores can absorb occasional late frames in the PCM ring.
     // Count work on skipped frames too, so a cheap frame repays the debt.
     // Limit credit to a third of a frame and tolerate small clock differences.
-    if (app.frameskipManual || app.frameskipDisplayOnly || app.frameskip)
+    if (app.frameskipManual || app.frameskipDisplayOnly || app.frameskipManaged || app.frameskip)
         frame_debt = 0;
     else
         frame_debt = RG_MAX(-app.frameTime / 3, RG_MIN(app.frameTime, frame_debt + busyTime - app.frameTime - 300));
@@ -2070,7 +2071,8 @@ int rg_system_get_next_frameskip(bool behind)
     // work still fits. Display-only cores have their own render budgets.
     behind = behind && frame_debt > 0;
 #endif
-    return !app.frameskipManual && !app.frameskipDisplayOnly && skip == 0 && behind ? 1 : skip;
+    return !app.frameskipManual && !app.frameskipDisplayOnly && !app.frameskipManaged &&
+           skip == 0 && behind ? 1 : skip;
 }
 
 void rg_system_set_app_speed(float speed)
@@ -2078,7 +2080,7 @@ void rg_system_set_app_speed(float speed)
     float newSpeed = RG_MIN(2.5f, RG_MAX(0.5f, speed));
     if (newSpeed == app.speed)
         return;
-    if (!app.frameskipManual)
+    if (!app.frameskipManual && !app.frameskipManaged)
         app.frameskip = newSpeed == 1.f ? app.frameskipAutoMinimum : (int)((newSpeed - 0.5f) * 3);
     app.speed = newSpeed;
 #if CONFIG_IDF_TARGET_ESP32P4
