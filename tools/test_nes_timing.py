@@ -177,7 +177,11 @@ int check_filter(int filter, int stereo) {
 '''
 
 DISPLAY_STUB = r'''
-typedef struct { int frameskip, frameskipValue; bool frameskipManual, frameskipDisplayOnly; float speed; } test_app_t;
+typedef struct {
+    int frameskip, frameskipValue;
+    bool frameskipManual, frameskipDisplayOnly, frameskipManaged;
+    float speed;
+} test_app_t;
 static test_app_t test_app;
 static test_app_t *app = &test_app;
 typedef struct { int width, height, stride, offset; } rg_surface_t;
