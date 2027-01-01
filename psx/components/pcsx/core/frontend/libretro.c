@@ -53,6 +53,7 @@
 #include "libretro_core_options.h"
 #ifdef ESP_PLATFORM
 #include "platform.h"
+#include "rg_p4.h"
 #include "rg_perf.h"
 #endif
 
@@ -377,8 +378,16 @@ static void vout_set_mode(int w, int h, int raw_w, int raw_h, int bpp)
    psx_h = raw_h;
 
    if (pl_rearmed_cbs.scale_hires) {
-      if (raw_w >= 512-4 && w > 320)
+      if (raw_w >= 512-4 && w > 320) {
+#ifdef ESP_PLATFORM
+         // Keep the full pixel grid for SRM. A trimmed four-pixel border
+         // would otherwise make the 320-pixel viewport unrepresentable.
+         if (rg_p4_caps()->ppa)
+            vout_width = raw_w >= 640-4 ? 640 : 512;
+         else
+#endif
          vout_width = 320;
+      }
       if (h > 256)
          vout_height = h / 2;
    }

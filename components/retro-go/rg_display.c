@@ -177,6 +177,15 @@ static void release_display_source(void)
 #endif
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+static void record_ppa_transfer(int64_t start, bool success)
+{
+    __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - start, __ATOMIC_RELAXED);
+    __atomic_fetch_add(success ? &transfer_stats.ppaTransfers : &transfer_stats.ppaFallbacks,
+                       1, __ATOMIC_RELAXED);
+}
+#endif
+
 #if RG_SCREEN_DRIVER == 2
 static bool scan_source_matches(const rg_surface_t *source, size_t row_bytes, const uint8_t *snapshot)
 {
@@ -229,10 +238,11 @@ static bool write_scan_frame(const rg_surface_t *source, int left, int top, int 
     if (*changed)
     {
         const int64_t scale_start = rg_system_timer();
-        if (!p4_scale_into(source, width, height, true, lcd_scan_buffers[lcd_next_scan_buffer],
-                           I80_FRAME_PIXELS * sizeof(uint16_t)))
+        const bool success = p4_scale_into(source, width, height, true, lcd_scan_buffers[lcd_next_scan_buffer],
+                                           I80_FRAME_PIXELS * sizeof(uint16_t));
+        record_ppa_transfer(scale_start, success);
+        if (!success)
             return false;
-        __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - scale_start, __ATOMIC_RELAXED);
         if (!scan_source_valid)
             invalidate_display_rows(top, height);
         if (track_changes)
@@ -328,7 +338,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
     {
         const int64_t scale_start = rg_system_timer();
         const rg_surface_t *scaled = p4_scale_frame(update, draw_width, draw_height);
-        __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - scale_start, __ATOMIC_RELAXED);
+        record_ppa_transfer(scale_start, scaled != NULL);
         if (scaled)
         {
             update = scaled;
@@ -610,7 +620,7 @@ IRAM_ATTR static inline bool write_update(const rg_surface_t *update, bool *sour
                 const int64_t pack_start = rg_system_timer();
                 cpu_written = !p4_scale_into(&region, draw_width, send_lines, true,
                                               scan_pixels, I80_FRAME_PIXELS * sizeof(*scan_pixels));
-                __atomic_fetch_add(&transfer_stats.ppaTimeUs, rg_system_timer() - pack_start, __ATOMIC_RELAXED);
+                record_ppa_transfer(pack_start, !cpu_written);
             }
             if (cpu_written)
                 lcd_pack_scan_order(scan_pixels, pixels, draw_width, send_lines);
@@ -661,7 +671,7 @@ static void update_viewport_scaling(void)
 {
     int screen_width = display.screen.width;
     int screen_height = display.screen.height;
-    int src_width = display.source.width;
+    int src_width = display.source.logical_width ?: display.source.width;
     int src_height = display.source.height;
     int new_width = src_width;
     int new_height = src_height;
@@ -696,8 +706,27 @@ static void update_viewport_scaling(void)
     // and one uniform scale instead of cropping or distorting the aspect ratio.
     if (config.filter == RG_DISPLAY_FILTER_BOTH &&
         (config.scaling == RG_DISPLAY_SCALING_FIT || config.scaling == RG_DISPLAY_SCALING_FULL))
+    {
         p4_fit_viewport(src_width, src_height, screen_width, screen_height,
                         config.scaling == RG_DISPLAY_SCALING_FIT, &new_width, &new_height);
+        // SRM scales the actual pixel grid. Round down to a representable
+        // width that fits the logical viewport.
+        if (src_width != display.source.width)
+        {
+            const int pixels = display.source.width;
+            const int factor = new_width * 16 / pixels;
+            if (factor > 0)
+            {
+                new_width = pixels * factor / 16;
+                if (config.scaling == RG_DISPLAY_SCALING_FIT)
+                {
+                    const int scale_y = (new_width * 16 + src_width / 2) / src_width;
+                    if (scale_y > 0)
+                        new_height = RG_MIN(new_height, src_height * scale_y / 16);
+                }
+            }
+        }
+    }
 #endif
 
     display.viewport.left = (screen_width - new_width) / 2;
@@ -705,17 +734,17 @@ static void update_viewport_scaling(void)
     display.viewport.width = new_width;
     display.viewport.height = new_height;
 
-    display.viewport.step_x = (float)src_width / display.viewport.width;
+    display.viewport.step_x = (float)display.source.width / display.viewport.width;
     display.viewport.step_y = (float)src_height / display.viewport.height;
 
     display.viewport.filter_x = (config.filter == RG_DISPLAY_FILTER_HORIZ || config.filter == RG_DISPLAY_FILTER_BOTH) &&
-                                (config.scaling && (display.viewport.width % src_width) != 0);
+                                (config.scaling && (display.viewport.width % display.source.width) != 0);
     display.viewport.filter_y = (config.filter == RG_DISPLAY_FILTER_VERT || config.filter == RG_DISPLAY_FILTER_BOTH) &&
                                 (config.scaling && (display.viewport.height % src_height) != 0);
 
 #if CONFIG_IDF_TARGET_ESP32P4
     // Only expanded axes have duplicate samples for the software filter.
-    display.viewport.filter_x &= new_width > src_width;
+    display.viewport.filter_x &= new_width > display.source.width;
     display.viewport.filter_y &= new_height > src_height;
     const int viewport_x = -RG_MIN(display.viewport.left, 0);
     const int viewport_y = -RG_MIN(display.viewport.top, 0);
@@ -754,6 +783,7 @@ void rg_display_p4_benchmark(const rg_surface_t *source)
     config.filter = RG_DISPLAY_FILTER_BOTH;
     config.scaling = RG_DISPLAY_SCALING_FIT;
     display.source.width = source->width;
+    display.source.logical_width = source->width;
     display.source.height = source->height;
     update_viewport_scaling();
     for (int pass = 0; pass < 2; ++pass)
@@ -912,6 +942,8 @@ rg_display_transfer_stats_t rg_display_get_transfer_stats(void)
         .changedFrames = __atomic_load_n(&transfer_stats.changedFrames, __ATOMIC_RELAXED),
         .unchangedUpdates = __atomic_load_n(&transfer_stats.unchangedUpdates, __ATOMIC_RELAXED),
         .ppaTimeUs = __atomic_load_n(&transfer_stats.ppaTimeUs, __ATOMIC_RELAXED),
+        .ppaTransfers = __atomic_load_n(&transfer_stats.ppaTransfers, __ATOMIC_RELAXED),
+        .ppaFallbacks = __atomic_load_n(&transfer_stats.ppaFallbacks, __ATOMIC_RELAXED),
         .drainTimeUs = __atomic_load_n(&transfer_stats.drainTimeUs, __ATOMIC_RELAXED),
     };
 }
@@ -1030,13 +1062,15 @@ bool rg_display_uses_frame_copy(void)
 #endif
 }
 
-void rg_display_submit(const rg_surface_t *update, uint32_t flags)
+void rg_display_submit_aspect(const rg_surface_t *update, uint32_t flags, int logical_width)
 {
     const int64_t time_start = rg_system_timer();
 
     // Those things should probably be asserted, but this is a new system let's be forgiving...
     if (!update || !update->data)
         return;
+    if (logical_width <= 0)
+        logical_width = update->width;
 #ifdef RG_PERF_PROFILE
     if (!rg_perf_lcd_enabled())
         return;
@@ -1084,17 +1118,19 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
         update = frame_copy;
     }
 
-    if (display.source.width != update->width || display.source.height != update->height)
+    if (display.source.width != update->width || display.source.height != update->height ||
+        display.source.logical_width != logical_width)
     {
         rg_display_sync(true);
 #if RG_SCREEN_PREFER_NATIVE_SCALING
         const rg_app_t *app = rg_system_get_app();
         if (!display.source.width && app->romPath && *app->romPath &&
-            update->width <= display.screen.width &&
+            logical_width <= display.screen.width &&
             update->height <= display.screen.height)
             rg_display_set_default_scaling(RG_DISPLAY_SCALING_OFF);
 #endif
         display.source.width = update->width;
+        display.source.logical_width = logical_width;
         display.source.height = update->height;
         display.changed = true;
     }
@@ -1112,6 +1148,11 @@ void rg_display_submit(const rg_surface_t *update, uint32_t flags)
 
     counters.blockTime += rg_system_timer() - time_start;
     counters.totalFrames++;
+}
+
+void rg_display_submit(const rg_surface_t *update, uint32_t flags)
+{
+    rg_display_submit_aspect(update, flags, 0);
 }
 
 bool rg_display_sync(bool block)

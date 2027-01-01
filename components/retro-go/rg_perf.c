@@ -291,6 +291,8 @@ static void finish_window(int64_t now, bool final)
     window.audio.queueOverruns = audio.queueOverruns - window.audio.queueOverruns;
     window.audio.dmaFrames = audio.dmaFrames - window.audio.dmaFrames;
     window.display.ppaTimeUs = display.ppaTimeUs - window.display.ppaTimeUs;
+    window.display.ppaTransfers = display.ppaTransfers - window.display.ppaTransfers;
+    window.display.ppaFallbacks = display.ppaFallbacks - window.display.ppaFallbacks;
     window.display.drainTimeUs = display.drainTimeUs - window.display.drainTimeUs;
     for (int i = 0; i < 2; ++i)
         window.idle[i] = ulTaskGetIdleRunTimeCounterForCore(i) - previous_idle[i];
@@ -388,7 +390,8 @@ void rg_perf_report(void)
            "pcm=%" PRIu64 " rate=%d wait_us=%" PRIu32 " qmin=%" PRIu32 " qmax=%" PRIu32 " qcap=%" PRIu32 " waits=%" PRIu32 " "
            "gaps=%" PRIu32 " overruns=%" PRIu32 " dma_frames=%" PRIu32 " silence=%" PRIu32 " "
            "late=%" PRIu32 " errors=%" PRIu32 " failed=%" PRIu32 " dma_us=%" PRIu32 " "
-           "lcd_bytes=%" PRIu32 " drain_us=%" PRIu32 " ppa_us=%" PRIu32 " input_count=%" PRIu32 " input_us=%" PRIu32 " input_max=%" PRIu32 " "
+           "lcd_bytes=%" PRIu32 " drain_us=%" PRIu32 " ppa_us=%" PRIu32 " ppa_transfers=%" PRIu32 " ppa_fallbacks=%" PRIu32 " "
+           "input_count=%" PRIu32 " input_us=%" PRIu32 " input_max=%" PRIu32 " "
            "free_int=%" PRIu32 " free_ext=%" PRIu32 " largest_int=%" PRIu32 " largest_ext=%" PRIu32 " min_int=%" PRIu32 " min_ext=%" PRIu32 " "
            "used_int=%" PRIu32 " used_ext=%" PRIu32 " stack_main=%" PRIu32 "\n",
            app->name, app->configNs, RG_TARGET_NAME, (unsigned)hw->revision, (unsigned)(hw->cpu_hz / 1000000),
@@ -403,7 +406,8 @@ void rg_perf_report(void)
            report.audio.dmaGapEvents, report.audio.queueOverruns, report.audio.dmaFrames,
            report.audio.dmaSilenceFrames, report.audio.dmaLateEvents,
            report.audio.writeErrors, report.failed, report.audio.dmaWriteUs, report.bytes,
-           report.display.drainTimeUs, report.display.ppaTimeUs, report.latency_count, report.latency_us,
+           report.display.drainTimeUs, report.display.ppaTimeUs, report.display.ppaTransfers,
+           report.display.ppaFallbacks, report.latency_count, report.latency_us,
            report.latency_max_us, report.free_int, report.free_ext, report.largest_int, report.largest_ext,
            report.min_int, report.min_ext, report.used_int, report.used_ext, report.stack_main);
 #if defined(CONFIG_RG_BLUETOOTH) && defined(RG_ENABLE_NETWORKING)

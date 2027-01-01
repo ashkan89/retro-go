@@ -31,7 +31,7 @@ code = r'''
 #define MEM_NOPANIC 0
 typedef struct { int width,height,stride,offset,format; void *data; uint16_t *palette; } rg_surface_t;
 static struct { bool isLauncher; } app;
-static struct { struct { int width,height; } source; bool changed; } display;
+static struct { struct { int width,height,logical_width; } source; bool changed; } display;
 static struct { int64_t blockTime; int totalFrames; } counters;
 static rg_surface_t *frame_copy;
 static void *frame_copy_lock;
@@ -107,6 +107,13 @@ int main(void) {
     rg_display_submit(&input,RG_DISPLAY_SUBMIT_BORROW | RG_DISPLAY_SUBMIT_HOLD_SOURCE);
     assert(sends==6 && ((uint8_t *)queued->data)[2]==73 && frees==borrowed_frees);
     assert(queued_type==RG_DISPLAY_SUBMIT_HOLD_SOURCE);
+    busy=false;
+    display.changed=false;
+    rg_display_submit_aspect(&input,RG_DISPLAY_SUBMIT_BORROW,2);
+    assert(display.changed && display.source.width==4 && display.source.logical_width==2);
+    busy=false;
+    rg_display_submit(&input,0);
+    assert(display.source.logical_width==4);
     rg_surface_free(frame_copy);
     return 0;
 }

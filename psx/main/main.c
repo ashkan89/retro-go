@@ -10,6 +10,7 @@
 static rg_app_t *app;
 static rg_surface_t screen;
 static rg_surface_t display_frame;
+static int logical_width;
 static uint16_t pads[2];
 static const struct retro_core_option_v2_definition *options;
 static struct retro_disk_control_callback discs;
@@ -122,6 +123,9 @@ static void video_refresh(const void *pixels, unsigned width, unsigned height, s
         .width = width, .height = height, .stride = pitch,
         .format = RG_PIXEL_565_LE, .data = (void *)pixels,
     };
+    // PCSX normally decimates 512/640 horizontal modes to 320 pixels.
+    // Keep those samples for PPA while retaining the same layout.
+    logical_width = width >= 512 - 4 ? 320 : width;
     RG_PERF_RASTER();
     // A busy display retains the previous buffer. Keep rendering into the
     // other one and drop only this presentation.
@@ -130,11 +134,11 @@ static void video_refresh(const void *pixels, unsigned width, unsigned height, s
     if (psx_video_swap(pixels))
     {
         display_frame = screen;
-        rg_display_submit(&display_frame, RG_DISPLAY_SUBMIT_BORROW);
+        rg_display_submit_aspect(&display_frame, RG_DISPLAY_SUBMIT_BORROW, logical_width);
     }
     else
     {
-        rg_display_submit(&screen, 0);
+        rg_display_submit_aspect(&screen, 0, logical_width);
     }
 }
 
@@ -244,13 +248,22 @@ static bool reset(bool hard)
 
 static bool screenshot(const char *path, int width, int height)
 {
+    if (screen.data && screen.width != logical_width)
+    {
+        if (width <= 0 && height <= 0)
+            width = logical_width;
+        if (width <= 0)
+            width = height * logical_width / screen.height;
+        if (height <= 0)
+            height = width * screen.height / logical_width;
+    }
     return screen.data && rg_surface_save_image_file(&screen, path, width, height);
 }
 
 static void event(int event, void *arg)
 {
     if (event == RG_EVENT_REDRAW && screen.data)
-        rg_display_submit(&screen, 0);
+        rg_display_submit_aspect(&screen, 0, logical_width);
     if (event == RG_EVENT_SHUTDOWN)
         save_card();
 }

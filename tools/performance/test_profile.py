@@ -40,7 +40,7 @@ typedef struct { const char *romPath, *name, *configNs; int frameTime, bootFlags
 typedef struct { struct { int width, height; } viewport; } rg_display_t;
 typedef struct { uint32_t queuedFrames, capacityFrames, producerWaits, writeErrors, dmaGapEvents,
                  dmaSilenceFrames, dmaLateEvents, dmaWriteUs, queueOverruns, dmaFrames; } rg_audio_queue_stats_t;
-typedef struct { uint32_t drainTimeUs, ppaTimeUs; } rg_display_transfer_stats_t;
+typedef struct { uint32_t drainTimeUs, ppaTimeUs, ppaTransfers, ppaFallbacks; } rg_display_transfer_stats_t;
 typedef struct { uint64_t totalSamples; unsigned failedSubmissions; } rg_audio_counters_t;
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0

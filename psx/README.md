@@ -44,7 +44,13 @@ Both use two HP cores, 128 KiB of L2 with 64-byte lines in these builds, and exe
 
 Espressif describes the revised SIMD, DMA, PPA, memory mapping and peripheral changes in its revision guide. The pre-v3 400 MHz override requires additional chip qualification. [Revision guide](https://documentation.espressif.com/esp32-p4-chip-revision-v3.x_user_guide_en.pdf) · [Datasheet](https://documentation.espressif.com/esp32-p4_datasheet_en.pdf) · [ESP-IDF clock and cache settings](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32p4/api-reference/kconfig-reference.html)
 
-For ST7796, use **Scaling → Off** to keep the native image centered. At 80 MHz SPI, 480×320 RGB565 takes at least 30.72 ms per update (32.55 FPS). A 320×240 image takes 15.36 ms, leaving only 1.31 ms for overhead at 60 Hz. These are wire-time limits. Actual LCD speed depends on the negotiated clock and transfer overhead.
+### Display scaling
+
+Choose **Filter → Both** with **Scaling → Fit** or **Full** for PPA bilinear scaling. Retro-Go selects a viewport the hardware can produce in 1/16 steps. For 512- and 640-pixel PSX modes, the display task receives the full horizontal RGB565 grid and uses a logical width of 320 for layout and screenshots. The GPU still selects alternate rows for interlaced modes. The PPA can reduce these wider frames to 320 pixels even with **Scaling → Off**. Unsupported geometry and failed transfers use the software renderer. [ESP-IDF PPA driver](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/api-reference/peripherals/ppa.html)
+
+The ST7796 SPI target defaults to centered native output when the game fits. A native 320×240 frame goes straight to RGB565 byte packing and SPI DMA. At 80 MHz, 480×320 RGB565 takes at least 30.72 ms per update (32.55 FPS). A 320×240 image takes 15.36 ms, leaving only 1.31 ms for overhead at 60 Hz. These are wire-time limits. Actual LCD speed depends on the negotiated clock and transfer overhead.
+
+The debug menu shows **Source res**, **Scaled res**, **PPA transfers** and **PPA fallbacks**. The counts are cumulative. On parallel i80 panels, the PPA can also rotate and mirror frames into panel scan order. The profiling log reports `ppa_transfers`, `ppa_fallbacks` and `ppa_us` per measurement window. A native SPI frame that needs no scaling leaves both counts unchanged.
 
 Build a profiling app for the matching target using `python rg_tool.py --target esp32-p4-n16r32-st7796 --perf-profile profiling build psx`. For P4X use `esp32-p4x-n16r32-st7796`. Compare the same scene at normal speed with frameskip disabled. The serial log reports five-second windows.
 

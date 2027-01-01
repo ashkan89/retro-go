@@ -66,6 +66,8 @@ typedef struct
     uint32_t changedFrames;
     uint32_t unchangedUpdates;
     uint32_t ppaTimeUs;
+    uint32_t ppaTransfers;
+    uint32_t ppaFallbacks;
     uint32_t drainTimeUs;
 } rg_display_transfer_stats_t;
 
@@ -101,6 +103,7 @@ typedef struct
     struct
     {
         int width, height;
+        int logical_width; // Width used for layout when pixels are non-square.
     } source;
     bool changed;
 } rg_display_t;
@@ -128,6 +131,7 @@ enum
     RG_DISPLAY_SUBMIT_HOLD_SOURCE = (1 << 1),
 };
 void rg_display_submit(const rg_surface_t *update, uint32_t flags);
+void rg_display_submit_aspect(const rg_surface_t *update, uint32_t flags, int logical_width);
 
 rg_display_counters_t rg_display_get_counters(void);
 rg_display_transfer_stats_t rg_display_get_transfer_stats(void);

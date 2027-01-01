@@ -3712,6 +3712,9 @@ void rg_gui_about_menu(void)
 void rg_gui_debug_menu(void)
 {
     char screen_res[20], source_res[20], scaled_res[20];
+#if CONFIG_IDF_TARGET_ESP32P4
+    char ppa_transfers[20], ppa_fallbacks[20];
+#endif
     char stack_hwm[20], heap_free[20], block_free[20];
     char local_time[32], timezone[32], uptime[20];
     char battery_info[20], frame_time[20], overclock[20];
@@ -3721,6 +3724,10 @@ void rg_gui_debug_menu(void)
         {0x100, "Screen res",         screen_res,   RG_DIALOG_FLAG_NORMAL, NULL},
         {0x000, "Source res",         source_res,   RG_DIALOG_FLAG_NORMAL, NULL},
         {0x000, "Scaled res",         scaled_res,   RG_DIALOG_FLAG_NORMAL, NULL},
+#if CONFIG_IDF_TARGET_ESP32P4
+        {0x000, "PPA transfers",      ppa_transfers, RG_DIALOG_FLAG_NORMAL, NULL},
+        {0x000, "PPA fallbacks",      ppa_fallbacks, RG_DIALOG_FLAG_NORMAL, NULL},
+#endif
         {0x000, "Stack HWM ",         stack_hwm,    RG_DIALOG_FLAG_NORMAL, NULL},
         {0x000, "Heap free ",         heap_free,    RG_DIALOG_FLAG_NORMAL, NULL},
         {0x000, "Block free",         block_free,   RG_DIALOG_FLAG_NORMAL, NULL},
@@ -3753,6 +3760,11 @@ void rg_gui_debug_menu(void)
     snprintf(screen_res, 20, "%dx%d", display->screen.width, display->screen.height);
     snprintf(source_res, 20, "%dx%d", display->source.width, display->source.height);
     snprintf(scaled_res, 20, "%dx%d", display->viewport.width, display->viewport.height);
+#if CONFIG_IDF_TARGET_ESP32P4
+    const rg_display_transfer_stats_t transfers = rg_display_get_transfer_stats();
+    snprintf(ppa_transfers, sizeof(ppa_transfers), "%u", (unsigned)transfers.ppaTransfers);
+    snprintf(ppa_fallbacks, sizeof(ppa_fallbacks), "%u", (unsigned)transfers.ppaFallbacks);
+#endif
     if (display_stats.totalFrames > 0)
     {
         int total = (float)display_stats.busyTime / display_stats.totalFrames / 1000.f;

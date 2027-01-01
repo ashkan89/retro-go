@@ -10,7 +10,7 @@ parser.add_argument('--cc', default='cc')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / 'components/retro-go/rg_display.c').read_text()
-start = source.index('#if RG_SCREEN_DRIVER == 2\nstatic bool scan_source_matches(')
+start = source.index('#if CONFIG_IDF_TARGET_ESP32P4\nstatic void record_ppa_transfer(')
 end = source.index('static void update_viewport_scaling(', start)
 viewport_end = source.index('#if CONFIG_IDF_TARGET_ESP32P4 && defined(RG_P4_SELFTEST)', end)
 i80_source = (root / 'components/retro-go/drivers/display/lcd_i80.h').read_text()
@@ -26,8 +26,10 @@ code = r'''
 #if CONFIG_IDF_TARGET_ESP32P4
 #define p4_copy_rgb565_be p4_uninstrumented_copy_rgb565_be
 #include "drivers/display/p4_pixels.h"
+#include "drivers/display/p4_scale_geometry.h"
 #include "rg_pixels.h"
 #undef p4_copy_rgb565_be
+#define RG_DISPLAY_PPA_VIEWPORT 1
 #endif
 #define IRAM_ATTR
 #define RG_LOGI(...) ((void)0)
@@ -98,10 +100,10 @@ static void p4_copy_rgb565_be(uint16_t *d,const uint16_t *s,size_t n) {
 static struct {
     struct { bool filter_x, filter_y; int left, top, width, height; float step_x, step_y; } viewport;
     struct { int width, height; struct { int left, top; } margins; } screen;
-    struct { int width, height; } source;
+    struct { int width, height, logical_width; } source;
 } display;
 static struct { int fullFrames, partFrames; long busyTime; } counters;
-static struct { uint32_t ppaTimeUs, drainTimeUs; } transfer_stats;
+static struct { uint32_t ppaTimeUs, drainTimeUs, ppaTransfers, ppaFallbacks; } transfer_stats;
 static int16_t map_viewport_to_source_x[481], map_viewport_to_source_y[321];
 static uint32_t screen_line_checksum[321];
 #if RG_SCREEN_DRIVER == 2
@@ -154,7 +156,6 @@ static unsigned lcd_next_buffer, lcd_next_scan_buffer;
 static int panel_left, panel_top, panel_width, panel_height;
 static int ppa_scans, writebacks;
 static bool ppa_unavailable;
-static int p4_scale_factor(int in, int out) { return in && out; }
 static bool p4_scale_into(const rg_surface_t *source, int width, int height, bool scan_order,
                           void *output, size_t capacity) {
     assert(scan_order && capacity >= width * height * 2);
@@ -402,6 +403,47 @@ int main(void) {
     config.scaling = RG_DISPLAY_SCALING_FIT;
     update_viewport_scaling();
     assert(!display.viewport.filter_x && !display.viewport.filter_y);
+
+    // PSX supplies the full horizontal pixel grid and a 320-pixel layout.
+    static uint16_t wide[640 * 240];
+    for (int i = 0; i < 640 * 240; ++i) wide[i] = i * 17 + 1;
+    display.screen.width = 480;
+    display.screen.height = 320;
+    display.source.height = 240;
+    display.source.logical_width = 320;
+    for (int width = 512; width <= 640; width += 128) {
+        rg_surface_t psx = {.width=width, .height=240, .format=RG_PIXEL_565_LE,
+                            .stride=width*2, .data=wide};
+        display.source.width = width;
+        config.filter = RG_DISPLAY_FILTER_BOTH;
+        config.scaling = RG_DISPLAY_SCALING_FIT;
+        update_viewport_scaling();
+        assert(display.viewport.width == (width == 512 ? 416 : 400));
+        assert(display.viewport.height == (width == 512 ? 315 : 300));
+        assert(p4_scale_factor(width, display.viewport.width));
+        config.scaling = RG_DISPLAY_SCALING_FULL;
+        update_viewport_scaling();
+        assert(display.viewport.width == 480 && display.viewport.height == 315);
+        config.scaling = 0;
+        update_viewport_scaling();
+        assert(display.viewport.width == 320 && display.viewport.height == 240);
+        assert(display.viewport.step_x == width / 320.f);
+        const unsigned transfers = transfer_stats.ppaTransfers;
+        hardware_enabled = true;
+        assert(write_update(&psx, NULL));
+        assert(transfer_stats.ppaTransfers == transfers + 1);
+        const unsigned fallbacks = transfer_stats.ppaFallbacks;
+        hardware_enabled = false;
+        assert(write_update(&psx, NULL));
+        assert(transfer_stats.ppaFallbacks > fallbacks);
+        const int x = 117, y = 80;
+        const uint16_t expected = wide[y*width + x*width/320];
+#if RG_SCREEN_DRIVER == 2
+        assert(result[(40+y)*320+80+x] == expected);
+#else
+        assert(result[(40+y)*320+80+x] == __builtin_bswap16(expected));
+#endif
+    }
 #endif
 }
 '''
