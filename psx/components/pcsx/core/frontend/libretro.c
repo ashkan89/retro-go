@@ -51,6 +51,10 @@
 
 #include <libretro.h>
 #include "libretro_core_options.h"
+#ifdef ESP_PLATFORM
+#include "platform.h"
+#include "rg_perf.h"
+#endif
 
 #ifdef USE_LIBRETRO_VFS
 #include <streams/file_stream_transforms.h>
@@ -112,6 +116,10 @@ static unsigned msg_interface_version = 0;
 
 static void *vout_buf;
 static void *vout_buf_ptr;
+#ifdef ESP_PLATFORM
+static size_t vout_offset;
+static bool vout_fresh;
+#endif
 static int vout_width = 256, vout_height = 240, vout_pitch_b = 256*2;
 static int vout_fb_dirty;
 static int psx_w, psx_h;
@@ -305,6 +313,24 @@ static void set_bgr_to_fb_func(int bgr24)
    }
 }
 
+#ifdef ESP_PLATFORM
+// The existing XRGB8888 allocation holds two complete RGB565 frames.
+// Only the consumer of video_cb can release a buffer for reuse.
+bool psx_video_swap(const void *pixels)
+{
+   const size_t half = VOUT_MAX_WIDTH * VOUT_MAX_HEIGHT * 2;
+   if (!vout_buf || current_fmt != RETRO_PIXEL_FORMAT_RGB565 || pixels != vout_buf_ptr ||
+       pixels != (uint8_t *)vout_buf + vout_offset ||
+       (size_t)vout_pitch_b * vout_height > half)
+      return false;
+
+   vout_offset = vout_offset ? 0 : half;
+   vout_buf_ptr = (uint8_t *)vout_buf + vout_offset;
+   vout_fresh = true;
+   return true;
+}
+#endif
+
 static void set_vout_fb(void)
 {
    struct retro_framebuffer fb = { 0 };
@@ -333,6 +359,10 @@ static void set_vout_fb(void)
    {
       int bytes_pp = (current_fmt == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
       vout_buf_ptr = vout_buf;
+#ifdef ESP_PLATFORM
+      if (vout_buf && current_fmt == RETRO_PIXEL_FORMAT_RGB565)
+         vout_buf_ptr = (uint8_t *)vout_buf + vout_offset;
+#endif
       vout_pitch_b = vout_width * bytes_pp;
    }
 }
@@ -421,20 +451,27 @@ static void CrosshairDimensions(int port, struct CrosshairInfo *info) {
 #define EXT_RAM_BSS_ATTR
 #endif
 
-// port: bytes of one line from ofs; past the end of its row the line goes on
-// at the start of the next row, as in unpadded VRAM. The buffer is in PSRAM.
+// Skip the renderer's row padding when a visible line crosses a VRAM row.
 static const unsigned char *vram_line(const unsigned char *vram, int ofs, int bytes)
 {
    static EXT_RAM_BSS_ATTR unsigned char line[3 * 1024];
    const int row_b = PCSX_VRAM_STRIDE * 2;
+   const int vram_b = 512 * row_b;
    int first = 2048 - ofs % row_b;
 
+   if (first <= 0) {
+      ofs += row_b - 2048;
+      if (ofs >= vram_b)
+         ofs -= vram_b;
+      first += 2048;
+   }
    if (first >= bytes)
       return vram + ofs;
    if (bytes > (int)sizeof(line))
       bytes = sizeof(line);
+   int next = ofs - ofs % row_b + row_b;
    memcpy(line, vram + ofs, first);
-   memcpy(line + first, vram + ofs - ofs % row_b + row_b, bytes - first);
+   memcpy(line + first, vram + (next == vram_b ? 0 : next), bytes - first);
    return line;
 }
 #endif
@@ -451,9 +488,17 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    int enhres = w > psx_w;
    u32 vram_mask = enhres ? ~0 : 0xfffff;
    int w_blit = min(w, vout_width);
-   int port = 0, hwrapped;
+   int port = 0;
    int sstride = 2048;
 
+#ifdef ESP_PLATFORM
+   RG_PERF_BEGIN(scanout);
+   // A recycled buffer may have different borders. A full blit overwrites it.
+   if (vout_fresh && (x || y || w_blit < vout_width ||
+       (h >= vout_height * 3 / 2 ? h / 2 : h) < vout_height))
+      dims_changed = 1;
+   vout_fresh = false;
+#endif
    if (vram == NULL || dims_changed || (in_enable_crosshair[0] + in_enable_crosshair[1]) > 0)
    {
       unsigned char *dest2 = dest;
@@ -477,34 +522,24 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
       sstride = 2 * row_b;
       h /= 2;
    }
-   h = min(h, vout_height);
+   h = min(h, vout_height - y);
+   w_blit = min(w_blit, vout_width - x);
+   if (w_blit <= 0 || h <= 0)
+      goto out;
    dest += x * bytes_pp + y * dstride;
 
+   // The 512/640 downscalers consume the source width, even at 320 output pixels.
+   int source_pixels = w_blit;
+   if (vout_width == 320 && psx_w >= 512-4)
+      source_pixels = psx_w >= 640-4 ? 2 * w_blit : (w_blit * 16 + 9) / 10;
    for (h1 = h; h1-- > 0; dest += dstride) {
-      bgr_to_fb(dest, enhres ? vram + vram_ofs : vram_line(vram, vram_ofs, w_blit * bytes_pp_s),
+      bgr_to_fb(dest, enhres ? vram + vram_ofs : vram_line(vram, vram_ofs, source_pixels * bytes_pp_s),
          w_blit);
       vram_ofs += sstride;
       if (!enhres && vram_ofs >= vram_b)
          vram_ofs -= vram_b;
    }
 
-   hwrapped = vram_ofs % row_b + w * bytes_pp_s - 2048;
-   if (!enhres && hwrapped > 0) {
-      // this is super-rare so just fix-up
-      w_blit = hwrapped / bytes_pp_s;
-      vram_ofs -= h * sstride;
-      if (vram_ofs < 0)
-         vram_ofs += vram_b;
-      vram_ofs -= vram_ofs % row_b;
-      dest -= dstride * h;
-      dest += (w - hwrapped / bytes_pp_s) * bytes_pp;
-      for (h1 = h; h1-- > 0; dest += dstride) {
-         bgr_to_fb(dest, vram + vram_ofs, w_blit);
-         vram_ofs += sstride;
-         if (vram_ofs >= vram_b)
-            vram_ofs -= vram_b;
-      }
-   }
 #else
    if (h >= vout_height * 3 / 2) {
       sstride = 4096;
@@ -518,7 +553,7 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
       vram_ofs = (vram_ofs + sstride) & vram_mask;
    }
 
-   hwrapped = (vram_ofs & 2047) + w * bytes_pp_s - 2048;
+   int hwrapped = (vram_ofs & 2047) + w * bytes_pp_s - 2048;
    if (!enhres && hwrapped > 0) {
       // this is super-rare so just fix-up
       w_blit = hwrapped / bytes_pp_s;
@@ -545,6 +580,9 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    }
 
 out:
+#ifdef ESP_PLATFORM
+   RG_PERF_END(VIDEO, scanout);
+#endif
    vout_fb_dirty = 1;
    pl_rearmed_cbs.flip_cnt++;
 }
@@ -4066,6 +4104,10 @@ void retro_init(void)
 
    vout_buf_ptr = vout_buf;
 
+#ifdef ESP_PLATFORM
+   vout_offset = 0;
+   vout_fresh = true;
+#endif
    loadPSXBios();
 
    environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &vout_can_dupe);

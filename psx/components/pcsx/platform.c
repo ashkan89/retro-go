@@ -3,6 +3,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "rg_p4.h"
+#include "rg_perf.h"
 #include "spu/spu_mix.h"
 #include "mdec/mdec_rgb24.h"
 #include <string.h>
@@ -22,7 +23,10 @@ void rv32rec_exec_free(void *code)
 
 int rv32rec_exec_publish(void *code, size_t size)
 {
-    return rg_p4_exec_publish(code, size);
+    RG_PERF_BEGIN(publish);
+    int ok = rg_p4_exec_publish(code, size);
+    RG_PERF_END(JIT, publish);
+    return ok;
 }
 
 int64_t rv32rec_now_us(void)

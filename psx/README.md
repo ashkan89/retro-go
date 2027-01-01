@@ -10,6 +10,8 @@ The `psx` app ships in the default ESP32-P4 N16R32 and P4X N16R32 firmware. It r
 
 Retro-Go stores the first memory card in `/retro-go/saves/psx/` as the game filename plus `.sram`. It checks for changes every five seconds and when opening a menu or exiting. The normal game menu handles save states, screenshots, reset and resume.
 
+With a real BIOS, a fresh launch or **Reset** runs the Sony startup and PlayStation disc screens. The second screen needs the disc's original system area, including the logo data in sectors 5–11. HLE starts the game directly. Resuming a save state restores the saved point. For a disc that stalls during the BIOS sequence, enable **Options → Emulator options → Fast boot** and reset. This setting applies to the PSX app. [PlayStation disc format](https://psx-spx.consoledev.net/cdromformat/#system-area-prior-to-volume-descriptors)
+
 ## Controls
 
 The two digital pads use Retro-Go's player assignments and game mappings. A is Circle, B is Cross, X is Triangle and Y is Square. L and R are L1 and R1. Hold Select with L or R for L2 or R2. On a two-button board, use **Options → Game controls** to map the other buttons or connect a gamepad.
@@ -26,6 +28,26 @@ python rg_tool.py --target esp32-p4x-n16r32-st7796 release
 Use the target matching your board and display. For an existing firmware layout with a PS1 partition, `build psx` builds the app alone.
 
 The main task runs the RV32 recompiler with a 4 MiB executable PSRAM cache. The GPU runs on core 1. Each target builds its own PIE instruction encoding. The core checks the recompiler and optimized kernels at startup and has interpreter and C fallbacks. The frontend sends 44.1 kHz stereo to Retro-Go and uses the game's PAL or NTSC rate. Auto frameskip responds to late frames and low audio reserves.
+
+## Frame rate on P4 and P4X
+
+The target is one emulated frame every 16.67 ms at 60 Hz NTSC or 20 ms at 50 Hz PAL. Some games use fractional timing or draw a new image only every second or third refresh. A missed LCD update and an emulation slowdown have different causes.
+
+| Target | CPU and PSRAM | PSX execution |
+| --- | --- | --- |
+| P4 rev 1.x | 360 MHz rated, 400 MHz with the repository's qualified-board override. 200 MHz HEX PSRAM. | Legacy PIE encoding and scalar substitutes for Zb instructions. |
+| P4X rev 3.1+ | 400 MHz, 250 MHz HEX PSRAM. | Revised PIE encoding and native Zba, Zbb and Zbs. |
+
+Both use two HP cores, 128 KiB of L2 with 64-byte lines in these builds, and executable PSRAM. The CPU runs the recompiler, GTE, SPU and synchronous disc reads. The second core renders UNAI commands. Scanout waits for rendering that overlaps the displayed VRAM. The PSX frontend alternates two RGB565 buffers in the existing video allocation and skips a presentation if the LCD still owns the previous buffer.
+
+Espressif describes the revised SIMD, DMA, PPA, memory mapping and peripheral changes in its revision guide. The pre-v3 400 MHz override requires additional chip qualification. [Revision guide](https://documentation.espressif.com/esp32-p4-chip-revision-v3.x_user_guide_en.pdf) · [Datasheet](https://documentation.espressif.com/esp32-p4_datasheet_en.pdf) · [ESP-IDF clock and cache settings](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32p4/api-reference/kconfig-reference.html)
+
+For ST7796, use **Scaling → Off** to keep the native image centered. At 80 MHz SPI, 480×320 RGB565 takes at least 30.72 ms per update (32.55 FPS). A 320×240 image takes 15.36 ms, leaving only 1.31 ms for overhead at 60 Hz. These are wire-time limits. Actual LCD speed depends on the negotiated clock and transfer overhead.
+
+Build a profiling app for the matching target using `python rg_tool.py --target esp32-p4-n16r32-st7796 --perf-profile profiling build psx`. For P4X use `esp32-p4x-n16r32-st7796`. Compare the same scene at normal speed with frameskip disabled. The serial log reports five-second windows.
+
+- In `RG-PERF`, divide `frames` and `completed` by elapsed seconds for emulated and displayed rates. Compare `raster` with `submitted` to identify skipped presentations. Check `p99`, `misses`, `gaps` and `lcd_bytes` for stalls.
+- In `RG-STAGE`, `guest` includes the entire core call. `ppu` measures GPU command execution on core 1, `wait` measures producer waits on that worker, `video` measures scanout, `apu` measures SPU work, `jit` measures code publication and `storage` includes sector reads and decompression. These timings overlap. Divide cycles by CPU MHz and frame count for microseconds per frame.
 
 ## Source
 

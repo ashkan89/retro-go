@@ -18,6 +18,9 @@
 #include "cdriso.h"
 #include "cdrom.h"
 #include "cdrom-async.h"
+#ifdef ESP_PLATFORM
+#include "rg_perf.h"
+#endif
 
 #if 0
 #include <stdio.h>
@@ -513,7 +516,14 @@ int cdra_prefetch(unsigned char m, unsigned char s, unsigned char f, int is_cdda
 // time: msf in non-bcd format
 int cdra_readTrack(const unsigned char *time)
 {
-   return ISOreadTrack(time, NULL);
+#ifdef ESP_PLATFORM
+   RG_PERF_BEGIN(read);
+#endif
+   int result = ISOreadTrack(time, NULL);
+#ifdef ESP_PLATFORM
+   RG_PERF_END(STORAGE, read);
+#endif
+   return result;
 }
 
 int cdra_readCDDA(const unsigned char *time, void *buffer)

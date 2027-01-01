@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "rv32rec/rv32rec.h"
 
 // Generated code runs with sp below the register block, inside the main task.
@@ -10,3 +11,4 @@ typedef struct {
 } __attribute__((aligned(64))) psx_stack_t;
 
 void psx_platform_init(psx_stack_t *stack);
+bool psx_video_swap(const void *pixels);

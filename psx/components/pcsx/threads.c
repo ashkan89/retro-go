@@ -1,4 +1,5 @@
 #include "pcsxr-threads.h"
+#include "rg_perf.h"
 #include "esp_pthread.h"
 #include <pthread.h>
 #include <stdlib.h>
@@ -85,7 +86,15 @@ void scond_free(scond_t *cond)
 
 void scond_wait(scond_t *cond, slock_t *lock)
 {
+#ifdef RG_PERF_PROFILE
+    // Only count the emulation task's stalls, excluding GPU worker sleep.
+    RG_PERF_BEGIN(wait);
+#endif
     pthread_cond_wait(&cond->condition, &lock->mutex);
+#ifdef RG_PERF_PROFILE
+    if (wait.core == 0)
+        RG_PERF_END(WAIT, wait);
+#endif
 }
 
 void scond_signal(scond_t *cond) { pthread_cond_signal(&cond->condition); }

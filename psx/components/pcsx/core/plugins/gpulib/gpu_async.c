@@ -18,6 +18,9 @@
 #include "../../include/compiler_features.h"
 #include "../../frontend/pcsxr-threads.h"
 #include "../../frontend/plugin_lib.h"
+#ifdef ESP_PLATFORM
+#include "rg_perf.h"
+#endif
 
 //#define agpu_log gpu_log
 #define agpu_log(...)
@@ -816,8 +819,14 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     }
 
     len = min(len, AGPU_BUF_LEN - pos);
+#ifdef ESP_PLATFORM
+    RG_PERF_BEGIN(render);
+#endif
     done = renderer_do_cmd_list(agpu->cmd_buffer + pos, len, agpu->ex_regs,
              &cycles_dummy, &cycles_dummy, &cmd);
+#ifdef ESP_PLATFORM
+    RG_PERF_END(PPU, render);
+#endif
     renderer_dirty |= done;
     if (done != len) {
       const void *list = agpu->cmd_buffer + pos + done;

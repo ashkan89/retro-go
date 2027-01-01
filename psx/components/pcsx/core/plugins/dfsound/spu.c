@@ -28,6 +28,9 @@
 #include "out.h"
 #include "spu_config.h"
 #include "spu.h"
+#ifdef ESP_PLATFORM
+#include "rg_perf.h"
+#endif
 
 #ifdef __arm__
 #include "arm_features.h"
@@ -1118,6 +1121,9 @@ void do_samples(unsigned int cycles_to, int force_no_thread)
  if (cycle_diff < 2 * 768)
   return;
 
+#ifdef ESP_PLATFORM
+ RG_PERF_BEGIN(mix);
+#endif
  ns_to = (cycle_diff / 768 + 1) & ~1;
  if (ns_to > NSSIZE) {
   // should never happen
@@ -1181,6 +1187,9 @@ void do_samples(unsigned int cycles_to, int force_no_thread)
   spu.cycles_played += ns_to * 768;
   spu.decode_pos = (spu.decode_pos + ns_to) & 0x1ff;
   spu.spuStat = (spu.spuStat & ~0x800) | ((spu.decode_pos << 3) & 0x800);
+#ifdef ESP_PLATFORM
+  RG_PERF_END(APU, mix);
+#endif
 #if 0
   static int ccount; static time_t ctime; ccount++;
   if (time(NULL) != ctime)

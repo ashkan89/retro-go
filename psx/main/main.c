@@ -8,6 +8,7 @@
 
 static rg_app_t *app;
 static rg_surface_t screen;
+static rg_surface_t display_frame;
 static uint16_t pads[2];
 static const struct retro_core_option_v2_definition *options;
 static struct retro_disk_control_callback discs;
@@ -16,6 +17,7 @@ static char *card_path;
 static bool card_dirty;
 static int frameskip;
 static bool options_changed;
+static bool fast_boot;
 
 static void core_log(enum retro_log_level level, const char *format, ...)
 {
@@ -29,6 +31,12 @@ static void core_log(enum retro_log_level level, const char *format, ...)
 
 static bool get_variable(struct retro_variable *var)
 {
+    if (!strcmp(var->key, "pcsx_rearmed_show_bios_bootlogo"))
+    {
+        // Let the BIOS run both screens with the disc's regional ID.
+        var->value = fast_boot ? "disabled" : "enabled_no_pcsx";
+        return true;
+    }
     static const struct { const char *key, *value; } overrides[] = {
         {"pcsx_rearmed_gpu_thread_rendering", "enabled"},
         {"pcsx_rearmed_scale_hires", "enabled"},
@@ -128,14 +136,24 @@ static void video_refresh(const void *pixels, unsigned width, unsigned height, s
 {
     if (!pixels || !width || !height || pitch < width * 2)
         return;
-    // Retro-Go snapshots the source for asynchronous display. PCSX owns the
-    // framebuffer and may reuse it as soon as this callback returns.
     screen = (rg_surface_t){
         .width = width, .height = height, .stride = pitch,
         .format = RG_PIXEL_565_LE, .data = (void *)pixels,
     };
     RG_PERF_RASTER();
-    rg_display_submit(&screen, 0);
+    // A busy display retains the previous buffer. Keep rendering into the
+    // other one and drop only this presentation.
+    if (!rg_display_sync(false))
+        return;
+    if (psx_video_swap(pixels))
+    {
+        display_frame = screen;
+        rg_display_submit(&display_frame, RG_DISPLAY_SUBMIT_BORROW);
+    }
+    else
+    {
+        rg_display_submit(&screen, 0);
+    }
 }
 
 static size_t audio_batch(const int16_t *samples, size_t frames)
@@ -276,8 +294,20 @@ static rg_gui_event_t change_disc(rg_gui_option_t *option, rg_gui_event_t event)
     return RG_DIALOG_VOID;
 }
 
+static rg_gui_event_t change_fast_boot(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_ENTER || event == RG_DIALOG_NEXT || event == RG_DIALOG_PREV)
+    {
+        fast_boot = !fast_boot;
+        rg_settings_set_boolean(NS_APP, "FastBoot", fast_boot);
+    }
+    snprintf(option->value, 16, "%s", fast_boot ? "On" : "Off");
+    return RG_DIALOG_VOID;
+}
+
 static void emulator_options(rg_gui_option_t *dest)
 {
+    *dest++ = (rg_gui_option_t){0, "Fast boot", "-", RG_DIALOG_FLAG_NORMAL, change_fast_boot};
     if (discs.get_num_images && discs.get_num_images() > 1)
         *dest++ = (rg_gui_option_t){0, "Disc", "-", RG_DIALOG_FLAG_NORMAL, change_disc};
     *dest = (rg_gui_option_t)RG_DIALOG_END;
@@ -293,6 +323,7 @@ void app_main(void)
     int timeout = app->tickTimeout;
     app->tickTimeout = 60000000;
     app->frameskipDisplayOnly = true;
+    fast_boot = rg_settings_get_boolean(NS_APP, "FastBoot", false);
     frameskip = app->frameskipManual ? app->frameskipValue : -1;
     psx_stack_t stack;
     psx_platform_init(&stack);
